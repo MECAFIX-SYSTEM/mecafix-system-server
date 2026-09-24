@@ -1,6 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
-/* eslint-disable @typescript-eslint/no-unsafe-call */
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
+/* eslint-disable @typescript-eslint/no-unsafe-enum-comparison */
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common'
 import { Request, Response } from 'express'
 
@@ -13,26 +11,33 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>()
     const request = ctx.getRequest<Request>()
 
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR
+    const isHttpException = exception instanceof HttpException
+    const status = isHttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR
 
-    const exceptionResponse = exception instanceof HttpException ? exception.getResponse() : null
+    let message: string | string[] = 'Internal server error'
 
-    let message = 'Internal server error'
-
-    if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
-      message = (exceptionResponse as any).message || message
-    } else if (typeof exceptionResponse === 'string') {
-      message = exceptionResponse
-    } else if (exception instanceof Error) {
-      message = exception.message
+    if (isHttpException) {
+      const res = exception.getResponse()
+      if (typeof res === 'string') {
+        message = res
+      } else if (typeof res === 'object' && res !== null && 'message' in res) {
+        // Bắt message từ ValidationPipe (chuỗi hoặc mảng các lỗi)
+        message = (res as { message: string | string[] }).message
+      }
     }
 
-    this.logger.error(`HTTP Status: ${status} Error Message: ${JSON.stringify(message)} Path: ${request.url}`)
+    // Ghi log chi tiết kèm stack trace nếu là lỗi 500 không xác định
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      const stack = exception instanceof Error ? exception.stack : undefined
+      this.logger.error(`[${request.method}] ${request.url} - Status: ${status}`, stack)
+    } else {
+      this.logger.warn(`[${request.method}] ${request.url} - Status: ${status} - Message: ${JSON.stringify(message)}`)
+    }
 
     response.status(status).json({
       success: false,
       statusCode: status,
-      message: message,
+      message,
       timestamp: new Date().toISOString(),
       path: request.url,
     })
