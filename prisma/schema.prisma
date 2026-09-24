@@ -6,259 +6,334 @@ generator client {
   provider = "prisma-client-js"
 }
 
-model User {
-  id               String   @id @default(uuid()) @db.Uuid
-  email            String   @unique
-  passwordHash     String
-  fullName         String
-  universityName   String?
-  currentYear      Int?
-  githubUsername   String?
-  subscriptionTier String   @default("FREE")
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @default(now()) @updatedAt
+// =========================================================================
+// 1. ENUMS (Máy trạng thái & Phân loại nghiệp vụ)
+// =========================================================================
 
-  userSkills         UserSkill[]
-  skillTree          SkillTree?
-  academicTranscript AcademicTranscript?
-  githubProfile      GithubProfile?
-  portfolio          Portfolio?
-  aiAnalyses         AiAnalysis[]
-  recommendations    Recommendation[]
-
-  @@index([email])
-  @@index([githubUsername])
-  @@map("users")
+enum UserRole {
+  SHOP_OWNER // Chủ xưởng: Toàn quyền tài chính, duyệt kính, điều phối
+  SURVEYOR // Kỹ thuật đo: Khảo sát hiện trường, tạo spec cửa
+  WORKSHOP_FABRICATOR // Thợ xưởng: Cắt, ép góc, đối chiếu lọt lòng thực tế
+  QC_INSPECTOR // Kiểm soát chất lượng: Quyền BLOCK tiến độ
+  ON_SITE_INSTALLER // Thợ công trình: Lắp đặt, gửi hóa đơn phát sinh
 }
 
-model Skill {
-  id              String   @id @default(uuid()) @db.Uuid
-  name            String   @unique
-  category        String
-  difficultyLevel Int      @default(1)
-  demandScore     Float    @default(0)
-  createdAt       DateTime @default(now())
+enum ProjectStatus {
+  SURVEYING // 1. Khảo sát đo đạc hiện trường
+  QUOTED // 2. Đã bóc tách & sinh báo giá
+  PRODUCTION_CONFIRMED // 3. Đã nhận cọc & chốt đơn
+  MANUFACTURING // 4. Đang gia công cắt nhôm, ráp khung
+  READY_TO_SHIP // 5. Đã pass QC xưởng, sẵn sàng chở đi
+  INSTALLING // 6. Đang lắp đặt tại công trình
+  QC_PASSED // 7. Đã pass nghiệm thu kỹ thuật hiện trường
+  HANDED_OVER // 8. Khách hàng đã ký biên bản bàn giao
+  SETTLED // 9. Đã quyết toán công nợ & đóng dự án
+}
 
-  userSkills      UserSkill[]
-  skillTreeNodes  SkillTreeNode[]
-  recommendations Recommendation[]
-  jobMarketTrends JobMarketTrend[]
-  skillResources  SkillResource[]
+enum DoorType {
+  CASEMENT_DOOR // Cửa đi mở quay
+  SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
+  CASEMENT_WINDOW // Cửa sổ mở quay / hất
+  FIXED_WINDOW // Vách cố định (Fix)
+}
+
+enum AluminumSystem {
+  XINGFA_55 // Hệ 55 vát cạnh hoặc tiêu chuẩn
+  XINGFA_93 // Hệ 93 trượt lùa
+  SLIM_INTERIOR // Hệ nhôm nội thất siêu mỏng
+  OTHER_SYSTEM // Hệ phụ trợ khác
+}
+
+enum GlassType {
+  TEMPERED_8MM // Cường lực 8 ly
+  TEMPERED_10MM // Cường lực 10 ly
+  LAMINATED_8_38MM // Dán an toàn 8.38 ly
+  LAMINATED_10_38MM // Dán an toàn 10.38 ly
+  INSULATED_DOUBLE // Hộp kính hút chân không
+}
+
+enum TaskType {
+  CUT_ALUMINUM // Cắt nhôm theo sơ đồ Cut-List
+  CORNER_CRIMPING // Bấm góc / Ép góc thủy lực
+  ASSEMBLE_HARDWARE // Khoét khóa, lắp bản lề, phụ kiện
+  INSTALL_GLASS // Vào kính, chèn ron, đi keo kết cấu
+  ON_SITE_INSTALLATION // Cân nivo, lắp khung, bắn foam, silicone
+}
+
+enum TaskStatus {
+  TODO // Chờ thực hiện
+  IN_PROGRESS // Đang làm (Timer đang chạy)
+  DONE // Hoàn thành
+  REWORK // Bị QC đánh lỗi, đang sửa lại
+}
+
+enum GlassOrderStatus {
+  WAITING_MEASUREMENT // Chờ thợ ép khung đo thực tế
+  VERIFIED_BY_WORKSHOP // Thợ đã xác nhận 100% khớp số đo lọt lòng
+  APPROVED_BY_OWNER // Chủ xưởng đã duyệt gửi nhà máy
+  DELIVERED // Kính đã về xưởng an toàn
+}
+
+enum QcStage {
+  TOOL_CHECK // Kiểm đồ nghề trước khi xuất xe
+  SHOP_INSPECTION // Kiểm định xưởng trước khi xuất kho
+  ON_SITE_INSPECTION // Kiểm định kỹ thuật lắp đặt hiện trường
+  FINAL_HANDOVER // Nghiệm thu bàn giao cùng chủ nhà
+}
+
+// =========================================================================
+// 2. MASTER DATA (Dữ liệu gốc & Quy cách kỹ thuật)
+// =========================================================================
+
+model User {
+  id           String   @id @default(uuid())
+  phone        String   @unique
+  fullName     String
+  passwordHash String
+  role         UserRole
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  // Relations
+  assignedTasks Task[]           @relation("UserTasks")
+  qcInspections QcTicket[]       @relation("UserQcTickets")
+  expenses      ProjectExpense[] @relation("UserExpenses")
+  auditLogs     AuditLog[]       @relation("UserAuditLogs")
+
+  @@index([role])
+}
+
+model AluminumProfile {
+  id                String         @id @default(uuid())
+  code              String         @unique // C3303, D3304, D3318...
+  system            AluminumSystem
+  name              String // Khung bao cửa đi, Cánh cửa đi...
+  standardLengthMm  Decimal        @default(6000.0) @db.Decimal(8, 2)
+  weightPerMeter    Decimal        @db.Decimal(6, 3) // Trọng lượng kg/m
+  costPricePerMeter Decimal        @db.Decimal(12, 2) // Giá vốn nhôm (Bảo mật RBAC)
+  deductionRules    Json // { "casement": "H - 45", "angleLeft": 45, "angleRight": 45 }
+
+  // Relations
+  doorCutItems DoorCutItem[]
+  cutListPlans CutListPlan[]
+
+  @@index([system])
+}
+
+model HardwareItem {
+  id           String  @id @default(uuid())
+  sku          String  @unique // KINLONG-4D, DRAHO-LOCK...
+  name         String
+  category     String // Bản lề, Khóa, Tay nắm, Ke góc, Gioăng, Keo
+  unit         String // Cái, Bộ, Mét, Chai
+  costPrice    Decimal @db.Decimal(12, 2)
+  sellingPrice Decimal @db.Decimal(12, 2)
 
   @@index([category])
-  @@index([demandScore])
-  @@map("skills")
 }
 
-model UserSkill {
-  id               String   @id @default(uuid()) @db.Uuid
-  userId           String   @db.Uuid
-  skillId          String   @db.Uuid
-  proficiencyLevel Int      @default(1)
-  hoursSpent       Int      @default(0)
-  verifiedByGithub Boolean  @default(false)
-  createdAt        DateTime @default(now())
+// =========================================================================
+// 3. PROJECT & DOORS (Hồ sơ công trình & Chi tiết bóc tách)
+// =========================================================================
 
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+model Project {
+  id            String        @id @default(uuid())
+  code          String        @unique // PRJ-2026-001
+  name          String
+  clientName    String
+  clientPhone   String
+  clientAddress String        @db.Text
+  status        ProjectStatus @default(SURVEYING)
 
-  @@unique([userId, skillId])
-  @@index([userId])
-  @@map("userSkills")
+  // Dòng tiền báo giá (Luồng 1)
+  totalAreaM2     Decimal @default(0) @db.Decimal(8, 2)
+  totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
+  depositPaid     Decimal @default(0) @db.Decimal(12, 2)
+  pdfQuoteUrl     String?
+  isQuoteApproved Boolean @default(false)
+
+  // Quyết toán tài chính & Lợi nhuận (Luồng 5)
+  materialCost      Decimal @default(0) @db.Decimal(12, 2)
+  laborCost         Decimal @default(0) @db.Decimal(12, 2)
+  siteExpenses      Decimal @default(0) @db.Decimal(12, 2)
+  actualGrossProfit Decimal @default(0) @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  doors        Door[]
+  glassOrder   GlassOrder?
+  cutListPlans CutListPlan[]
+  tasks        Task[]
+  qcTickets    QcTicket[]
+  expenses     ProjectExpense[]
+
+  @@index([status])
 }
 
-model SkillTree {
-  id                   String    @id @default(uuid()) @db.Uuid
-  userId               String    @unique @db.Uuid
-  careerPath           String
-  completionPercentage Float     @default(0)
-  lastAnalyzedAt       DateTime?
-  createdAt            DateTime  @default(now())
+model Door {
+  id             String         @id @default(uuid())
+  projectId      String
+  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  code           String // D1, D2, W1...
+  doorType       DoorType
+  system         AluminumSystem
+  rawWidth       Decimal        @db.Decimal(8, 2) // mm phủ bì
+  rawHeight      Decimal        @db.Decimal(8, 2) // mm phủ bì
+  quantity       Int            @default(1)
+  wallNotes      String?        @db.Text
+  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
-  user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  nodes SkillTreeNode[]
+  // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
+  glassType         GlassType
+  glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
+  glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
+  glassActualW      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
+  glassActualH      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
+  isGlassVerified   Boolean   @default(false) // Thợ xưởng chốt
+  glassVerifiedAt   DateTime?
 
-  @@index([userId])
-  @@index([completionPercentage])
-  @@map("skillTrees")
+  createdAt DateTime @default(now())
+
+  // Relations
+  doorCutItems DoorCutItem[]
+  tasks        Task[]
+  qcTickets    QcTicket[]
+
+  @@index([projectId])
 }
 
-model SkillTreeNode {
-  id           String    @id @default(uuid()) @db.Uuid
-  skillTreeId  String    @db.Uuid
-  skillId      String    @db.Uuid
-  nodeLevel    Int
-  isVisible    Boolean   @default(true)
-  isCompleted  Boolean   @default(false)
-  priorityRank Int?
-  completedAt  DateTime?
-  createdAt    DateTime  @default(now())
+model DoorCutItem {
+  id            String          @id @default(uuid())
+  doorId        String
+  door          Door            @relation(fields: [doorId], references: [id], onDelete: Cascade)
+  profileId     String
+  profile       AluminumProfile @relation(fields: [profileId], references: [id])
+  partName      String // Khung đứng, Khung ngang, Cánh đứng...
+  cutLengthMm   Decimal         @db.Decimal(8, 2)
+  cutAngleLeft  Int             @default(45)
+  cutAngleRight Int             @default(45)
+  quantity      Int // Tổng số đoạn cần cắt
 
-  skillTree SkillTree @relation(fields: [skillTreeId], references: [id], onDelete: Cascade)
-  skill     Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
-
-  @@unique([skillTreeId, skillId])
-  @@index([skillTreeId])
-  @@index([priorityRank])
-  @@map("skillTreeNodes")
+  @@index([doorId])
+  @@index([profileId])
 }
 
-model AcademicTranscript {
-  id              String   @id @default(uuid()) @db.Uuid
-  userId          String   @unique @db.Uuid
-  documentUrl     String
-  gpa             Float?
-  parsedCourses   Json?
-  skillExtraction Json?
-  isVerified      Boolean  @default(false)
-  createdAt       DateTime @default(now())
+// =========================================================================
+// 4. CUT-LIST & ĐẶT KÍNH (Tối ưu vật tư & Chốt chặn mua hàng)
+// =========================================================================
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+model CutListPlan {
+  id              String          @id @default(uuid())
+  projectId       String
+  project         Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  profileId       String
+  profile         AluminumProfile @relation(fields: [profileId], references: [id])
+  totalStockBars  Int // Số cây 6m cần xuất
+  wastePercentage Decimal         @db.Decimal(5, 2) // % hao hụt
+  cuttingPatterns Json // [{ "bar": 1, "cuts": [2150, 2150, 1500], "waste": 200 }]
+  createdAt       DateTime        @default(now())
 
-  @@index([userId])
-  @@map("academicTranscripts")
+  @@index([projectId])
+  @@index([profileId])
 }
 
-model GithubProfile {
-  id              String    @id @default(uuid()) @db.Uuid
-  userId          String    @unique @db.Uuid
-  githubUsername  String    @unique
-  profileUrl      String
-  accessToken     String?
-  extractedSkills Json?
-  lastSyncedAt    DateTime?
-  createdAt       DateTime  @default(now())
-
-  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  repositories GithubRepository[]
-
-  @@index([userId])
-  @@index([githubUsername])
-  @@map("githubProfiles")
+model GlassOrder {
+  id             String           @id @default(uuid())
+  projectId      String           @unique
+  project        Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  status         GlassOrderStatus @default(WAITING_MEASUREMENT)
+  supplierName   String?
+  totalAreaM2    Decimal          @default(0) @db.Decimal(8, 2)
+  totalCost      Decimal          @default(0) @db.Decimal(12, 2)
+  ownerApproved  Boolean          @default(false)
+  approvedAt     DateTime?
+  glassSpecsJson Json // Quy cách chi tiết gửi xưởng kính
+  updatedAt      DateTime         @updatedAt
 }
 
-model GithubRepository {
-  id              String   @id @default(uuid()) @db.Uuid
-  githubProfileId String   @db.Uuid
-  repoName        String
-  repoUrl         String
-  languages       Json?
-  mainLanguage    String?
-  extractedSkills Json?
-  createdAt       DateTime @default(now())
+// =========================================================================
+// 5. KANBAN, ĐO LƯỜNG HIỆU SUẤT & CHỐNG THỢ LƯỜI (Luồng 3 & 6)
+// =========================================================================
 
-  githubProfile GithubProfile @relation(fields: [githubProfileId], references: [id], onDelete: Cascade)
+model Task {
+  id           String     @id @default(uuid())
+  projectId    String
+  project      Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  doorId       String?
+  door         Door?      @relation(fields: [doorId], references: [id], onDelete: SetNull)
+  assignedToId String
+  assignedTo   User       @relation("UserTasks", fields: [assignedToId], references: [id])
+  taskType     TaskType
+  status       TaskStatus @default(TODO)
 
-  @@index([githubProfileId])
-  @@map("githubRepositories")
+  // Cơ chế đo hiệu suất theo Quota & Timer
+  targetQuota     Int       @default(1)
+  completedQuota  Int       @default(0)
+  startedAt       DateTime?
+  completedAt     DateTime?
+  durationSeconds Int       @default(0)
+  reworkCount     Int       @default(0)
+  reworkReason    String?   @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@index([projectId])
+  @@index([assignedToId])
+  @@index([status])
 }
 
-model Portfolio {
-  id            String   @id @default(uuid()) @db.Uuid
-  userId        String   @unique @db.Uuid
-  portfolioUrl  String?  @unique
-  portfolioSlug String?  @unique
-  isPublic      Boolean  @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @default(now()) @updatedAt
+// =========================================================================
+// 6. KIỂM ĐỊNH CHẤT LƯỢNG (QC BLOCKING) & CHI PHÍ PHÁT SINH (Luồng 3, 4, 5)
+// =========================================================================
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@index([portfolioSlug])
-  @@map("portfolios")
-}
-
-model AiAnalysis {
-  id                 String   @id @default(uuid()) @db.Uuid
-  userId             String   @db.Uuid
-  analysisType       String
-  inputData          Json?
-  aiResponse         Json?
-  skillGapIdentified Json?
-  recommendedPath    String?  @db.Text
-  confidenceScore    Float?
-  modelUsed          String?
-  tokensUsed         Int?
-  createdAt          DateTime @default(now())
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@index([analysisType])
-  @@index([createdAt])
-  @@map("aiAnalyses")
-}
-
-model Recommendation {
-  id                 String    @id @default(uuid()) @db.Uuid
-  userId             String    @db.Uuid
-  skillId            String    @db.Uuid
-  recommendationType String?
-  priorityScore      Float?
-  reason             String?   @db.Text
-  resourceUrls       Json?
-  userClicked        Boolean   @default(false)
-  userDismissed      Boolean   @default(false)
-  createdAt          DateTime  @default(now())
-  expiresAt          DateTime?
-
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  skill Skill @relation(fields: [skillId], references: [id])
-
-  @@index([userId])
-  @@index([priorityScore])
-  @@map("recommendations")
-}
-
-model JobMarketTrend {
-  id               String    @id @default(uuid()) @db.Uuid
-  skillId          String    @db.Uuid
-  period           String?
-  jobListingsCount Int?
-  salaryRangeMin   Int?
-  salaryRangeMax   Int?
-  trendPercentage  Float?
-  dataFetchedAt    DateTime?
-  createdAt        DateTime  @default(now())
-
-  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
-
-  @@index([skillId])
-  @@index([period])
-  @@map("jobMarketTrends")
-}
-
-model Affiliate {
-  id             String   @id @default(uuid()) @db.Uuid
-  partnerName    String   @unique
-  affiliateUrl   String?
-  commissionRate Float    @default(5)
-  isActive       Boolean  @default(true)
+model QcTicket {
+  id             String   @id @default(uuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  doorId         String?
+  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
+  inspectorId    String
+  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
+  stage          QcStage
+  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
+  failReason     String?  @db.Text
+  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
+  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
   createdAt      DateTime @default(now())
 
-  skillResources SkillResource[]
-
-  @@index([partnerName])
-  @@map("affiliates")
+  @@index([projectId])
+  @@index([inspectorId])
 }
 
-model SkillResource {
-  id            String   @id @default(uuid()) @db.Uuid
-  skillId       String   @db.Uuid
-  affiliateId   String?  @db.Uuid
-  resourceType  String?
-  title         String
-  url           String
-  cost          Float    @default(0)
-  rating        Float?
-  durationHours Int?
-  createdAt     DateTime @default(now())
+model ProjectExpense {
+  id              String   @id @default(uuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  reportedById    String
+  reportedBy      User     @relation("UserExpenses", fields: [reportedById], references: [id])
+  expenseType     String // Thuê xe ba gác, Mua keo phụ, Ăn tăng ca...
+  amount          Decimal  @db.Decimal(12, 2)
+  description     String   @db.Text
+  receiptImageUrl String?
+  isApproved      Boolean  @default(false)
+  createdAt       DateTime @default(now())
 
-  skill     Skill      @relation(fields: [skillId], references: [id], onDelete: Cascade)
-  affiliate Affiliate? @relation(fields: [affiliateId], references: [id])
+  @@index([projectId])
+  @@index([reportedById])
+}
 
-  @@index([skillId])
-  @@index([resourceType])
-  @@map("skillResources")
+model AuditLog {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation("UserAuditLogs", fields: [userId], references: [id])
+  action       String // CONFIRM_PRODUCTION, APPROVE_GLASS, BLOCK_QC, SETTLE_PROJECT
+  targetEntity String // Project, Door, GlassOrder...
+  targetId     String
+  metaData     Json?
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([targetEntity, targetId])
 }
