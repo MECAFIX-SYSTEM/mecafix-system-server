@@ -11,7 +11,7 @@ export class ProjectResponseDto {
   @ApiProperty({ example: 'Biệt Thự Vườn Thảo Điền' })
   name: string
 
-  @ApiProperty({ example: 'Anh Hoàng Khách Hàng' })
+  @ApiProperty({ example: 'Nguyễn Văn Khách Hàng' })
   clientName: string
 
   @ApiProperty({ example: '0987654321' })
@@ -27,8 +27,8 @@ export class ProjectResponseDto {
   totalAreaM2: number
 
   @ApiPropertyOptional({
-    example: 'Đã kiểm tra kích thước lọt lòng và trừ hèm chuẩn',
-    description: 'Ghi chú kỹ thuật khi duyệt sản xuất',
+    example: 'Đã kiểm tra kích thước lọt lòng',
+    description: 'Ghi chú kỹ thuật khi phê duyệt sản xuất',
   })
   technicalNote?: string
 
