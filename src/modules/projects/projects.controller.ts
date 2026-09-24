@@ -1,0 +1,121 @@
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
+import { ProjectsService } from './projects.service'
+import { CreateProjectDto } from './dto/create-project.dto'
+import { UpdateProjectDto } from './dto/update-project.dto'
+import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { ApproveTechnicalDto } from './dto/approve-technical.dto'
+import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
+import { ProjectResponseDto } from './dto/project-response.dto'
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
+import { RolesGuard } from '../../common/guards/roles.guard'
+import { Roles } from '../../common/decorators/roles.decorator'
+import { CurrentUser } from '../../common/decorators/current-user.decorator'
+import { ProjectStatus, User, UserRole } from '@prisma/client'
+
+@ApiTags('3. Luồng 1: Giám sát Hồ sơ Công trình (Projects)')
+@Controller('projects')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiBearerAuth('JWT-auth')
+export class ProjectsController {
+  constructor(private readonly projectsService: ProjectsService) {}
+
+  @Post()
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Khởi tạo hồ sơ công trình để khảo sát',
+    description: 'Tạo mã công trình, địa chỉ, thông tin hiện trường. Trạng thái khởi đầu: SURVEYING.',
+  })
+  @ApiResponse({ status: 201, type: ProjectResponseDto })
+  async create(@Body() dto: CreateProjectDto, @CurrentUser() user: User) {
+    return this.projectsService.create(dto, user.id)
+  }
+
+  @Get()
+  @ApiOperation({
+    summary: 'Danh sách công trình đang theo dõi',
+    description: 'Tất cả các bộ phận (Thợ đo, Thợ xưởng, QC, Thợ lắp) đều có thể xem để nắm tiến độ.',
+  })
+  @ApiQuery({ name: 'status', enum: ProjectStatus, required: false })
+  @ApiResponse({ status: 200, type: [ProjectResponseDto] })
+  async findAll(@Query('status') status?: ProjectStatus) {
+    return this.projectsService.findAll(status)
+  }
+
+  @Get('my-assigned')
+  @ApiOperation({
+    summary: '[THỢ ĐO / THỢ LẮP] Xem danh sách công trình được phân công cho mình',
+    description: 'Thợ mở điện thoại lên xem danh sách công trình & công việc mình đang chịu trách nhiệm.',
+  })
+  @ApiResponse({ status: 200, type: [ProjectResponseDto] })
+  async findMyAssigned(@CurrentUser() user: User) {
+    return this.projectsService.findMyAssignedProjects(user.id)
+  }
+
+  @Get(':id')
+  @ApiOperation({
+    summary: 'Xem chi tiết công trình & danh sách các bộ cửa',
+    description: 'Hiển thị mã công trình, địa chỉ, danh sách bộ cửa D1, D2... và tiến độ các tác vụ.',
+  })
+  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  async findOne(@Param('id') id: string) {
+    return this.projectsService.findOne(id)
+  }
+
+  @Patch(':id/assign-surveyor')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Phân công Thợ đo (Surveyor) đi khảo sát hiện trường',
+    description: 'Chủ xưởng giao việc cho thợ đo. Hệ thống tự động tạo hoặc cập nhật Task khảo sát hiện trường.',
+  })
+  @ApiResponse({ status: 200, description: 'Phân công thợ đo thành công' })
+  async assignSurveyor(@Param('id') id: string, @Body() dto: AssignSurveyorDto, @CurrentUser() user: User) {
+    return this.projectsService.assignSurveyor(id, dto, user.id)
+  }
+
+  @Patch(':id/approve-technical')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / KỸ THUẬT TRƯỞNG] Duyệt hồ sơ kỹ thuật & Phát lệnh sản xuất',
+    description:
+      'Chốt chặn kỹ thuật: Sau khi thợ đo nhập đủ danh mục cửa, Chủ xưởng kiểm tra và bấm duyệt để công trình chính thức chuyển sang giai đoạn sản xuất (PRODUCTION_CONFIRMED).',
+  })
+  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  async approveTechnical(@Param('id') id: string, @Body() dto: ApproveTechnicalDto, @CurrentUser() user: User) {
+    return this.projectsService.approveTechnical(id, dto, user.id)
+  }
+
+  @Patch(':id/status')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: 'Cập nhật trạng thái tiến độ công trình (FSM Engine)',
+    description:
+      'Chuyển bước thi công thực tế của công trình (bắt đầu cắt ráp, lên xe chở đi, bắt đầu lắp đặt, bàn giao). Tự động kiểm tra chốt chặn QC xưởng và QC hiện trường.',
+  })
+  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  async updateStatus(@Param('id') id: string, @Body() dto: UpdateProjectStatusDto, @CurrentUser() user: User) {
+    return this.projectsService.updateStatus(id, dto.status, user.role, user.id)
+  }
+
+  @Patch(':id')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Cập nhật thông tin công trình',
+    description: 'Chỉnh sửa tên công trình, SĐT khách hàng, địa chỉ thi công.',
+  })
+  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  async update(@Param('id') id: string, @Body() dto: UpdateProjectDto, @CurrentUser() user: User) {
+    return this.projectsService.update(id, dto, user.id)
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xóa hồ sơ công trình',
+    description: 'Chỉ cho phép xóa khi công trình còn ở giai đoạn SURVEYING. Đã duyệt sản xuất sẽ bị chặn.',
+  })
+  @ApiResponse({ status: 200, description: 'Xóa thành công' })
+  async remove(@Param('id') id: string, @CurrentUser() user: User) {
+    return this.projectsService.remove(id, user.id)
+  }
+}
