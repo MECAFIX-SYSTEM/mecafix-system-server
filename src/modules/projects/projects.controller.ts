@@ -13,7 +13,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { ProjectStatus, User, UserRole } from '@prisma/client'
 
-@ApiTags('3. Luồng 1: Giám sát Hồ sơ Công trình (Projects)')
+@ApiTags('3. Luồng 1.1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('projects')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @ApiBearerAuth('JWT-auth')
