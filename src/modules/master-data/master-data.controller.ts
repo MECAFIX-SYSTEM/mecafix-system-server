@@ -8,7 +8,7 @@ import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { UserRole } from '@prisma/client'
 
-@ApiTags('2. Danh mục Gốc & Định mức (Master Data)')
+@ApiTags('Danh mục Gốc & Định mức (Master Data)')
 @Controller('master-data')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @ApiBearerAuth('JWT-auth')
