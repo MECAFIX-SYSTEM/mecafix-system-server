@@ -13,7 +13,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { ProjectStatus, User, UserRole } from '@prisma/client'
 
-@ApiTags('3. Luồng 1.1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
+@ApiTags('Luồng 1.1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('projects')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @ApiBearerAuth('JWT-auth')
@@ -50,6 +50,17 @@ export class ProjectsController {
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
     return this.projectsService.findMyAssignedProjects(user.id)
+  }
+
+  @Get('available-surveyors')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Danh sách thợ đo khả dụng để phân công khảo sát',
+    description: 'Lấy danh sách các nhân sự có quyền SURVEYOR và tài khoản đang kích hoạt.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh sách thợ đo thành công' })
+  async getAvailableSurveyors() {
+    return this.projectsService.findAvailableSurveyors()
   }
 
   @Get(':id')

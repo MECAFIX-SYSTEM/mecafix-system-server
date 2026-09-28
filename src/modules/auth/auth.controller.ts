@@ -16,7 +16,7 @@ import {
   UpdateUserStatusDto,
 } from './dto/user-management.dto'
 
-@ApiTags('1. Xác thực & Phân quyền (Auth & RBAC)')
+@ApiTags('Xác thực & Phân quyền (Auth & RBAC)')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
