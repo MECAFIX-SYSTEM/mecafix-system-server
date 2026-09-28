@@ -32,7 +32,7 @@ enum ProjectStatus {
 
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
-  SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
+  // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
   CASEMENT_WINDOW // Cửa sổ mở quay / hất
   FIXED_WINDOW // Vách cố định (Fix)
 }
