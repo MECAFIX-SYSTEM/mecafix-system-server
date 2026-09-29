@@ -1,5 +1,14 @@
 import 'dotenv/config'
-import { PrismaClient, UserRole, AluminumSystem } from '@prisma/client'
+import {
+  PrismaClient,
+  UserRole,
+  AluminumSystem,
+  ProjectStatus,
+  DoorType,
+  GlassType,
+  TaskType,
+  TaskStatus,
+} from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
@@ -212,7 +221,80 @@ async function main() {
     })
   }
   console.log('✅ Đã tạo thành công Master Data Phụ kiện & Vật tư')
-  console.log('🎉 Hoàn tất nạp dữ liệu khởi tạo!')
+
+  // -------------------------------------------------------------------------
+  // 5. DỮ LIỆU TEST MẪU DÀNH CHO LUỒNG 4 (LẮP ĐẶT HIỆN TRƯỜNG)
+  // -------------------------------------------------------------------------
+  const installer = await prisma.user.findUnique({
+    where: { phone: '0905556666' },
+  })
+
+  if (installer) {
+    // 5.1 Tạo dự án mẫu ở trạng thái READY_TO_SHIP
+    const testProject = await prisma.project.upsert({
+      where: { code: 'PRJ-INSTALL-TEST' },
+      update: {
+        status: ProjectStatus.READY_TO_SHIP,
+      },
+      create: {
+        code: 'PRJ-INSTALL-TEST',
+        name: 'Biệt Thự Thảo Điền (Test Luồng 4)',
+        clientName: 'Anh Tuấn',
+        clientPhone: '0988776655',
+        clientAddress: '15/2 Quốc Hương, Thảo Điền, TP. Thủ Đức',
+        status: ProjectStatus.READY_TO_SHIP,
+        totalAreaM2: 12.5,
+      },
+    })
+
+    // 5.2 Tạo bộ cửa mẫu
+    let testDoor = await prisma.door.findFirst({
+      where: { projectId: testProject.id, code: 'D1-MAIN' },
+    })
+
+    if (!testDoor) {
+      testDoor = await prisma.door.create({
+        data: {
+          projectId: testProject.id,
+          code: 'D1-MAIN',
+          doorType: DoorType.CASEMENT_DOOR,
+          system: AluminumSystem.XINGFA_55,
+          rawWidth: 950,
+          rawHeight: 2200,
+          quantity: 1,
+          glassType: GlassType.TEMPERED_8MM,
+          glassWidthTheory: 725,
+          glassHeightTheory: 2010,
+          isGlassVerified: true,
+          wallNotes: 'Tường trát phẳng, nền đã ốp gạch xong',
+        },
+      })
+    }
+
+    // 5.3 Tạo Task lắp đặt sẵn sàng cho Thợ thi công
+    const existingTask = await prisma.task.findFirst({
+      where: {
+        projectId: testProject.id,
+        taskType: TaskType.ON_SITE_INSTALLATION,
+      },
+    })
+
+    if (!existingTask) {
+      await prisma.task.create({
+        data: {
+          projectId: testProject.id,
+          doorId: testDoor.id,
+          assignedToId: installer.id,
+          taskType: TaskType.ON_SITE_INSTALLATION,
+          status: TaskStatus.TODO,
+          targetQuota: 1,
+        },
+      })
+    }
+    console.log('✅ Đã tạo dữ liệu mẫu cho Luồng 4 (Dự án: PRJ-INSTALL-TEST, Task gán cho thợ 0905556666)')
+  }
+
+  console.log('🎉 Hoàn tất nạp toàn bộ dữ liệu khởi tạo!')
 }
 
 main()
