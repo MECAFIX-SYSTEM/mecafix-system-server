@@ -30,13 +30,6 @@ enum ProjectStatus {
   SETTLED // 9. Đã quyết toán công nợ & đóng dự án
 }
 
-enum OpeningDirection {
-  FIXED // Không mở được
-  LEFT // Trái
-  RIGHT // Phải
-  UP // Đẩy lên (hất lên)
-}
-
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
   // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
@@ -65,6 +58,7 @@ enum TaskType {
   ASSEMBLE_HARDWARE // Khoét khóa, lắp bản lề, phụ kiện
   INSTALL_GLASS // Vào kính, chèn ron, đi keo kết cấu
   ON_SITE_INSTALLATION // Cân nivo, lắp khung, bắn foam, silicone
+  WARRANTY_REPAIR // Sửa chữa, khắc phục bảo hành sau bàn giao
 }
 
 enum TaskStatus {
@@ -93,6 +87,7 @@ enum ExpenseType {
   ADDITIONAL_MATERIALS // Mua bổ sung keo bọt, silicone, ốc vít, con kê
   OVERTIME_MEAL // Chi phí hỗ trợ ăn uống tăng ca tại công trình
   INCIDENTAL // Chi phí phát sinh khác tại hiện trường
+  WARRANTY_COST // Chi phí vật tư thay thế, bảo dưỡng bảo hành
 }
 
 // =========================================================================
@@ -187,18 +182,18 @@ model Project {
 }
 
 model Door {
-  id               String           @id @default(uuid())
-  projectId        String
-  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  code             String // D1, D2, W1...
-  doorType         DoorType
-  openingDirection OpeningDirection @default(LEFT) // <--- THÊM DÒNG NÀY
-  system           AluminumSystem
-  rawWidth         Decimal          @db.Decimal(8, 2) // mm phủ bì
-  rawHeight        Decimal          @db.Decimal(8, 2) // mm phủ bì
-  quantity         Int              @default(1)
-  wallNotes        String?          @db.Text
-  hardwareConfig   Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  id             String         @id @default(uuid())
+  projectId      String
+  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  code           String // D1, D2, W1...
+  doorType       DoorType
+  system         AluminumSystem
+  openingDirection  OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
+  rawWidth       Decimal        @db.Decimal(8, 2) // mm phủ bì
+  rawHeight      Decimal        @db.Decimal(8, 2) // mm phủ bì
+  quantity       Int            @default(1)
+  wallNotes      String?        @db.Text
+  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
@@ -292,8 +287,8 @@ model Task {
   reworkCount     Int       @default(0)
   reworkReason    String?   @db.Text
 
-  // Bổ sung: Lưu danh sách ảnh tiến độ thi công của thợ (Bước 2)
-  progressImages Json? // ["https://s3.../lap_khung.jpg", "https://s3.../silicone.jpg"]
+  // Lưu ảnh tiến độ thi công / khắc phục sự cố
+  progressImages Json?
 
   createdAt DateTime @default(now())
 
@@ -331,7 +326,7 @@ model ProjectExpense {
   project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   reportedById    String
   reportedBy      User        @relation("UserExpenses", fields: [reportedById], references: [id])
-  expenseType     ExpenseType // Đã chuẩn hóa thành Enum
+  expenseType     ExpenseType
   amount          Decimal     @db.Decimal(12, 2)
   description     String      @db.Text
   receiptImageUrl String?
@@ -354,4 +349,11 @@ model AuditLog {
 
   @@index([userId])
   @@index([targetEntity, targetId])
+}
+
+enum OpeningDirection {
+  LEFT   // Mở quay trái
+  RIGHT  // Mở quay phải
+  UP     // Mở hất lên (cửa sổ)
+  FIXED  // Vách cố định không mở
 }
