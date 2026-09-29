@@ -15,10 +15,8 @@ export interface CalculationResult {
 }
 
 export interface CustomDeductions {
-  // Trừ hèm cánh
   doorWidthDeduction?: number
   doorHeightDeduction?: number
-  // Trừ hèm kính từ cánh (hoặc từ phủ bì với Fix)
   glassWidthDeduction?: number
   glassHeightDeduction?: number
 }
@@ -26,7 +24,7 @@ export interface CustomDeductions {
 export class DoorCalculationEngine {
   /**
    * Tính toán bóc tách phôi nhôm và kích thước kính
-   * Mặc định áp dụng công thức Khung Bao 65
+   * Mặc định áp dụng công thức Khung Bao 65 của xưởng
    */
   static calculate(
     doorType: DoorType,
@@ -55,7 +53,7 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa đi 2 cánh
+          // Khung bao đứng & ngang
           cutItems.push({
             partName: 'Khung bao đứng',
             cutLengthMm: rawHeight,
@@ -71,7 +69,7 @@ export class DoorCalculationEngine {
             quantity: 1,
           })
 
-          // Cánh cửa đi 2 cánh (2 cánh => 4 cây đứng, 4 cây ngang)
+          // Cánh đứng & ngang (2 cánh => 4 cây đứng, 4 cây ngang)
           cutItems.push({
             partName: 'Cánh đứng cửa đi',
             cutLengthMm: sashH,
@@ -98,7 +96,7 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa đi 1 cánh
+          // Khung bao đứng & ngang
           cutItems.push({
             partName: 'Khung bao đứng',
             cutLengthMm: rawHeight,
@@ -114,7 +112,7 @@ export class DoorCalculationEngine {
             quantity: 1,
           })
 
-          // Cánh cửa đi 1 cánh
+          // Cánh đứng & ngang
           cutItems.push({
             partName: 'Cánh đứng cửa đi',
             cutLengthMm: sashH,
@@ -147,7 +145,7 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa sổ 2 cánh
+          // Khung bao cửa sổ
           cutItems.push({
             partName: 'Khung bao đứng cửa sổ',
             cutLengthMm: rawHeight,
@@ -163,7 +161,7 @@ export class DoorCalculationEngine {
             quantity: 2,
           })
 
-          // Cánh cửa sổ 2 cánh
+          // Cánh cửa sổ
           cutItems.push({
             partName: 'Cánh đứng cửa sổ',
             cutLengthMm: sashH,
@@ -190,7 +188,7 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa sổ 1 cánh
+          // Khung bao cửa sổ
           cutItems.push({
             partName: 'Khung bao đứng cửa sổ',
             cutLengthMm: rawHeight,
@@ -206,7 +204,7 @@ export class DoorCalculationEngine {
             quantity: 2,
           })
 
-          // Cánh cửa sổ 1 cánh
+          // Cánh cửa sổ
           cutItems.push({
             partName: 'Cánh đứng cửa sổ',
             cutLengthMm: sashH,
@@ -232,7 +230,6 @@ export class DoorCalculationEngine {
         glassW = rawWidth - fixDed
         glassH = rawHeight - fixDed
 
-        // Khung bao vách Fix
         cutItems.push({
           partName: 'Khung bao đứng vách kính',
           cutLengthMm: rawHeight,
@@ -250,7 +247,7 @@ export class DoorCalculationEngine {
         break
       }
 
-      // 4. CỬA LÙA (SLIDING_DOOR - Dự phòng)
+      // 4. CÁC HỆ KHÁC (Dự phòng cho cửa lùa)
       default: {
         const wDed = custom?.doorWidthDeduction ?? 50
         const hDed = custom?.doorHeightDeduction ?? 50

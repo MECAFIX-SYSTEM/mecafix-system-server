@@ -4,8 +4,9 @@ import { MasterDataModule } from './modules/master-data/master-data.module'
 import { Module } from '@nestjs/common'
 import { AuthModule } from './modules/auth/auth.module'
 import { PrismaModule } from './database/prisma.module'
+import { InstallationModule } from './modules/installation/installation.module'
 
 @Module({
-  imports: [DoorsModule, ProjectsModule, MasterDataModule, PrismaModule, AuthModule],
+  imports: [DoorsModule, ProjectsModule, MasterDataModule, PrismaModule, AuthModule, InstallationModule],
 })
 export class AppModule {}

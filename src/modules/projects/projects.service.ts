@@ -406,4 +406,24 @@ export class ProjectsService {
 
     return { message: `Đã xóa thành công hồ sơ công trình ${project.code}` }
   }
+
+  /**
+   * Lấy danh sách thợ đo (SURVEYOR) khả dụng để chủ xưởng phân công
+   */
+  async findAvailableSurveyors() {
+    return this.prisma.user.findMany({
+      where: {
+        role: UserRole.SURVEYOR,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        isActive: true,
+      },
+      orderBy: { fullName: 'asc' },
+    })
+  }
 }
