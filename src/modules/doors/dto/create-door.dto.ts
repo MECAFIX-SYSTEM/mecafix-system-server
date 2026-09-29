@@ -1,3 +1,6 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import {
   IsString,
@@ -11,7 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator'
 import { Type } from 'class-transformer'
-import { DoorType, AluminumSystem, GlassType } from '@prisma/client'
+import { DoorType, AluminumSystem, GlassType, OpeningDirection } from '@prisma/client'
 
 export class CustomDeductionDto {
   @ApiProperty({
@@ -50,7 +53,7 @@ export class CustomDeductionDto {
 export class CreateDoorDto {
   @ApiProperty({
     example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d',
-    description: 'ID của công trình (lấy từ API danh sách công trình)',
+    description: 'ID của công trình',
   })
   @IsString()
   @IsNotEmpty({ message: 'projectId không được để trống' })
@@ -67,17 +70,25 @@ export class CreateDoorDto {
   @ApiProperty({
     enum: DoorType,
     example: DoorType.CASEMENT_DOOR,
-    description:
-      'Loại cửa: CASEMENT_DOOR (Cửa đi mở quay), CASEMENT_WINDOW (Cửa sổ), FIXED_WINDOW (Vách fix), SLIDING_DOOR (Cửa lùa)',
+    description: 'Loại cửa: CASEMENT_DOOR, CASEMENT_WINDOW, FIXED_WINDOW, SLIDING_DOOR',
   })
   @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
   @IsNotEmpty()
   doorType: DoorType
 
+  @ApiProperty({
+    enum: OpeningDirection,
+    example: OpeningDirection.LEFT,
+    description: 'Hướng mở cửa: FIXED (Không mở được), LEFT (Trái), RIGHT (Phải), UP (Đẩy lên)',
+  })
+  @IsEnum(OpeningDirection, { message: 'Hướng mở cửa không hợp lệ. Chọn FIXED, LEFT, RIGHT hoặc UP' })
+  @IsNotEmpty({ message: 'Hướng mở cửa không được để trống' })
+  openingDirection: OpeningDirection
+
   @ApiPropertyOptional({
     example: 1,
     default: 1,
-    description: 'Số cánh của bộ cửa: 1 cánh, 2 cánh (hoặc 0 nếu là vách kính Fix)',
+    description: 'Số cánh: 1 cánh, 2 cánh (hoặc 0 nếu là vách kính Fix)',
   })
   @IsNumber()
   @IsOptional()
@@ -89,8 +100,7 @@ export class CreateDoorDto {
     enum: AluminumSystem,
     default: AluminumSystem.XINGFA_55,
     example: AluminumSystem.XINGFA_55,
-    description:
-      'Hệ nhôm. Nếu chọn XINGFA_55: MẶC ĐỊNH TỰ TÍNH THEO KHUNG BAO 65 (Không cần truyền customDeductions). Nếu chọn hệ khác: BẮT BUỘC TRUYỀN customDeductions.',
+    description: 'Hệ nhôm. XINGFA_55: Mặc định tính theo Khung bao 65. Hệ khác: Bắt buộc truyền customDeductions.',
   })
   @IsEnum(AluminumSystem, { message: 'system không hợp lệ' })
   @IsNotEmpty()
@@ -98,7 +108,7 @@ export class CreateDoorDto {
 
   @ApiProperty({
     example: 900,
-    description: 'Kích thước phủ bì chiều rộng W (mm) do thợ đo được',
+    description: 'Kích thước phủ bì chiều rộng W (mm)',
   })
   @IsNumber()
   @IsPositive({ message: 'Chiều rộng phủ bì (rawWidth) phải là số dương' })
@@ -106,7 +116,7 @@ export class CreateDoorDto {
 
   @ApiProperty({
     example: 2200,
-    description: 'Kích thước phủ bì chiều cao H (mm) do thợ đo được',
+    description: 'Kích thước phủ bì chiều cao H (mm)',
   })
   @IsNumber()
   @IsPositive({ message: 'Chiều cao phủ bì (rawHeight) phải là số dương' })
@@ -126,7 +136,7 @@ export class CreateDoorDto {
     enum: GlassType,
     default: GlassType.TEMPERED_8MM,
     example: GlassType.TEMPERED_8MM,
-    description: 'Loại kính: TEMPERED_8MM (8 ly CL), TEMPERED_10MM (10 ly CL), LAMINATED_8_38MM (dán an toàn)...',
+    description: 'Loại kính',
   })
   @IsEnum(GlassType, { message: 'glassType không hợp lệ' })
   @IsNotEmpty()
@@ -134,7 +144,7 @@ export class CreateDoorDto {
 
   @ApiPropertyOptional({
     example: 'Tường trát nghiêng 5mm, lấy theo mép ngoài',
-    description: 'Ghi chú hiện trường cho thợ xưởng / thợ lắp',
+    description: 'Ghi chú hiện trường',
   })
   @IsString()
   @IsOptional()
@@ -142,7 +152,7 @@ export class CreateDoorDto {
 
   @ApiPropertyOptional({
     type: CustomDeductionDto,
-    description: 'CHỈ TRUYỀN KHI LÀM HỆ NHÔM KHÁC KHUNG BAO 65. Bắt buộc nhập đầy đủ số đo trừ hèm cánh và kính.',
+    description: 'Chỉ truyền khi dùng hệ nhôm khác khung bao 65',
   })
   @IsOptional()
   @ValidateNested()
