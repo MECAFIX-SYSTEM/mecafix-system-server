@@ -81,6 +81,13 @@ enum QcStage {
   FINAL_HANDOVER // Nghiệm thu bàn giao cùng chủ nhà
 }
 
+enum ExpenseType {
+  TRANSPORTATION // Tiền thuê xe ba gác, bốc vác, vận chuyển
+  ADDITIONAL_MATERIALS // Mua bổ sung keo bọt, silicone, ốc vít, con kê
+  OVERTIME_MEAL // Chi phí hỗ trợ ăn uống tăng ca tại công trình
+  INCIDENTAL // Chi phí phát sinh khác tại hiện trường
+}
+
 // =========================================================================
 // 2. MASTER DATA (Dữ liệu gốc & Quy cách kỹ thuật)
 // =========================================================================
@@ -277,6 +284,9 @@ model Task {
   reworkCount     Int       @default(0)
   reworkReason    String?   @db.Text
 
+  // Bổ sung: Lưu danh sách ảnh tiến độ thi công của thợ (Bước 2)
+  progressImages Json? // ["https://s3.../lap_khung.jpg", "https://s3.../silicone.jpg"]
+
   createdAt DateTime @default(now())
 
   @@index([projectId])
@@ -308,17 +318,17 @@ model QcTicket {
 }
 
 model ProjectExpense {
-  id              String   @id @default(uuid())
+  id              String      @id @default(uuid())
   projectId       String
-  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   reportedById    String
-  reportedBy      User     @relation("UserExpenses", fields: [reportedById], references: [id])
-  expenseType     String // Thuê xe ba gác, Mua keo phụ, Ăn tăng ca...
-  amount          Decimal  @db.Decimal(12, 2)
-  description     String   @db.Text
+  reportedBy      User        @relation("UserExpenses", fields: [reportedById], references: [id])
+  expenseType     ExpenseType // Đã chuẩn hóa thành Enum
+  amount          Decimal     @db.Decimal(12, 2)
+  description     String      @db.Text
   receiptImageUrl String?
-  isApproved      Boolean  @default(false)
-  createdAt       DateTime @default(now())
+  isApproved      Boolean     @default(false)
+  createdAt       DateTime    @default(now())
 
   @@index([projectId])
   @@index([reportedById])
