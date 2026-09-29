@@ -30,6 +30,13 @@ enum ProjectStatus {
   SETTLED // 9. Đã quyết toán công nợ & đóng dự án
 }
 
+enum OpeningDirection {
+  FIXED // Không mở được
+  LEFT // Trái
+  RIGHT // Phải
+  UP // Đẩy lên (hất lên)
+}
+
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
   // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
@@ -173,17 +180,18 @@ model Project {
 }
 
 model Door {
-  id             String         @id @default(uuid())
-  projectId      String
-  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  code           String // D1, D2, W1...
-  doorType       DoorType
-  system         AluminumSystem
-  rawWidth       Decimal        @db.Decimal(8, 2) // mm phủ bì
-  rawHeight      Decimal        @db.Decimal(8, 2) // mm phủ bì
-  quantity       Int            @default(1)
-  wallNotes      String?        @db.Text
-  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  id               String           @id @default(uuid())
+  projectId        String
+  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  code             String // D1, D2, W1...
+  doorType         DoorType
+  openingDirection OpeningDirection @default(LEFT) // <--- THÊM DÒNG NÀY
+  system           AluminumSystem
+  rawWidth         Decimal          @db.Decimal(8, 2) // mm phủ bì
+  rawHeight        Decimal          @db.Decimal(8, 2) // mm phủ bì
+  quantity         Int              @default(1)
+  wallNotes        String?          @db.Text
+  hardwareConfig   Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
