@@ -38,10 +38,8 @@ enum DoorType {
 }
 
 enum AluminumSystem {
-  XINGFA_55 // Hệ 55 vát cạnh hoặc tiêu chuẩn
-  XINGFA_93 // Hệ 93 trượt lùa
-  SLIM_INTERIOR // Hệ nhôm nội thất siêu mỏng
-  OTHER_SYSTEM // Hệ phụ trợ khác
+  XINGFA_65
+  XINGFA_100
 }
 
 enum GlassType {
@@ -182,18 +180,18 @@ model Project {
 }
 
 model Door {
-  id             String         @id @default(uuid())
-  projectId      String
-  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  code           String // D1, D2, W1...
-  doorType       DoorType
-  system         AluminumSystem
-  openingDirection  OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
-  rawWidth       Decimal        @db.Decimal(8, 2) // mm phủ bì
-  rawHeight      Decimal        @db.Decimal(8, 2) // mm phủ bì
-  quantity       Int            @default(1)
-  wallNotes      String?        @db.Text
-  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  id               String            @id @default(uuid())
+  projectId        String
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  code             String // D1, D2, W1...
+  doorType         DoorType
+  system           AluminumSystem
+  openingDirection OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
+  rawWidth         Decimal           @db.Decimal(8, 2) // mm phủ bì
+  rawHeight        Decimal           @db.Decimal(8, 2) // mm phủ bì
+  quantity         Int               @default(1)
+  wallNotes        String?           @db.Text
+  hardwareConfig   Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
@@ -352,8 +350,8 @@ model AuditLog {
 }
 
 enum OpeningDirection {
-  LEFT   // Mở quay trái
-  RIGHT  // Mở quay phải
-  UP     // Mở hất lên (cửa sổ)
-  FIXED  // Vách cố định không mở
+  LEFT // Mở quay trái
+  RIGHT // Mở quay phải
+  UP // Mở hất lên (cửa sổ)
+  FIXED // Vách cố định không mở
 }

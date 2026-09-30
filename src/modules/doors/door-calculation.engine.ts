@@ -24,7 +24,8 @@ export interface CustomDeductions {
 export class DoorCalculationEngine {
   /**
    * Tính toán bóc tách phôi nhôm và kích thước kính
-   * Mặc định áp dụng công thức Khung Bao 65 của xưởng
+   * Mặc định XINGFA_65 áp dụng công thức Khung Bao 65 chuẩn
+   * Hệ XINGFA_100 áp dụng customDeductions truyền lên
    */
   static calculate(
     doorType: DoorType,
@@ -247,7 +248,7 @@ export class DoorCalculationEngine {
         break
       }
 
-      // 4. CÁC HỆ KHÁC (Dự phòng cho cửa lùa)
+      // 4. CÁC HỆ KHÁC (Cửa lùa / trượt)
       default: {
         const wDed = custom?.doorWidthDeduction ?? 50
         const hDed = custom?.doorHeightDeduction ?? 50

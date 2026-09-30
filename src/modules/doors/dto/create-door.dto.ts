@@ -1,6 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unsafe-argument */
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import {
   IsString,
@@ -22,7 +19,7 @@ export class CustomDeductionDto {
     description: 'Số mm trừ chiều rộng cánh (W - x = Cánh ngang)',
   })
   @IsNumber({}, { message: 'doorWidthDeduction phải là số' })
-  @IsNotEmpty({ message: 'doorWidthDeduction không được để trống khi dùng hệ nhôm tùy biến' })
+  @IsNotEmpty({ message: 'doorWidthDeduction không được để trống khi dùng XINGFA_100' })
   doorWidthDeduction: number
 
   @ApiProperty({
@@ -30,7 +27,7 @@ export class CustomDeductionDto {
     description: 'Số mm trừ chiều cao cánh (H - y = Cánh cao)',
   })
   @IsNumber({}, { message: 'doorHeightDeduction phải là số' })
-  @IsNotEmpty({ message: 'doorHeightDeduction không được để trống khi dùng hệ nhôm tùy biến' })
+  @IsNotEmpty({ message: 'doorHeightDeduction không được để trống khi dùng XINGFA_100' })
   doorHeightDeduction: number
 
   @ApiProperty({
@@ -38,7 +35,7 @@ export class CustomDeductionDto {
     description: 'Số mm trừ kính từ cánh (hoặc từ phủ bì với vách Fix)',
   })
   @IsNumber({}, { message: 'glassWidthDeduction phải là số' })
-  @IsNotEmpty({ message: 'glassWidthDeduction không được để trống khi dùng hệ nhôm tùy biến' })
+  @IsNotEmpty({ message: 'glassWidthDeduction không được để trống khi dùng XINGFA_100' })
   glassWidthDeduction: number
 
   @ApiPropertyOptional({
@@ -98,9 +95,10 @@ export class CreateDoorDto {
 
   @ApiProperty({
     enum: AluminumSystem,
-    default: AluminumSystem.XINGFA_55,
-    example: AluminumSystem.XINGFA_55,
-    description: 'Hệ nhôm. XINGFA_55: Mặc định tính theo Khung bao 65. Hệ khác: Bắt buộc truyền customDeductions.',
+    default: AluminumSystem.XINGFA_65,
+    example: AluminumSystem.XINGFA_65,
+    description:
+      'Hệ nhôm: XINGFA_65 (Mặc định công thức Khung Bao 65 & giá 2.500.000 đ/m2) | XINGFA_100 (Bắt buộc truyền customDeductions và customUnitPrice)',
   })
   @IsEnum(AluminumSystem, { message: 'system không hợp lệ' })
   @IsNotEmpty()
@@ -151,8 +149,18 @@ export class CreateDoorDto {
   wallNotes?: string
 
   @ApiPropertyOptional({
+    example: 3200000,
+    description:
+      'Đơn giá VNĐ / m2 (BẮT BUỘC TRUYỀN KHI CHỌN XINGFA_100. Đối với XINGFA_65 để trống sẽ tự lấy 2.500.000 đ/m2)',
+  })
+  @IsNumber()
+  @IsPositive({ message: 'Đơn giá phải là số dương' })
+  @IsOptional()
+  customUnitPrice?: number
+
+  @ApiPropertyOptional({
     type: CustomDeductionDto,
-    description: 'Chỉ truyền khi dùng hệ nhôm khác khung bao 65',
+    description: 'BẮT BUỘC TRUYỀN KHI CHỌN XINGFA_100 (Nhập đầy đủ số đo trừ hèm cánh và kính).',
   })
   @IsOptional()
   @ValidateNested()
