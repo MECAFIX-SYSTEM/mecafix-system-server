@@ -82,7 +82,7 @@ async function main() {
   const profiles = [
     {
       code: 'C3328',
-      system: AluminumSystem.XINGFA_55,
+      system: AluminumSystem.XINGFA_65,
       name: 'Khung bao cửa đi mở quay hệ 55',
       standardLengthMm: 6000.0,
       weightPerMeter: 1.15,
@@ -94,7 +94,7 @@ async function main() {
     },
     {
       code: 'C3303',
-      system: AluminumSystem.XINGFA_55,
+      system: AluminumSystem.XINGFA_65,
       name: 'Thanh cánh cửa đi mở quay trong',
       standardLengthMm: 6000.0,
       weightPerMeter: 1.48,
@@ -106,7 +106,7 @@ async function main() {
     },
     {
       code: 'C3318',
-      system: AluminumSystem.XINGFA_55,
+      system: AluminumSystem.XINGFA_65,
       name: 'Khung bao cửa sổ mở quay/hất',
       standardLengthMm: 6000.0,
       weightPerMeter: 0.95,
@@ -118,7 +118,7 @@ async function main() {
     },
     {
       code: 'C3202',
-      system: AluminumSystem.XINGFA_55,
+      system: AluminumSystem.XINGFA_65,
       name: 'Thanh cánh cửa sổ mở quay/hất',
       standardLengthMm: 6000.0,
       weightPerMeter: 1.05,
@@ -258,7 +258,7 @@ async function main() {
           projectId: testProject.id,
           code: 'D1-MAIN',
           doorType: DoorType.CASEMENT_DOOR,
-          system: AluminumSystem.XINGFA_55,
+          system: AluminumSystem.XINGFA_65,
           rawWidth: 950,
           rawHeight: 2200,
           quantity: 1,

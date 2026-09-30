@@ -1,5 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody } from '@nestjs/swagger'
 import { DoorsService } from './doors.service'
@@ -12,7 +10,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { User, UserRole, DoorType, AluminumSystem, GlassType, OpeningDirection } from '@prisma/client'
 
-@ApiTags('Luồng 1.2: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
+@ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @ApiBearerAuth('JWT-auth')
@@ -22,71 +20,57 @@ export class DoorsController {
   @Post()
   @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[THỢ ĐO / CHỦ XƯỞNG] Nhập thông số cửa (Hướng mở, Phủ bì) -> Tự bóc phôi & Tính tiền',
+    summary: '[THỢ ĐO / CHỦ XƯỞNG] Nhập thông số cửa -> Tự bóc phôi & Tính tiền',
     description: `
-### HƯỚNG DẪN NGHIỆP VỤ BƯỚC 2:
-1. **Hướng mở cửa (\`openingDirection\`):**
-   - \`FIXED\`: Không mở được (vách chết, kính fix)
-   - \`LEFT\`: Mở bên trái
-   - \`RIGHT\`: Mở bên phải
-   - \`UP\`: Đẩy lên (cửa sổ mở hất)
+### HƯỚNG DẪN 2 HỆ NHÔM DUY NHẤT CỦA XƯỞNG:
+1. **HỆ XINGFA_65 (Mặc định chuẩn của xưởng):**
+   - Áp dụng công thức Khung Bao 65 tự động.
+   - Giá tiền tự động tính: Diện tích $m^2 \\times 2.500.000$ VNĐ.
+   - **KHÔNG CẦN TRUYỀN** \`customDeductions\` và \`customUnitPrice\`.
 
-2. **Cách tính giá tự động:**
-   - Đổi $W$ và $H$ (mm) ra mét: $W/1000$ và $H/1000$
-   - Diện tích $m^2 = W_{\\text{mét}} \\times H_{\\text{mét}}$
-   - Thành tiền $= \\text{Diện tích } m^2 \\times 2.500.000 \\text{ VNĐ} \\times \\text{Số lượng}$
-   - Tự động cộng dồn vào \`totalAreaM2\` và \`totalQuoted\` của công trình, đồng thời tự động chuyển trạng thái công trình sang \`QUOTED\`!
-
-3. **Công thức bóc tách Khung Bao 65:**
-   - Mặc định chọn \`system: "XINGFA_55"\` sẽ tự động trừ hèm và tính phôi nhôm + kính lý thuyết chuẩn theo xưởng.
-   - Nếu làm nhôm khác, bắt buộc nhập \`customDeductions\`.
+2. **HỆ XINGFA_100:**
+   - **BẮT BUỘC TRUYỀN** \`customDeductions\` (số trừ cánh ngang, cánh cao, trừ kính).
+   - **BẮT BUỘC TRUYỀN** \`customUnitPrice\` (đơn giá tiền theo $m^2$).
     `,
   })
   @ApiBody({
     type: CreateDoorDto,
     examples: {
-      '1. Cửa đi 1 cánh mở Trái (Mặc định Khung bao 65)': {
+      '1. XINGFA_65 (Khung bao 65 - Mặc định giá 2.5tr/m2)': {
         value: {
           projectId: 'id-cua-project',
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
           openingDirection: OpeningDirection.LEFT,
           numPanels: 1,
-          system: AluminumSystem.XINGFA_55,
+          system: AluminumSystem.XINGFA_65,
           rawWidth: 900,
           rawHeight: 2200,
           quantity: 1,
           glassType: GlassType.TEMPERED_8MM,
-          wallNotes: 'Cửa mở trái ra ban công, cốt sàn hoàn thiện +0.00',
+          wallNotes: 'Cửa mở trái ra ban công',
         },
       },
-      '2. Cửa sổ mở Hất / Đẩy lên (UP)': {
+      '2. XINGFA_100 (Bắt buộc truyền hèm & đơn giá riêng)': {
         value: {
           projectId: 'id-cua-project',
-          code: 'W1',
-          doorType: DoorType.CASEMENT_WINDOW,
-          openingDirection: OpeningDirection.UP,
+          code: 'D-XF100',
+          doorType: DoorType.CASEMENT_DOOR,
+          openingDirection: OpeningDirection.RIGHT,
           numPanels: 1,
-          system: AluminumSystem.XINGFA_55,
-          rawWidth: 600,
-          rawHeight: 1200,
-          quantity: 1,
-          glassType: GlassType.TEMPERED_8MM,
-          wallNotes: 'Cửa sổ wc đẩy lên',
-        },
-      },
-      '3. Vách kính cố định Fix (Không mở được - FIXED)': {
-        value: {
-          projectId: 'id-cua-project',
-          code: 'FIX1',
-          doorType: DoorType.FIXED_WINDOW,
-          openingDirection: OpeningDirection.FIXED,
-          numPanels: 0,
-          system: AluminumSystem.XINGFA_55,
-          rawWidth: 1500,
+          system: AluminumSystem.XINGFA_100,
+          rawWidth: 1000,
           rawHeight: 2400,
           quantity: 1,
-          glassType: GlassType.TEMPERED_8MM,
+          glassType: GlassType.TEMPERED_10MM,
+          customUnitPrice: 3200000,
+          customDeductions: {
+            doorWidthDeduction: 90,
+            doorHeightDeduction: 55,
+            glassWidthDeduction: 155,
+            glassHeightDeduction: 155,
+          },
+          wallNotes: 'Hệ nhôm Xingfa 100 biệt thự',
         },
       },
     },
@@ -99,7 +83,7 @@ export class DoorsController {
   @Get('by-project/:projectId')
   @ApiOperation({
     summary: 'Lấy toàn bộ danh sách cửa của một công trình',
-    description: 'Hiển thị danh sách cửa kèm hướng mở, diện tích m2, giá tiền và bảng phôi nhôm.',
+    description: 'Hiển thị danh sách cửa kèm hướng mở, hệ nhôm, diện tích m2, giá tiền và bảng phôi nhôm.',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách thành công' })
   async findByProject(@Param('projectId') projectId: string) {

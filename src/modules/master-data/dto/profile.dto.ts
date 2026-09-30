@@ -10,7 +10,7 @@ export class CreateProfileDto {
 
   @ApiProperty({
     enum: AluminumSystem,
-    example: AluminumSystem.XINGFA_55,
+    example: AluminumSystem.XINGFA_65,
     description: 'Hệ nhôm tương ứng',
   })
   @IsEnum(AluminumSystem, { message: 'Hệ nhôm không hợp lệ' })
@@ -88,7 +88,7 @@ export class UpdateProfileDto {
 export class QueryProfilesDto {
   @ApiPropertyOptional({
     enum: AluminumSystem,
-    example: AluminumSystem.XINGFA_55,
+    example: AluminumSystem.XINGFA_65,
     description: 'Lọc danh sách thanh nhôm theo hệ',
   })
   @IsOptional()
