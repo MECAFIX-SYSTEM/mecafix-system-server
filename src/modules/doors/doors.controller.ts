@@ -9,6 +9,7 @@ import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { User, UserRole, DoorType, OpeningDirection } from '@prisma/client'
+import { PresetDoorsDto } from './dto/preset-doors.dto'
 
 @ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
@@ -122,5 +123,104 @@ export class DoorsController {
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
   async remove(@Param('id') id: string, @CurrentUser() user: User) {
     return this.doorsService.remove(id, user.id)
+  }
+
+  @Post('preset-doors/:projectId')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Khởi tạo danh sách bộ cửa & gán biến thể rule đo cho công trình',
+    description: `
+Chủ xưởng định nghĩa danh mục các bộ cửa cần làm (D1, D2, W1, FIX1...) và gắn quy tắc biến thể (\`variantKey\`).
+Hệ thống sẽ tạo sẵn danh sách phôi cửa để khi thợ đo mở app lên sẽ biết cần đo những bộ nào và đo theo quy cách gì.
+    `,
+  })
+  @ApiBody({
+    type: PresetDoorsDto,
+    examples: {
+      'Ví dụ: Thiết lập trước 3 bộ cửa (D1 cửa đi chia đố, W1 cửa sổ, FIX1 vách chết)': {
+        value: {
+          doors: [
+            {
+              code: 'D1',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
+              quantity: 1,
+              wallNotes: 'Cửa sảnh chính tầng 1',
+            },
+            {
+              code: 'W1',
+              doorType: DoorType.CASEMENT_WINDOW,
+              variantKey: 'WIN_2P_SWING_OUT',
+              quantity: 2,
+              wallNotes: 'Cửa sổ phòng ngủ 1 và 2',
+            },
+            {
+              code: 'FIX1',
+              doorType: DoorType.FIXED_WINDOW,
+              variantKey: 'FIX_NO_MULLION',
+              quantity: 1,
+              wallNotes: 'Vách kính giếng trời',
+            },
+          ],
+        },
+      },
+    },
+  })
+  @Post('preset-doors/:projectId')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Khởi tạo danh sách bộ cửa & gán biến thể rule đo cho công trình',
+    description: `
+Chủ xưởng định nghĩa danh mục các bộ cửa cần làm (D1, D2, W1, FIX1...) và gắn quy tắc biến thể (\`variantKey\`).
+Hệ thống sẽ tạo sẵn danh sách phôi cửa để khi thợ đo mở app lên sẽ biết cần đo những bộ nào và đo theo quy cách gì.
+    `,
+  })
+  @ApiBody({
+    type: PresetDoorsDto,
+    examples: {
+      'Ví dụ: Thiết lập trước 3 bộ cửa (D1 cửa đi chia đố, W1 cửa sổ, FIX1 vách chết)': {
+        value: {
+          doors: [
+            {
+              code: 'D1',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
+              quantity: 1,
+              wallNotes: 'Cửa sảnh chính tầng 1',
+            },
+            {
+              code: 'W1',
+              doorType: DoorType.CASEMENT_WINDOW,
+              variantKey: 'WIN_2P_SWING_OUT',
+              quantity: 2,
+              wallNotes: 'Cửa sổ phòng ngủ 1 và 2',
+            },
+            {
+              code: 'FIX1',
+              doorType: DoorType.FIXED_WINDOW,
+              variantKey: 'FIX_NO_MULLION',
+              quantity: 1,
+              wallNotes: 'Vách kính giếng trời',
+            },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Thiết lập danh mục cửa thành công' })
+  async presetDoors(@Param('projectId') projectId: string, @Body() dto: PresetDoorsDto, @CurrentUser() user: User) {
+    return this.doorsService.presetDoors(projectId, dto, user.id)
+  }
+
+  @Get('survey-task/:projectId')
+  @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[THỢ ĐO] Xem danh sách các bộ cửa cần đo và quy tắc biến thể chi tiết',
+    description:
+      'Thợ đo gọi API này để xem công trình có bao nhiêu bộ cửa, mỗi bộ mang mã gì, hướng dẫn đo (instructions) ra sao.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh mục nhiệm vụ đo thành công' })
+  async getSurveyTaskDetail(@Param('projectId') projectId: string, @CurrentUser() user: User) {
+    return this.doorsService.getSurveyTaskDetail(projectId, user.id)
   }
 }

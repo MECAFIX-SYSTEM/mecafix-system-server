@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
@@ -11,6 +12,7 @@ import { VerifyGlassDto } from './dto/verify-glass.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import { AluminumSystem, DoorType, ProjectStatus } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
+import { PresetDoorsDto } from './dto/preset-doors.dto'
 
 export const DEFAULT_UNIT_PRICE_XINGFA_65 = 2500000 // 2.500.000 VNĐ / m2
 
@@ -561,5 +563,203 @@ export class DoorsService {
     })
 
     return { message: `Đã xóa thành công bộ cửa ${door.code}` }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Thiết lập trước số lượng bộ cửa & gán biến thể rule cho từng bộ cửa
+   * Yêu cầu: Có N bộ cửa thì phải truyền đủ N object kèm variantKey tương ứng
+   */
+  async presetDoors(projectId: string, dto: PresetDoorsDto, shopOwnerId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+    })
+
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi danh mục cửa!')
+    }
+
+    if (!dto.doors || dto.doors.length === 0) {
+      throw new BadRequestException('Danh sách bộ cửa không được để trống!')
+    }
+
+    // 1. Kiểm tra tính duy nhất của mã cửa trong mảng truyền lên
+    const codes = dto.doors.map((d) => d.code.trim().toUpperCase())
+    const duplicateCode = codes.find((code, index) => codes.indexOf(code) !== index)
+    if (duplicateCode) {
+      throw new BadRequestException(`Mã cửa '${duplicateCode}' bị khai báo trùng lặp trong danh sách!`)
+    }
+
+    // 2. Kiểm tra toàn bộ variantKey có trong Master Data hay không
+    const variantKeys = dto.doors.map((d) => d.variantKey.trim().toUpperCase())
+    const existingRules = await this.prisma.doorVariantRule.findMany({
+      where: { variantKey: { in: variantKeys }, isActive: true },
+    })
+
+    const ruleMap = new Map(existingRules.map((r) => [r.variantKey, r]))
+
+    // 3. Đối soát từng bộ cửa: Mỗi bộ phải có rule tồn tại và đúng chủng loại
+    for (const item of dto.doors) {
+      const vKey = item.variantKey.trim().toUpperCase()
+      const rule = ruleMap.get(vKey)
+
+      if (!rule) {
+        throw new BadRequestException(`Bộ cửa '${item.code}': Biến thể quy tắc '${vKey}' không tồn tại trong hệ thống!`)
+      }
+
+      if (rule.doorType !== item.doorType) {
+        throw new BadRequestException(
+          `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không khớp với biến thể '${rule.name}' (thuộc nhóm '${rule.doorType}')!`,
+        )
+      }
+    }
+
+    // 4. Lưu vào Database thông qua Transaction
+    const createdDoors = await this.prisma.$transaction(async (tx) => {
+      // Làm sạch các phôi cửa chưa đo trước đó nếu chủ xưởng nạp lại
+      await tx.door.deleteMany({
+        where: { projectId },
+      })
+
+      const doorsData = dto.doors.map((d) => {
+        const matchedRule = ruleMap.get(d.variantKey.trim().toUpperCase())!
+        return {
+          projectId,
+          code: d.code.trim().toUpperCase(),
+          doorType: d.doorType,
+          variantRuleId: matchedRule.id,
+          system: project.system,
+          glassType: project.glassType,
+          rawWidth: new Decimal(0), // Khởi tạo 0mm chờ thợ khảo sát nhập
+          rawHeight: new Decimal(0), // Khởi tạo 0mm chờ thợ khảo sát nhập
+          glassWidthTheory: new Decimal(0),
+          glassHeightTheory: new Decimal(0),
+          quantity: d.quantity ?? 1,
+          wallNotes: d.wallNotes?.trim() ?? null,
+        }
+      })
+
+      await tx.door.createMany({
+        data: doorsData,
+      })
+
+      return tx.door.findMany({
+        where: { projectId },
+        include: {
+          variantRule: {
+            select: {
+              variantKey: true,
+              name: true,
+              ruleDescription: true,
+              requiresMullionDimension: true,
+            },
+          },
+        },
+        orderBy: { code: 'asc' },
+      })
+    })
+
+    // 5. Ghi AuditLog
+    await this.prisma.auditLog.create({
+      data: {
+        userId: shopOwnerId,
+        action: 'PRESET_DOORS_WITH_VARIANT_RULES',
+        targetEntity: 'Project',
+        targetId: projectId,
+        metaData: {
+          totalDoors: createdDoors.length,
+          doors: createdDoors.map((d) => ({
+            code: d.code,
+            type: d.doorType,
+            variantKey: d.variantRule?.variantKey,
+          })),
+        },
+      },
+    })
+
+    return {
+      message: `Đã thiết lập thành công ${createdDoors.length} bộ cửa kèm quy tắc đo chuẩn xác`,
+      projectId,
+      totalDoors: createdDoors.length,
+      doors: createdDoors,
+    }
+  }
+
+  /**
+   * [THỢ ĐO] Lấy chi tiết nhiệm vụ khảo sát của công trình:
+   * Trả về thông tin công trình, hệ nhôm, loại kính, và toàn bộ danh mục bộ cửa cần đo kèm mô tả rule
+   */
+  async getSurveyTaskDetail(projectId: string, surveyorId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: {
+        assignedTo: {
+          select: { id: true, fullName: true, phone: true },
+        },
+        doors: {
+          include: {
+            variantRule: {
+              select: {
+                id: true,
+                variantKey: true,
+                name: true,
+                ruleDescription: true,
+                requiresMullionDimension: true,
+              },
+            },
+          },
+          orderBy: { code: 'asc' },
+        },
+      },
+    })
+
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    return {
+      projectInfo: {
+        id: project.id,
+        code: project.code,
+        name: project.name,
+        clientName: project.clientName,
+        clientPhone: project.clientPhone,
+        clientAddress: project.clientAddress,
+        status: project.status,
+        system: project.system,
+        systemName: project.customSystemName || 'Khung bao 65 Xingfa',
+        glassType: project.glassType,
+        assignedSurveyor: project.assignedTo,
+      },
+      summary: {
+        totalDoors: project.doors.length,
+        measuredDoors: project.doors.filter((d) => Number(d.rawWidth) > 0).length,
+        unmeasuredDoors: project.doors.filter((d) => Number(d.rawWidth) === 0).length,
+      },
+      doorsToMeasure: project.doors.map((door) => ({
+        doorId: door.id,
+        code: door.code,
+        doorType: door.doorType,
+        quantity: door.quantity,
+        isMeasured: Number(door.rawWidth) > 0,
+        currentDimensions: {
+          rawWidth: Number(door.rawWidth),
+          rawHeight: Number(door.rawHeight),
+        },
+        wallNotes: door.wallNotes,
+        // Hướng dẫn quy tắc đo trực tiếp cho thợ xem
+        measurementGuidance: door.variantRule
+          ? {
+              variantKey: door.variantRule.variantKey,
+              variantName: door.variantRule.name,
+              instructions: door.variantRule.ruleDescription,
+              requiresMullionDimension: door.variantRule.requiresMullionDimension,
+            }
+          : null,
+      })),
+    }
   }
 }
