@@ -91,21 +91,13 @@ export class ProjectsService {
     const project = await this.prisma.project.findUnique({
       where: { id },
       include: {
-        doors: {
+        // Thông tin thợ đo được giao (null nếu chưa assign, trả về thông tin thợ nếu đã assign)
+        assignedTo: {
           select: {
             id: true,
-            code: true,
-            doorType: true,
-            system: true,
-            rawWidth: true,
-            rawHeight: true,
-            quantity: true,
-            glassType: true,
-            glassWidthTheory: true,
-            glassHeightTheory: true,
-            glassActualW: true,
-            glassActualH: true,
-            isGlassVerified: true,
+            fullName: true,
+            phone: true,
+            role: true,
           },
         },
         tasks: {

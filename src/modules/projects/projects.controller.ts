@@ -65,10 +65,11 @@ export class ProjectsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Xem chi tiết công trình & danh sách các bộ cửa',
-    description: 'Hiển thị mã công trình, địa chỉ, danh sách bộ cửa D1, D2... và tiến độ các tác vụ.',
+    summary: 'Xem chi tiết công trình & thông tin thợ đo được phân công',
+    description:
+      'Hiển thị thông tin hồ sơ công trình, thợ đo phụ trách (nếu chưa gán sẽ trả về null) và tiến độ các tác vụ.',
   })
-  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  @ApiResponse({ status: 200, description: 'Lấy chi tiết công trình thành công' })
   async findOne(@Param('id') id: string) {
     return this.projectsService.findOne(id)
   }
