@@ -8,6 +8,7 @@ import {
   GlassType,
   TaskType,
   TaskStatus,
+  OpeningDirection,
 } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
@@ -77,13 +78,13 @@ async function main() {
   console.log('✅ Đã tạo thành công 5 tài khoản nhân sự mặc định (Mật khẩu: 123456)')
 
   // -------------------------------------------------------------------------
-  // 3. MASTER DATA: THANH NHÔM PROFILE XINGFA 55 & CÔNG THỨC TRỪ HÈM
+  // 3. MASTER DATA: THANH NHÔM PROFILE XINGFA & CÔNG THỨC TRỪ HÈM
   // -------------------------------------------------------------------------
   const profiles = [
     {
       code: 'C3328',
       system: AluminumSystem.XINGFA_65,
-      name: 'Khung bao cửa đi mở quay hệ 55',
+      name: 'Khung bao cửa đi mở quay hệ 65',
       standardLengthMm: 6000.0,
       weightPerMeter: 1.15,
       costPricePerMeter: 135000,
@@ -101,7 +102,7 @@ async function main() {
       costPricePerMeter: 175000,
       deductionRules: {
         standingSash: { formula: 'H - 45', cutAngleLeft: 45, cutAngleRight: 45 },
-        horizontalSash: { formula: '(W - 78) / 1', cutAngleLeft: 45, cutAngleRight: 45 },
+        horizontalSash: { formula: '(W - 80) / 1', cutAngleLeft: 45, cutAngleRight: 45 },
       },
     },
     {
@@ -124,8 +125,8 @@ async function main() {
       weightPerMeter: 1.05,
       costPricePerMeter: 125000,
       deductionRules: {
-        standingSash: { formula: 'H - 50', cutAngleLeft: 45, cutAngleRight: 45 },
-        horizontalSash: { formula: 'W - 50', cutAngleLeft: 45, cutAngleRight: 45 },
+        standingSash: { formula: 'H - 48', cutAngleLeft: 45, cutAngleRight: 45 },
+        horizontalSash: { formula: 'W - 48', cutAngleLeft: 45, cutAngleRight: 45 },
       },
     },
   ]
@@ -152,7 +153,7 @@ async function main() {
       },
     })
   }
-  console.log('✅ Đã tạo thành công Master Data Profile nhôm Xingfa 55')
+  console.log('✅ Đã tạo thành công Master Data Profile nhôm Xingfa 65')
 
   // -------------------------------------------------------------------------
   // 4. MASTER DATA: PHỤ KIỆN & VẬT TƯ TIÊU HAO
@@ -175,8 +176,8 @@ async function main() {
       sellingPrice: 550000,
     },
     {
-      sku: 'CORNER-KEY-55',
-      name: 'Ke ép góc nhôm Xingfa hệ 55',
+      sku: 'CORNER-KEY-65',
+      name: 'Ke ép góc nhôm Xingfa hệ 65',
       category: 'Ke góc',
       unit: 'Cái',
       costPrice: 4500,
@@ -223,18 +224,29 @@ async function main() {
   console.log('✅ Đã tạo thành công Master Data Phụ kiện & Vật tư')
 
   // -------------------------------------------------------------------------
-  // 5. DỮ LIỆU TEST MẪU DÀNH CHO LUỒNG 4 (LẮP ĐẶT HIỆN TRƯỜNG)
+  // 5. DỮ LIỆU TEST MẪU DÀNH CHO CÔNG TRÌNH VÀ THI CÔNG
   // -------------------------------------------------------------------------
+  const surveyor = await prisma.user.findUnique({
+    where: { phone: '0907654321' },
+  })
+
   const installer = await prisma.user.findUnique({
     where: { phone: '0905556666' },
   })
 
   if (installer) {
-    // 5.1 Tạo dự án mẫu ở trạng thái READY_TO_SHIP
+    // 5.1 Tạo dự án mẫu có đầy đủ cấu hình kỹ thuật của Luồng 1
     const testProject = await prisma.project.upsert({
       where: { code: 'PRJ-INSTALL-TEST' },
       update: {
         status: ProjectStatus.READY_TO_SHIP,
+        assignedToId: surveyor?.id,
+        system: AluminumSystem.XINGFA_65,
+        customSystemName: 'Khung bao 65 Xingfa',
+        glassType: GlassType.TEMPERED_8MM,
+        unitPricePerM2: 2500000,
+        totalAreaM2: 12.5,
+        totalQuoted: 31250000,
       },
       create: {
         code: 'PRJ-INSTALL-TEST',
@@ -243,11 +255,21 @@ async function main() {
         clientPhone: '0988776655',
         clientAddress: '15/2 Quốc Hương, Thảo Điền, TP. Thủ Đức',
         status: ProjectStatus.READY_TO_SHIP,
+        assignedToId: surveyor?.id,
+        system: AluminumSystem.XINGFA_65,
+        customSystemName: 'Khung bao 65 Xingfa',
+        glassType: GlassType.TEMPERED_8MM,
+        unitPricePerM2: 2500000,
         totalAreaM2: 12.5,
+        totalQuoted: 31250000,
+        customConfig: {
+          base: 'KhungBao65',
+          note: 'Công thức trừ hèm và đơn giá mặc định Khung Bao 65 chuẩn xưởng',
+        },
       },
     })
 
-    // 5.2 Tạo bộ cửa mẫu
+    // 5.2 Tạo bộ cửa mẫu (kèm hướng mở OpeningDirection)
     let testDoor = await prisma.door.findFirst({
       where: { projectId: testProject.id, code: 'D1-MAIN' },
     })
@@ -258,6 +280,7 @@ async function main() {
           projectId: testProject.id,
           code: 'D1-MAIN',
           doorType: DoorType.CASEMENT_DOOR,
+          openingDirection: OpeningDirection.LEFT,
           system: AluminumSystem.XINGFA_65,
           rawWidth: 950,
           rawHeight: 2200,
@@ -271,7 +294,7 @@ async function main() {
       })
     }
 
-    // 5.3 Tạo Task lắp đặt sẵn sàng cho Thợ thi công
+    // 5.3 Tạo Task lắp đặt cho Thợ thi công
     const existingTask = await prisma.task.findFirst({
       where: {
         projectId: testProject.id,
@@ -291,7 +314,7 @@ async function main() {
         },
       })
     }
-    console.log('✅ Đã tạo dữ liệu mẫu cho Luồng 4 (Dự án: PRJ-INSTALL-TEST, Task gán cho thợ 0905556666)')
+    console.log('✅ Đã tạo dữ liệu mẫu dự án PRJ-INSTALL-TEST với cấu hình hệ nhôm & cửa đầy đủ')
   }
 
   console.log('🎉 Hoàn tất nạp toàn bộ dữ liệu khởi tạo!')
