@@ -138,6 +138,9 @@ export class ProjectsService {
     return project
   }
 
+  /**
+   * [CHỦ XƯỞNG] Giao việc cho thợ đo & Lưu cấu hình hệ nhôm, giá tiền cho công trình
+   */
   async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
@@ -157,7 +160,7 @@ export class ProjectsService {
     })
 
     if (!surveyor) {
-      throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị khóa')
+      throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị vô hiệu hóa')
     }
 
     // 2. Kiểm tra điều kiện theo system
@@ -167,7 +170,7 @@ export class ProjectsService {
     let finalConfig: any = null
 
     if (dto.system === AluminumSystem.XINGFA_65) {
-      // TRƯỜNG HỢP 1: XINGFA_65 -> Không nhận cấu hình tùy biến, gán cứng chuẩn xưởng
+      // Trường hợp 1: XINGFA_65 chuẩn xưởng
       finalSystemName = 'Khung bao 65 Xingfa'
       finalGlassType = GlassType.TEMPERED_8MM
       finalUnitPrice = 2500000
@@ -176,7 +179,7 @@ export class ProjectsService {
         note: 'Công thức trừ hèm, kính 8 ly và đơn giá mặc định Khung Bao 65 chuẩn xưởng',
       }
     } else {
-      // TRƯỜNG HỢP 2: OTHER_SYSTEM -> Bắt buộc kiểm tra đầy đủ các trường
+      // Trường hợp 2: OTHER_SYSTEM -> Bắt buộc kiểm tra đầy đủ các trường
       if (!dto.customSystemName || dto.customSystemName.trim() === '') {
         throw new BadRequestException(
           'Khi system là OTHER_SYSTEM, bắt buộc phải truyền tên loại nhôm (customSystemName)!',
@@ -193,7 +196,6 @@ export class ProjectsService {
         )
       }
 
-      // Kiểm tra customFormula phải có ít nhất 1 loại công thức
       const formula = dto.customFormula
       const hasDoor = formula?.casementDoor && (formula.casementDoor.singlePanel || formula.casementDoor.doublePanel)
       const hasWindow =
@@ -213,7 +215,7 @@ export class ProjectsService {
       finalConfig = dto.customFormula
     }
 
-    // 3. Cập nhật hồ sơ công trình
+    // 3. Cập nhật hồ sơ công trình & include thông tin Thợ đo được giao
     const updatedProject = await this.prisma.project.update({
       where: { id },
       data: {
@@ -227,6 +229,16 @@ export class ProjectsService {
         unitPricePerM2: new Decimal(finalUnitPrice),
         customConfig: finalConfig,
       },
+      include: {
+        assignedTo: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            role: true,
+          },
+        },
+      },
     })
 
     // 4. Ghi Audit Log
@@ -239,6 +251,7 @@ export class ProjectsService {
         metaData: {
           surveyorId: surveyor.id,
           surveyorName: surveyor.fullName,
+          surveyorPhone: surveyor.phone,
           clientPhone: dto.clientPhone,
           clientAddress: dto.clientAddress,
           system: dto.system,
