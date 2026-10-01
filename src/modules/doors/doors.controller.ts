@@ -9,6 +9,7 @@ import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { User, UserRole, DoorType, OpeningDirection } from '@prisma/client'
+import { PresetDoorsDto } from './dto/preset-doors.dto'
 
 @ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
@@ -122,5 +123,63 @@ export class DoorsController {
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
   async remove(@Param('id') id: string, @CurrentUser() user: User) {
     return this.doorsService.remove(id, user.id)
+  }
+
+  @Post('preset-doors/:projectId')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Khai báo tổng số lượng bộ cửa & gán biến thể cho từng bộ',
+    description: `
+### QUY TẮC RÀNG BUỘC:
+- Trường \`totalDoors\` đại diện cho tổng số lượng bộ cửa của công trình.
+- Mảng \`doors\` phải chứa **chính xác số lượng object bằng với \`totalDoors\`**.
+- Mỗi object là 1 bộ cửa riêng biệt (không có trường \`quantity\`), bắt buộc phải có mã riêng (\`code\`) và biến thể quy tắc (\`variantKey\`).
+    `,
+  })
+  @ApiBody({
+    type: PresetDoorsDto,
+    examples: {
+      'Ví dụ: totalDoors = 3 tương ứng đúng 3 object bộ cửa': {
+        value: {
+          totalDoors: 3,
+          doors: [
+            {
+              code: 'D1',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
+              wallNotes: 'Cửa chính phòng khách tầng 1',
+            },
+            {
+              code: 'D2',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_1P_IN_LEFT',
+              wallNotes: 'Cửa thông phòng ngủ 1',
+            },
+            {
+              code: 'W1',
+              doorType: DoorType.CASEMENT_WINDOW,
+              variantKey: 'WIN_2P_SWING_OUT',
+              wallNotes: 'Cửa sổ ban công trước',
+            },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Khởi tạo danh sách bộ cửa thành công' })
+  async presetDoors(@Param('projectId') projectId: string, @Body() dto: PresetDoorsDto, @CurrentUser() user: User) {
+    return this.doorsService.presetDoors(projectId, dto, user.id)
+  }
+
+  @Get('survey-task/:projectId')
+  @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[THỢ ĐO] Xem danh sách các bộ cửa cần đo và quy tắc biến thể chi tiết',
+    description:
+      'Thợ đo gọi API này để xem công trình có bao nhiêu bộ cửa, mỗi bộ mang mã gì, hướng dẫn đo (instructions) ra sao.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh mục nhiệm vụ đo thành công' })
+  async getSurveyTaskDetail(@Param('projectId') projectId: string, @CurrentUser() user: User) {
+    return this.doorsService.getSurveyTaskDetail(projectId, user.id)
   }
 }
