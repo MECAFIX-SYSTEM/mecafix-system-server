@@ -30,13 +30,6 @@ enum ProjectStatus {
   SETTLED // 9. Đã quyết toán công nợ & đóng dự án
 }
 
-enum OpeningDirection {
-  FIXED // Không mở được
-  LEFT // Trái
-  RIGHT // Phải
-  UP // Đẩy lên (hất lên)
-}
-
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
   // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
@@ -45,10 +38,8 @@ enum DoorType {
 }
 
 enum AluminumSystem {
-  XINGFA_55 // Hệ 55 vát cạnh hoặc tiêu chuẩn
-  XINGFA_93 // Hệ 93 trượt lùa
-  SLIM_INTERIOR // Hệ nhôm nội thất siêu mỏng
-  OTHER_SYSTEM // Hệ phụ trợ khác
+  XINGFA_65
+  OTHER_SYSTEM
 }
 
 enum GlassType {
@@ -65,6 +56,7 @@ enum TaskType {
   ASSEMBLE_HARDWARE // Khoét khóa, lắp bản lề, phụ kiện
   INSTALL_GLASS // Vào kính, chèn ron, đi keo kết cấu
   ON_SITE_INSTALLATION // Cân nivo, lắp khung, bắn foam, silicone
+  WARRANTY_REPAIR // Sửa chữa, khắc phục bảo hành sau bàn giao
 }
 
 enum TaskStatus {
@@ -93,6 +85,7 @@ enum ExpenseType {
   ADDITIONAL_MATERIALS // Mua bổ sung keo bọt, silicone, ốc vít, con kê
   OVERTIME_MEAL // Chi phí hỗ trợ ăn uống tăng ca tại công trình
   INCIDENTAL // Chi phí phát sinh khác tại hiện trường
+  WARRANTY_COST // Chi phí vật tư thay thế, bảo dưỡng bảo hành
 }
 
 // =========================================================================
@@ -109,10 +102,11 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedTasks Task[]           @relation("UserTasks")
-  qcInspections QcTicket[]       @relation("UserQcTickets")
-  expenses      ProjectExpense[] @relation("UserExpenses")
-  auditLogs     AuditLog[]       @relation("UserAuditLogs")
+  assignedProjects Project[]        @relation("AssignedProjects") // <-- THÊM DÒNG NÀY
+  assignedTasks    Task[]           @relation("UserTasks")
+  qcInspections    QcTicket[]       @relation("UserQcTickets")
+  expenses         ProjectExpense[] @relation("UserExpenses")
+  auditLogs        AuditLog[]       @relation("UserAuditLogs")
 
   @@index([role])
 }
@@ -159,6 +153,15 @@ model Project {
   clientAddress String        @db.Text
   status        ProjectStatus @default(SURVEYING)
 
+  // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
+  assignedToId     String?
+  assignedTo       User?          @relation("AssignedProjects", fields: [assignedToId], references: [id])
+  system           AluminumSystem @default(XINGFA_65)
+  customSystemName String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
+  glassType        GlassType      @default(TEMPERED_8MM)
+  unitPricePerM2   Decimal        @default(2500000) @db.Decimal(12, 2)
+  customConfig     Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
+
   // Dòng tiền báo giá (Luồng 1)
   totalAreaM2     Decimal @default(0) @db.Decimal(8, 2)
   totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
@@ -184,21 +187,49 @@ model Project {
   expenses     ProjectExpense[]
 
   @@index([status])
+  @@index([assignedToId])
+}
+
+// =========================================================================
+// 2. MASTER DATA: BẢNG QUY TẮC BIẾN THỂ CỬA (CRUD DÀNH CHO CHỦ XƯỞNG)
+// =========================================================================
+
+model DoorVariantRule {
+  id                       String   @id @default(uuid())
+  variantKey               String   @unique // VD: FIX_NO_MULLION, WIN_1P_AWNING_OUT, DOOR_2P_OUT...
+  name                     String // Tên quy cách: Cửa sổ 1 cánh mở hất
+  doorType                 DoorType // FIXED_WINDOW | CASEMENT_WINDOW | CASEMENT_DOOR
+  ruleDescription          String   @db.Text // Mô tả chi tiết chỉ dẫn cho thợ đo
+  requiresMullionDimension Boolean  @default(false) // Có cần đo kích thước đố ngang/dọc hay không
+  isActive                 Boolean  @default(true) // Trạng thái kích hoạt
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  // Quan hệ: 1 quy tắc áp dụng cho nhiều bộ cửa
+  doors Door[]
+
+  @@index([doorType])
+  @@index([isActive])
 }
 
 model Door {
-  id               String           @id @default(uuid())
+  id               String            @id @default(uuid())
   projectId        String
-  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   code             String // D1, D2, W1...
   doorType         DoorType
-  openingDirection OpeningDirection @default(LEFT) // <--- THÊM DÒNG NÀY
   system           AluminumSystem
-  rawWidth         Decimal          @db.Decimal(8, 2) // mm phủ bì
-  rawHeight        Decimal          @db.Decimal(8, 2) // mm phủ bì
-  quantity         Int              @default(1)
-  wallNotes        String?          @db.Text
-  hardwareConfig   Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  openingDirection OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
+
+  // --- THÊM LIÊN KẾT VỚI BIẾN THỂ TẠI ĐÂY ---
+  variantRuleId String?
+  variantRule   DoorVariantRule? @relation(fields: [variantRuleId], references: [id], onDelete: SetNull)
+
+  rawWidth       Decimal @db.Decimal(8, 2) // mm phủ bì
+  rawHeight      Decimal @db.Decimal(8, 2) // mm phủ bì
+  quantity       Int     @default(1)
+  wallNotes      String? @db.Text
+  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
@@ -217,6 +248,7 @@ model Door {
   qcTickets    QcTicket[]
 
   @@index([projectId])
+  @@index([variantRuleId])
 }
 
 model DoorCutItem {
@@ -292,8 +324,8 @@ model Task {
   reworkCount     Int       @default(0)
   reworkReason    String?   @db.Text
 
-  // Bổ sung: Lưu danh sách ảnh tiến độ thi công của thợ (Bước 2)
-  progressImages Json? // ["https://s3.../lap_khung.jpg", "https://s3.../silicone.jpg"]
+  // Lưu ảnh tiến độ thi công / khắc phục sự cố
+  progressImages Json?
 
   createdAt DateTime @default(now())
 
@@ -331,7 +363,7 @@ model ProjectExpense {
   project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   reportedById    String
   reportedBy      User        @relation("UserExpenses", fields: [reportedById], references: [id])
-  expenseType     ExpenseType // Đã chuẩn hóa thành Enum
+  expenseType     ExpenseType
   amount          Decimal     @db.Decimal(12, 2)
   description     String      @db.Text
   receiptImageUrl String?
@@ -354,4 +386,11 @@ model AuditLog {
 
   @@index([userId])
   @@index([targetEntity, targetId])
+}
+
+enum OpeningDirection {
+  LEFT // Mở quay trái
+  RIGHT // Mở quay phải
+  UP // Mở hất lên (cửa sổ)
+  FIXED // Vách cố định không mở
 }

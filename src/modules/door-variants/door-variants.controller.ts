@@ -1,0 +1,80 @@
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger'
+import { DoorVariantsService } from './door-variants.service'
+import { CreateDoorVariantDto } from './dto/create-door-variant.dto'
+import { UpdateDoorVariantDto } from './dto/update-door-variant.dto'
+import { FilterDoorVariantDto } from './dto/filter-door-variant.dto'
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
+import { RolesGuard } from '../../common/guards/roles.guard'
+import { Roles } from '../../common/decorators/roles.decorator'
+import { UserRole } from '@prisma/client'
+
+@ApiTags('Master Data: Quy Tắc & Biến Thể Cửa (Door Variants)')
+@Controller('door-variants')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiBearerAuth('JWT-auth')
+export class DoorVariantsController {
+  constructor(private readonly doorVariantsService: DoorVariantsService) {}
+
+  @Post()
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Tạo mới một quy tắc biến thể cửa',
+    description: 'Khai báo key biến thể, tên quy cách, loại cửa và đoạn văn mô tả rule chỉ dẫn cho thợ đo.',
+  })
+  @ApiResponse({ status: 201, description: 'Tạo quy tắc thành công' })
+  async create(@Body() dto: CreateDoorVariantDto) {
+    return this.doorVariantsService.create(dto)
+  }
+
+  @Get()
+  @ApiOperation({
+    summary: 'Lấy danh sách các quy tắc biến thể cửa',
+    description: 'Hỗ trợ lọc theo loại cửa (FIXED_WINDOW, CASEMENT_WINDOW, CASEMENT_DOOR) và trạng thái isActive.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh sách thành công' })
+  async findAll(@Query() filter: FilterDoorVariantDto) {
+    return this.doorVariantsService.findAll(filter)
+  }
+
+  @Get(':id')
+  @ApiOperation({
+    summary: 'Xem chi tiết 1 quy tắc theo ID',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
+  async findOne(@Param('id') id: string) {
+    return this.doorVariantsService.findOne(id)
+  }
+
+  @Get('by-key/:variantKey')
+  @ApiOperation({
+    summary: 'Xem chi tiết 1 quy tắc theo Variant Key (VD: DOOR_2P_OUT)',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
+  async findByKey(@Param('variantKey') variantKey: string) {
+    return this.doorVariantsService.findByKey(variantKey)
+  }
+
+  @Patch(':id')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Cập nhật thông tin quy tắc biến thể',
+    description: 'Cho phép chỉnh sửa tên, mô tả rule đo, yêu cầu đo đố hoặc bật/tắt isActive.',
+  })
+  @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
+  async update(@Param('id') id: string, @Body() dto: UpdateDoorVariantDto) {
+    return this.doorVariantsService.update(id, dto)
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xóa quy tắc biến thể',
+    description:
+      'Nếu đã có bộ cửa sử dụng quy tắc này, hệ thống sẽ tự động chuyển sang isActive: false thay vì xóa cứng.',
+  })
+  @ApiResponse({ status: 200, description: 'Xóa hoặc vô hiệu hóa thành công' })
+  async remove(@Param('id') id: string) {
+    return this.doorVariantsService.remove(id)
+  }
+}

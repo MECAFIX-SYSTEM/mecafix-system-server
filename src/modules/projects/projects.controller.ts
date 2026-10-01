@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody } from '@nestjs/swagger'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
@@ -65,10 +65,11 @@ export class ProjectsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Xem chi tiết công trình & danh sách các bộ cửa',
-    description: 'Hiển thị mã công trình, địa chỉ, danh sách bộ cửa D1, D2... và tiến độ các tác vụ.',
+    summary: 'Xem chi tiết công trình & thông tin thợ đo được phân công',
+    description:
+      'Hiển thị thông tin hồ sơ công trình, thợ đo phụ trách (nếu chưa gán sẽ trả về null) và tiến độ các tác vụ.',
   })
-  @ApiResponse({ status: 200, type: ProjectResponseDto })
+  @ApiResponse({ status: 200, description: 'Lấy chi tiết công trình thành công' })
   async findOne(@Param('id') id: string) {
     return this.projectsService.findOne(id)
   }
@@ -76,10 +77,57 @@ export class ProjectsController {
   @Patch(':id/assign-surveyor')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Phân công Thợ đo (Surveyor) đi khảo sát hiện trường',
-    description: 'Chủ xưởng giao việc cho thợ đo. Hệ thống tự động tạo hoặc cập nhật Task khảo sát hiện trường.',
+    summary: '[CHỦ XƯỞNG] Giao việc cho thợ đo & Cấu hình hệ nhôm công trình',
+    description: `
+### HƯỚNG DẪN 2 TRƯỜNG HỢP:
+1. **TRƯỜNG HỢP 1 (system = XINGFA_65):**
+   - Chỉ truyền: \`surveyorId\`, \`clientName\`, \`clientPhone\`, \`clientAddress\`, \`system: "XINGFA_65"\`.
+   - **KHÔNG CẦN TRUYỀN**: \`glassType\` (mặc định \`TEMPERED_8MM\`), \`customSystemName\`, \`unitPricePerM2\` (mặc định 2.500.000 đ), \`customFormula\`.
+
+2. **TRƯỜNG HỢP 2 (system = OTHER_SYSTEM):**
+   - **BẮT BUỘC PHẢI TRUYỀN THÊM**:
+     + \`customSystemName\`: Tên của loại nhôm nằm ngoài hệ thống (VD: "Xingfa 100 Biệt Thự").
+     + \`glassType\`: Loại kính (VD: \`TEMPERED_10MM\`, \`TEMPERED_12MM\`...).
+     + \`unitPricePerM2\`: Đơn giá đ/m2 (VD: 3200000).
+     + \`customFormula\`: Bắt buộc phải có **ít nhất 1 trong 3 loại công thức**: \`casementDoor\`, \`casementWindow\` hoặc \`fixedWindow\`.
+    `,
   })
-  @ApiResponse({ status: 200, description: 'Phân công thợ đo thành công' })
+  @ApiBody({
+    type: AssignSurveyorDto,
+    examples: {
+      '1. Trường hợp 1: XINGFA_65 (Chuẩn xưởng - Tối giản)': {
+        value: {
+          surveyorId: 'uuid-tho-do-khao-sat',
+          clientName: 'Anh Nam Villa Ecopark',
+          clientPhone: '0988776655',
+          clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
+          system: 'XINGFA_65',
+        },
+      },
+      '2. Trường hợp 2: OTHER_SYSTEM (Nhôm ngoài - Đủ tên, kính, giá & ít nhất 1 công thức)': {
+        value: {
+          surveyorId: 'uuid-tho-do-khao-sat',
+          clientName: 'Anh Nam Villa Ecopark',
+          clientPhone: '0988776655',
+          clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
+          system: 'OTHER_SYSTEM',
+          customSystemName: 'Xingfa 100 Biệt Thự',
+          glassType: 'TEMPERED_10MM',
+          unitPricePerM2: 3200000,
+          customFormula: {
+            casementDoor: {
+              singlePanel: {
+                widthDeduction: 80,
+                heightDeduction: 45,
+                glassDeduction: 145,
+              },
+            },
+          },
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
   async assignSurveyor(@Param('id') id: string, @Body() dto: AssignSurveyorDto, @CurrentUser() user: User) {
     return this.projectsService.assignSurveyor(id, dto, user.id)
   }
