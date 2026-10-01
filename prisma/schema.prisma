@@ -190,6 +190,28 @@ model Project {
   @@index([assignedToId])
 }
 
+// =========================================================================
+// 2. MASTER DATA: BẢNG QUY TẮC BIẾN THỂ CỬA (CRUD DÀNH CHO CHỦ XƯỞNG)
+// =========================================================================
+
+model DoorVariantRule {
+  id                       String   @id @default(uuid())
+  variantKey               String   @unique // VD: FIX_NO_MULLION, WIN_1P_AWNING_OUT, DOOR_2P_OUT...
+  name                     String // Tên quy cách: Cửa sổ 1 cánh mở hất
+  doorType                 DoorType // FIXED_WINDOW | CASEMENT_WINDOW | CASEMENT_DOOR
+  ruleDescription          String   @db.Text // Mô tả chi tiết chỉ dẫn cho thợ đo
+  requiresMullionDimension Boolean  @default(false) // Có cần đo kích thước đố ngang/dọc hay không
+  isActive                 Boolean  @default(true) // Trạng thái kích hoạt
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  // Quan hệ: 1 quy tắc áp dụng cho nhiều bộ cửa
+  doors Door[]
+
+  @@index([doorType])
+  @@index([isActive])
+}
+
 model Door {
   id               String            @id @default(uuid())
   projectId        String
@@ -198,11 +220,16 @@ model Door {
   doorType         DoorType
   system           AluminumSystem
   openingDirection OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
-  rawWidth         Decimal           @db.Decimal(8, 2) // mm phủ bì
-  rawHeight        Decimal           @db.Decimal(8, 2) // mm phủ bì
-  quantity         Int               @default(1)
-  wallNotes        String?           @db.Text
-  hardwareConfig   Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+
+  // --- THÊM LIÊN KẾT VỚI BIẾN THỂ TẠI ĐÂY ---
+  variantRuleId String?
+  variantRule   DoorVariantRule? @relation(fields: [variantRuleId], references: [id], onDelete: SetNull)
+
+  rawWidth       Decimal @db.Decimal(8, 2) // mm phủ bì
+  rawHeight      Decimal @db.Decimal(8, 2) // mm phủ bì
+  quantity       Int     @default(1)
+  wallNotes      String? @db.Text
+  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
@@ -221,6 +248,7 @@ model Door {
   qcTickets    QcTicket[]
 
   @@index([projectId])
+  @@index([variantRuleId])
 }
 
 model DoorCutItem {
