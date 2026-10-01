@@ -39,7 +39,7 @@ enum DoorType {
 
 enum AluminumSystem {
   XINGFA_65
-  XINGFA_100
+  OTHER_SYSTEM
 }
 
 enum GlassType {
@@ -102,10 +102,11 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedTasks Task[]           @relation("UserTasks")
-  qcInspections QcTicket[]       @relation("UserQcTickets")
-  expenses      ProjectExpense[] @relation("UserExpenses")
-  auditLogs     AuditLog[]       @relation("UserAuditLogs")
+  assignedProjects Project[]        @relation("AssignedProjects") // <-- THÊM DÒNG NÀY
+  assignedTasks    Task[]           @relation("UserTasks")
+  qcInspections    QcTicket[]       @relation("UserQcTickets")
+  expenses         ProjectExpense[] @relation("UserExpenses")
+  auditLogs        AuditLog[]       @relation("UserAuditLogs")
 
   @@index([role])
 }
@@ -152,6 +153,15 @@ model Project {
   clientAddress String        @db.Text
   status        ProjectStatus @default(SURVEYING)
 
+  // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
+  assignedToId     String?
+  assignedTo       User?          @relation("AssignedProjects", fields: [assignedToId], references: [id])
+  system           AluminumSystem @default(XINGFA_65)
+  customSystemName String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
+  glassType        GlassType      @default(TEMPERED_8MM)
+  unitPricePerM2   Decimal        @default(2500000) @db.Decimal(12, 2)
+  customConfig     Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
+
   // Dòng tiền báo giá (Luồng 1)
   totalAreaM2     Decimal @default(0) @db.Decimal(8, 2)
   totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
@@ -177,6 +187,7 @@ model Project {
   expenses     ProjectExpense[]
 
   @@index([status])
+  @@index([assignedToId])
 }
 
 model Door {
