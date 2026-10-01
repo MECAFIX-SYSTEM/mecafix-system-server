@@ -128,86 +128,45 @@ export class DoorsController {
   @Post('preset-doors/:projectId')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Khởi tạo danh sách bộ cửa & gán biến thể rule đo cho công trình',
+    summary: '[CHỦ XƯỞNG] Khai báo tổng số lượng bộ cửa & gán biến thể cho từng bộ',
     description: `
-Chủ xưởng định nghĩa danh mục các bộ cửa cần làm (D1, D2, W1, FIX1...) và gắn quy tắc biến thể (\`variantKey\`).
-Hệ thống sẽ tạo sẵn danh sách phôi cửa để khi thợ đo mở app lên sẽ biết cần đo những bộ nào và đo theo quy cách gì.
+### QUY TẮC RÀNG BUỘC:
+- Trường \`totalDoors\` đại diện cho tổng số lượng bộ cửa của công trình.
+- Mảng \`doors\` phải chứa **chính xác số lượng object bằng với \`totalDoors\`**.
+- Mỗi object là 1 bộ cửa riêng biệt (không có trường \`quantity\`), bắt buộc phải có mã riêng (\`code\`) và biến thể quy tắc (\`variantKey\`).
     `,
   })
   @ApiBody({
     type: PresetDoorsDto,
     examples: {
-      'Ví dụ: Thiết lập trước 3 bộ cửa (D1 cửa đi chia đố, W1 cửa sổ, FIX1 vách chết)': {
+      'Ví dụ: totalDoors = 3 tương ứng đúng 3 object bộ cửa': {
         value: {
+          totalDoors: 3,
           doors: [
             {
               code: 'D1',
               doorType: DoorType.CASEMENT_DOOR,
               variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
-              quantity: 1,
-              wallNotes: 'Cửa sảnh chính tầng 1',
+              wallNotes: 'Cửa chính phòng khách tầng 1',
+            },
+            {
+              code: 'D2',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_1P_IN_LEFT',
+              wallNotes: 'Cửa thông phòng ngủ 1',
             },
             {
               code: 'W1',
               doorType: DoorType.CASEMENT_WINDOW,
               variantKey: 'WIN_2P_SWING_OUT',
-              quantity: 2,
-              wallNotes: 'Cửa sổ phòng ngủ 1 và 2',
-            },
-            {
-              code: 'FIX1',
-              doorType: DoorType.FIXED_WINDOW,
-              variantKey: 'FIX_NO_MULLION',
-              quantity: 1,
-              wallNotes: 'Vách kính giếng trời',
+              wallNotes: 'Cửa sổ ban công trước',
             },
           ],
         },
       },
     },
   })
-  @Post('preset-doors/:projectId')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Khởi tạo danh sách bộ cửa & gán biến thể rule đo cho công trình',
-    description: `
-Chủ xưởng định nghĩa danh mục các bộ cửa cần làm (D1, D2, W1, FIX1...) và gắn quy tắc biến thể (\`variantKey\`).
-Hệ thống sẽ tạo sẵn danh sách phôi cửa để khi thợ đo mở app lên sẽ biết cần đo những bộ nào và đo theo quy cách gì.
-    `,
-  })
-  @ApiBody({
-    type: PresetDoorsDto,
-    examples: {
-      'Ví dụ: Thiết lập trước 3 bộ cửa (D1 cửa đi chia đố, W1 cửa sổ, FIX1 vách chết)': {
-        value: {
-          doors: [
-            {
-              code: 'D1',
-              doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
-              quantity: 1,
-              wallNotes: 'Cửa sảnh chính tầng 1',
-            },
-            {
-              code: 'W1',
-              doorType: DoorType.CASEMENT_WINDOW,
-              variantKey: 'WIN_2P_SWING_OUT',
-              quantity: 2,
-              wallNotes: 'Cửa sổ phòng ngủ 1 và 2',
-            },
-            {
-              code: 'FIX1',
-              doorType: DoorType.FIXED_WINDOW,
-              variantKey: 'FIX_NO_MULLION',
-              quantity: 1,
-              wallNotes: 'Vách kính giếng trời',
-            },
-          ],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 201, description: 'Thiết lập danh mục cửa thành công' })
+  @ApiResponse({ status: 201, description: 'Khởi tạo danh sách bộ cửa thành công' })
   async presetDoors(@Param('projectId') projectId: string, @Body() dto: PresetDoorsDto, @CurrentUser() user: User) {
     return this.doorsService.presetDoors(projectId, dto, user.id)
   }

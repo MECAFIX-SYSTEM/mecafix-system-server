@@ -16,7 +16,7 @@ import { DoorType } from '@prisma/client'
 export class PresetDoorItemDto {
   @ApiProperty({
     example: 'D1',
-    description: 'Mã/Ký hiệu bộ cửa (D1, D2, W1, FIX1...) trên bản vẽ',
+    description: 'Mã định danh riêng cho từng bộ cửa (D1, D2, W1, FIX1...) trên bản vẽ',
   })
   @IsString()
   @IsNotEmpty({ message: 'Mã cửa (code) không được để trống' })
@@ -25,7 +25,7 @@ export class PresetDoorItemDto {
   @ApiProperty({
     enum: DoorType,
     example: DoorType.CASEMENT_DOOR,
-    description: 'Loại cửa: CASEMENT_DOOR, CASEMENT_WINDOW hoặc FIXED_WINDOW',
+    description: 'Loại cửa: CASEMENT_DOOR (Cửa đi), CASEMENT_WINDOW (Cửa sổ), FIXED_WINDOW (Vách fix)',
   })
   @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
   @IsNotEmpty({ message: 'doorType không được để trống' })
@@ -33,25 +33,15 @@ export class PresetDoorItemDto {
 
   @ApiProperty({
     example: 'DOOR_TRANSOM_FIX_2P_OUT',
-    description: 'BẮT BUỘC: Mã biến thể quy tắc đo (Variant Key) cho bộ cửa này',
+    description: 'Mã biến thể quy tắc đo (Variant Key) gán riêng cho bộ cửa này',
   })
   @IsString()
-  @IsNotEmpty({ message: 'variantKey không được để trống cho từng bộ cửa' })
+  @IsNotEmpty({ message: 'variantKey không được để trống' })
   variantKey: string
 
   @ApiPropertyOptional({
-    example: 1,
-    default: 1,
-    description: 'Số lượng bộ cửa giống nhau',
-  })
-  @IsNumber()
-  @IsOptional()
-  @Min(1, { message: 'Số lượng bộ cửa tối thiểu là 1' })
-  quantity?: number
-
-  @ApiPropertyOptional({
-    example: 'Cửa chính ra vào phòng khách tầng 1',
-    description: 'Vị trí hoặc ghi chú hiện trường',
+    example: 'Cửa sảnh chính tầng 1',
+    description: 'Ghi chú vị trí lắp đặt cụ thể cho bộ cửa này',
   })
   @IsString()
   @IsOptional()
@@ -60,12 +50,20 @@ export class PresetDoorItemDto {
 
 export class PresetDoorsDto {
   @ApiProperty({
+    example: 3,
+    description: 'Tổng số lượng bộ cửa của công trình. Bắt buộc phải bằng đúng số lượng object trong mảng doors!',
+  })
+  @IsNumber({}, { message: 'totalDoors phải là số nguyên' })
+  @Min(1, { message: 'totalDoors tối thiểu là 1 bộ cửa' })
+  totalDoors: number
+
+  @ApiProperty({
     type: [PresetDoorItemDto],
     description:
-      'Mảng danh sách các bộ cửa. Có bao nhiêu bộ cửa thì truyền bấy nhiêu object tương ứng, mỗi object bắt buộc phải có variantKey.',
+      'Mảng danh sách các bộ cửa. Mỗi object đại diện cho 1 bộ cửa độc lập (số phần tử phải bằng đúng totalDoors)',
   })
   @IsArray({ message: 'doors phải là một danh sách (mảng)' })
-  @ArrayMinSize(1, { message: 'Danh sách cửa phải có ít nhất 1 bộ cửa' })
+  @ArrayMinSize(1, { message: 'Danh sách doors phải có ít nhất 1 bộ cửa' })
   @ValidateNested({ each: true })
   @Type(() => PresetDoorItemDto)
   doors: PresetDoorItemDto[]

@@ -566,8 +566,9 @@ export class DoorsService {
   }
 
   /**
-   * [CHỦ XƯỞNG] Thiết lập trước số lượng bộ cửa & gán biến thể rule cho từng bộ cửa
-   * Yêu cầu: Có N bộ cửa thì phải truyền đủ N object kèm variantKey tương ứng
+   * [CHỦ XƯỞNG] Thiết lập trước danh sách các bộ cửa & gán biến thể rule cho từng bộ cửa
+   * - Bắt buộc totalDoors === doors.length
+   * - Mỗi object trong doors là 1 bộ cửa riêng biệt (quantity = 1)
    */
   async presetDoors(projectId: string, dto: PresetDoorsDto, shopOwnerId: string) {
     const project = await this.prisma.project.findUnique({
@@ -582,18 +583,21 @@ export class DoorsService {
       throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi danh mục cửa!')
     }
 
-    if (!dto.doors || dto.doors.length === 0) {
-      throw new BadRequestException('Danh sách bộ cửa không được để trống!')
+    // 1. Kiểm tra đối chiếu số lượng: totalDoors phải khớp chính xác với doors.length
+    if (dto.totalDoors !== dto.doors.length) {
+      throw new BadRequestException(
+        `Số lượng không khớp: totalDoors khai báo là ${dto.totalDoors} nhưng mảng danh sách chỉ có ${dto.doors.length} bộ cửa!`,
+      )
     }
 
-    // 1. Kiểm tra tính duy nhất của mã cửa trong mảng truyền lên
+    // 2. Kiểm tra tính duy nhất của mã cửa (code) trong danh sách
     const codes = dto.doors.map((d) => d.code.trim().toUpperCase())
     const duplicateCode = codes.find((code, index) => codes.indexOf(code) !== index)
     if (duplicateCode) {
-      throw new BadRequestException(`Mã cửa '${duplicateCode}' bị khai báo trùng lặp trong danh sách!`)
+      throw new BadRequestException(`Mã bộ cửa '${duplicateCode}' bị khai báo trùng lặp trong danh sách!`)
     }
 
-    // 2. Kiểm tra toàn bộ variantKey có trong Master Data hay không
+    // 3. Kiểm tra tính hợp lệ của toàn bộ variantKey trong Master Data
     const variantKeys = dto.doors.map((d) => d.variantKey.trim().toUpperCase())
     const existingRules = await this.prisma.doorVariantRule.findMany({
       where: { variantKey: { in: variantKeys }, isActive: true },
@@ -601,7 +605,7 @@ export class DoorsService {
 
     const ruleMap = new Map(existingRules.map((r) => [r.variantKey, r]))
 
-    // 3. Đối soát từng bộ cửa: Mỗi bộ phải có rule tồn tại và đúng chủng loại
+    // 4. Đối soát từng bộ cửa: Phải có rule tồn tại và khớp chủng loại doorType
     for (const item of dto.doors) {
       const vKey = item.variantKey.trim().toUpperCase()
       const rule = ruleMap.get(vKey)
@@ -612,14 +616,14 @@ export class DoorsService {
 
       if (rule.doorType !== item.doorType) {
         throw new BadRequestException(
-          `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không khớp với biến thể '${rule.name}' (thuộc nhóm '${rule.doorType}')!`,
+          `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không tương thích với biến thể '${rule.name}' (thuộc nhóm '${rule.doorType}')!`,
         )
       }
     }
 
-    // 4. Lưu vào Database thông qua Transaction
+    // 5. Lưu vào Database thông qua Transaction (mỗi object là 1 bộ cửa, quantity = 1)
     const createdDoors = await this.prisma.$transaction(async (tx) => {
-      // Làm sạch các phôi cửa chưa đo trước đó nếu chủ xưởng nạp lại
+      // Xóa các bộ cửa chưa đo trước đó nếu chủ xưởng nạp lại danh sách
       await tx.door.deleteMany({
         where: { projectId },
       })
@@ -633,11 +637,11 @@ export class DoorsService {
           variantRuleId: matchedRule.id,
           system: project.system,
           glassType: project.glassType,
-          rawWidth: new Decimal(0), // Khởi tạo 0mm chờ thợ khảo sát nhập
-          rawHeight: new Decimal(0), // Khởi tạo 0mm chờ thợ khảo sát nhập
+          rawWidth: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
+          rawHeight: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
           glassWidthTheory: new Decimal(0),
           glassHeightTheory: new Decimal(0),
-          quantity: d.quantity ?? 1,
+          quantity: 1, // Mỗi object tương ứng đúng 1 bộ cửa
           wallNotes: d.wallNotes?.trim() ?? null,
         }
       })
@@ -662,7 +666,7 @@ export class DoorsService {
       })
     })
 
-    // 5. Ghi AuditLog
+    // 6. Ghi AuditLog
     await this.prisma.auditLog.create({
       data: {
         userId: shopOwnerId,
@@ -670,7 +674,8 @@ export class DoorsService {
         targetEntity: 'Project',
         targetId: projectId,
         metaData: {
-          totalDoors: createdDoors.length,
+          declaredTotalDoors: dto.totalDoors,
+          createdDoorsCount: createdDoors.length,
           doors: createdDoors.map((d) => ({
             code: d.code,
             type: d.doorType,
@@ -681,7 +686,7 @@ export class DoorsService {
     })
 
     return {
-      message: `Đã thiết lập thành công ${createdDoors.length} bộ cửa kèm quy tắc đo chuẩn xác`,
+      message: `Đã thiết lập thành công ${createdDoors.length} bộ cửa kèm quy tắc đo cho thợ khảo sát`,
       projectId,
       totalDoors: createdDoors.length,
       doors: createdDoors,
