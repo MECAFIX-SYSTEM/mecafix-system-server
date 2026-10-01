@@ -22,11 +22,6 @@ export interface CustomDeductions {
 }
 
 export class DoorCalculationEngine {
-  /**
-   * Tính toán bóc tách phôi nhôm và kích thước kính
-   * Mặc định XINGFA_65 áp dụng công thức Khung Bao 65 chuẩn
-   * Hệ XINGFA_100 áp dụng customDeductions truyền lên
-   */
   static calculate(
     doorType: DoorType,
     system: AluminumSystem,
@@ -54,7 +49,6 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao đứng & ngang
           cutItems.push({
             partName: 'Khung bao đứng',
             cutLengthMm: rawHeight,
@@ -69,8 +63,6 @@ export class DoorCalculationEngine {
             cutAngleRight: 45,
             quantity: 1,
           })
-
-          // Cánh đứng & ngang (2 cánh => 4 cây đứng, 4 cây ngang)
           cutItems.push({
             partName: 'Cánh đứng cửa đi',
             cutLengthMm: sashH,
@@ -97,7 +89,6 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao đứng & ngang
           cutItems.push({
             partName: 'Khung bao đứng',
             cutLengthMm: rawHeight,
@@ -112,8 +103,6 @@ export class DoorCalculationEngine {
             cutAngleRight: 45,
             quantity: 1,
           })
-
-          // Cánh đứng & ngang
           cutItems.push({
             partName: 'Cánh đứng cửa đi',
             cutLengthMm: sashH,
@@ -146,7 +135,6 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa sổ
           cutItems.push({
             partName: 'Khung bao đứng cửa sổ',
             cutLengthMm: rawHeight,
@@ -161,8 +149,6 @@ export class DoorCalculationEngine {
             cutAngleRight: 45,
             quantity: 2,
           })
-
-          // Cánh cửa sổ
           cutItems.push({
             partName: 'Cánh đứng cửa sổ',
             cutLengthMm: sashH,
@@ -189,7 +175,6 @@ export class DoorCalculationEngine {
           glassH = sashH - gDed
           glassW = sashW - gDed
 
-          // Khung bao cửa sổ
           cutItems.push({
             partName: 'Khung bao đứng cửa sổ',
             cutLengthMm: rawHeight,
@@ -204,8 +189,6 @@ export class DoorCalculationEngine {
             cutAngleRight: 45,
             quantity: 2,
           })
-
-          // Cánh cửa sổ
           cutItems.push({
             partName: 'Cánh đứng cửa sổ',
             cutLengthMm: sashH,
@@ -226,10 +209,11 @@ export class DoorCalculationEngine {
 
       // 3. VÁCH KÍNH CỐ ĐỊNH (FIXED_WINDOW)
       case DoorType.FIXED_WINDOW: {
-        const fixDed = custom?.glassWidthDeduction ?? 72
+        const wDed = custom?.glassWidthDeduction ?? 72
+        const hDed = custom?.glassHeightDeduction ?? 72
 
-        glassW = rawWidth - fixDed
-        glassH = rawHeight - fixDed
+        glassW = rawWidth - wDed
+        glassH = rawHeight - hDed
 
         cutItems.push({
           partName: 'Khung bao đứng vách kính',
@@ -248,43 +232,9 @@ export class DoorCalculationEngine {
         break
       }
 
-      // 4. CÁC HỆ KHÁC (Cửa lùa / trượt)
       default: {
-        const wDed = custom?.doorWidthDeduction ?? 50
-        const hDed = custom?.doorHeightDeduction ?? 50
-        const gDed = custom?.glassWidthDeduction ?? 140
-
-        glassH = rawHeight - hDed - gDed
-        glassW = (rawWidth - wDed) / (numPanels || 2) - gDed
-
-        cutItems.push({
-          partName: 'Ray khung đứng',
-          cutLengthMm: rawHeight,
-          cutAngleLeft: 90,
-          cutAngleRight: 90,
-          quantity: 2,
-        })
-        cutItems.push({
-          partName: 'Ray khung ngang',
-          cutLengthMm: rawWidth,
-          cutAngleLeft: 90,
-          cutAngleRight: 90,
-          quantity: 2,
-        })
-        cutItems.push({
-          partName: 'Cánh đứng lùa',
-          cutLengthMm: rawHeight - hDed,
-          cutAngleLeft: 90,
-          cutAngleRight: 90,
-          quantity: (numPanels || 2) * 2,
-        })
-        cutItems.push({
-          partName: 'Cánh ngang lùa',
-          cutLengthMm: (rawWidth - wDed) / (numPanels || 2),
-          cutAngleLeft: 90,
-          cutAngleRight: 90,
-          quantity: (numPanels || 2) * 2,
-        })
+        glassW = rawWidth - 100
+        glassH = rawHeight - 100
         break
       }
     }

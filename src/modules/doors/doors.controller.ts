@@ -8,7 +8,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
-import { User, UserRole, DoorType, AluminumSystem, GlassType, OpeningDirection } from '@prisma/client'
+import { User, UserRole, DoorType, OpeningDirection } from '@prisma/client'
 
 @ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
@@ -20,57 +20,53 @@ export class DoorsController {
   @Post()
   @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[THỢ ĐO / CHỦ XƯỞNG] Nhập thông số cửa -> Tự bóc phôi & Tính tiền',
+    summary: '[THỢ ĐO / CHỦ XƯỞNG] Nhập kích thước cửa -> Tự động bóc phôi & Tính tiền',
     description: `
-### HƯỚNG DẪN 2 HỆ NHÔM DUY NHẤT CỦA XƯỞNG:
-1. **HỆ XINGFA_65 (Mặc định chuẩn của xưởng):**
-   - Áp dụng công thức Khung Bao 65 tự động.
-   - Giá tiền tự động tính: Diện tích $m^2 \\times 2.500.000$ VNĐ.
-   - **KHÔNG CẦN TRUYỀN** \`customDeductions\` và \`customUnitPrice\`.
-
-2. **HỆ XINGFA_100:**
-   - **BẮT BUỘC TRUYỀN** \`customDeductions\` (số trừ cánh ngang, cánh cao, trừ kính).
-   - **BẮT BUỘC TRUYỀN** \`customUnitPrice\` (đơn giá tiền theo $m^2$).
+### HƯỚNG DẪN DÀNH CHO THỢ ĐO:
+- Thợ chỉ cần chọn: Ký hiệu (\`code\`), Loại cửa (\`doorType\`), Hướng mở (\`openingDirection\`), Số cánh và kích thước $W \\times H$.
+- Toàn bộ công thức trừ hèm, loại kính và đơn giá theo $m^2$ đã được lưu sẵn trong công trình từ lúc Chủ xưởng phân công.
+- Máy tự động tính diện tích, thành tiền và cộng dồn vào Báo giá công trình!
     `,
   })
   @ApiBody({
     type: CreateDoorDto,
     examples: {
-      '1. XINGFA_65 (Khung bao 65 - Mặc định giá 2.5tr/m2)': {
+      '1. Cửa đi mở Trái (D1)': {
         value: {
           projectId: 'id-cua-project',
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
           openingDirection: OpeningDirection.LEFT,
           numPanels: 1,
-          system: AluminumSystem.XINGFA_65,
           rawWidth: 900,
           rawHeight: 2200,
           quantity: 1,
-          glassType: GlassType.TEMPERED_8MM,
-          wallNotes: 'Cửa mở trái ra ban công',
+          wallNotes: 'Cửa mở trái ra ban công, nền hoàn thiện +0.00',
         },
       },
-      '2. XINGFA_100 (Bắt buộc truyền hèm & đơn giá riêng)': {
+      '2. Cửa sổ mở Hất (W1)': {
         value: {
           projectId: 'id-cua-project',
-          code: 'D-XF100',
-          doorType: DoorType.CASEMENT_DOOR,
-          openingDirection: OpeningDirection.RIGHT,
+          code: 'W1',
+          doorType: DoorType.CASEMENT_WINDOW,
+          openingDirection: OpeningDirection.UP,
           numPanels: 1,
-          system: AluminumSystem.XINGFA_100,
-          rawWidth: 1000,
+          rawWidth: 600,
+          rawHeight: 1200,
+          quantity: 1,
+          wallNotes: 'Cửa sổ mở hất wc',
+        },
+      },
+      '3. Vách kính chết Fix (FIX1)': {
+        value: {
+          projectId: 'id-cua-project',
+          code: 'FIX1',
+          doorType: DoorType.FIXED_WINDOW,
+          openingDirection: OpeningDirection.FIXED,
+          numPanels: 0,
+          rawWidth: 1500,
           rawHeight: 2400,
           quantity: 1,
-          glassType: GlassType.TEMPERED_10MM,
-          customUnitPrice: 3200000,
-          customDeductions: {
-            doorWidthDeduction: 90,
-            doorHeightDeduction: 55,
-            glassWidthDeduction: 155,
-            glassHeightDeduction: 155,
-          },
-          wallNotes: 'Hệ nhôm Xingfa 100 biệt thự',
         },
       },
     },
@@ -83,7 +79,6 @@ export class DoorsController {
   @Get('by-project/:projectId')
   @ApiOperation({
     summary: 'Lấy toàn bộ danh sách cửa của một công trình',
-    description: 'Hiển thị danh sách cửa kèm hướng mở, hệ nhôm, diện tích m2, giá tiền và bảng phôi nhôm.',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách thành công' })
   async findByProject(@Param('projectId') projectId: string) {
@@ -102,8 +97,7 @@ export class DoorsController {
   @Patch(':id')
   @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[THỢ ĐO / CHỦ XƯỞNG] Chỉnh sửa số đo cửa hoặc hướng mở',
-    description: 'Khi đổi số đo W, H hoặc số lượng, hệ thống tự tính lại phôi cắt và cập nhật lại giá tiền.',
+    summary: '[THỢ ĐO / CHỦ XƯỞNG] Chỉnh sửa số đo cửa',
   })
   @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
   async update(@Param('id') id: string, @Body() dto: UpdateDoorDto, @CurrentUser() user: User) {
@@ -114,7 +108,6 @@ export class DoorsController {
   @Roles(UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[THỢ XƯỞNG / CHỦ XƯỞNG] Chốt chặn lọt lòng kính thực tế',
-    description: 'Đo lọt lòng thực tế sau khi ép khung để chốt kích thước kính chính xác 100%.',
   })
   @ApiResponse({ status: 200, description: 'Xác nhận kích thước kính thành công' })
   async verifyGlass(@Param('id') id: string, @Body() dto: VerifyGlassDto, @CurrentUser() user: User) {
@@ -124,7 +117,7 @@ export class DoorsController {
   @Delete(':id')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Xóa bộ cửa (Tự động trừ lại tiền & diện tích công trình)',
+    summary: '[CHỦ XƯỞNG] Xóa bộ cửa (Tự động trừ tiền công trình)',
   })
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
   async remove(@Param('id') id: string, @CurrentUser() user: User) {

@@ -1,10 +1,12 @@
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { ApproveTechnicalDto } from './dto/approve-technical.dto'
-import { ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
+import { Decimal } from '@prisma/client/runtime/client'
 
 @Injectable()
 export class ProjectsService {
@@ -136,10 +138,7 @@ export class ProjectsService {
     return project
   }
 
-  /**
-   * [Chủ xưởng] Phân công Thợ đo phụ trách khảo sát
-   */
-  async assignSurveyor(id: string, dto: AssignSurveyorDto, currentUserId: string) {
+  async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
     })
@@ -148,73 +147,113 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const surveyor = await this.prisma.user.findUnique({
-      where: { id: dto.surveyorId },
+    if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi thông tin phân công!')
+    }
+
+    // 1. Kiểm tra tài khoản thợ đo
+    const surveyor = await this.prisma.user.findFirst({
+      where: { id: dto.surveyorId, role: UserRole.SURVEYOR, isActive: true },
     })
 
-    if (!surveyor || !surveyor.isActive) {
-      throw new BadRequestException('Tài khoản thợ đo không tồn tại hoặc đã bị khóa')
+    if (!surveyor) {
+      throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị khóa')
     }
 
-    if (surveyor.role !== UserRole.SURVEYOR && surveyor.role !== UserRole.SHOP_OWNER) {
-      throw new BadRequestException('Chỉ có thể phân công cho Thợ đo (SURVEYOR) hoặc Chủ xưởng')
+    // 2. Kiểm tra điều kiện theo system
+    let finalSystemName: string | null = null
+    let finalGlassType: GlassType = GlassType.TEMPERED_8MM
+    let finalUnitPrice = 2500000
+    let finalConfig: any = null
+
+    if (dto.system === AluminumSystem.XINGFA_65) {
+      // TRƯỜNG HỢP 1: XINGFA_65 -> Không nhận cấu hình tùy biến, gán cứng chuẩn xưởng
+      finalSystemName = 'Khung bao 65 Xingfa'
+      finalGlassType = GlassType.TEMPERED_8MM
+      finalUnitPrice = 2500000
+      finalConfig = {
+        base: 'KhungBao65',
+        note: 'Công thức trừ hèm, kính 8 ly và đơn giá mặc định Khung Bao 65 chuẩn xưởng',
+      }
+    } else {
+      // TRƯỜNG HỢP 2: OTHER_SYSTEM -> Bắt buộc kiểm tra đầy đủ các trường
+      if (!dto.customSystemName || dto.customSystemName.trim() === '') {
+        throw new BadRequestException(
+          'Khi system là OTHER_SYSTEM, bắt buộc phải truyền tên loại nhôm (customSystemName)!',
+        )
+      }
+
+      if (!dto.glassType) {
+        throw new BadRequestException('Khi system là OTHER_SYSTEM, bắt buộc phải truyền loại kính (glassType)!')
+      }
+
+      if (!dto.unitPricePerM2 || dto.unitPricePerM2 <= 0) {
+        throw new BadRequestException(
+          'Khi system là OTHER_SYSTEM, bắt buộc phải truyền đơn giá theo m2 (unitPricePerM2)!',
+        )
+      }
+
+      // Kiểm tra customFormula phải có ít nhất 1 loại công thức
+      const formula = dto.customFormula
+      const hasDoor = formula?.casementDoor && (formula.casementDoor.singlePanel || formula.casementDoor.doublePanel)
+      const hasWindow =
+        formula?.casementWindow && (formula.casementWindow.singlePanel || formula.casementWindow.doublePanel)
+      const hasFix =
+        formula?.fixedWindow && formula.fixedWindow.glassWidthDeduction && formula.fixedWindow.glassHeightDeduction
+
+      if (!formula || (!hasDoor && !hasWindow && !hasFix)) {
+        throw new BadRequestException(
+          'Khi system là OTHER_SYSTEM, customFormula bắt buộc phải truyền ít nhất 1 loại công thức (casementDoor, casementWindow hoặc fixedWindow)!',
+        )
+      }
+
+      finalSystemName = dto.customSystemName.trim()
+      finalGlassType = dto.glassType
+      finalUnitPrice = dto.unitPricePerM2
+      finalConfig = dto.customFormula
     }
 
-    // Tìm task khảo sát/hiện trường đã có của công trình chưa
-    const existingTask = await this.prisma.task.findFirst({
-      where: {
-        projectId: id,
-        taskType: TaskType.ON_SITE_INSTALLATION,
+    // 3. Cập nhật hồ sơ công trình
+    const updatedProject = await this.prisma.project.update({
+      where: { id },
+      data: {
+        assignedToId: surveyor.id,
+        clientName: dto.clientName,
+        clientPhone: dto.clientPhone,
+        clientAddress: dto.clientAddress,
+        system: dto.system,
+        customSystemName: finalSystemName,
+        glassType: finalGlassType,
+        unitPricePerM2: new Decimal(finalUnitPrice),
+        customConfig: finalConfig,
       },
     })
 
-    if (existingTask) {
-      await this.prisma.task.update({
-        where: { id: existingTask.id },
-        data: {
-          assignedToId: surveyor.id,
-          status: TaskStatus.TODO,
-        },
-      })
-    } else {
-      await this.prisma.task.create({
-        data: {
-          projectId: id,
-          assignedToId: surveyor.id,
-          taskType: TaskType.ON_SITE_INSTALLATION,
-          status: TaskStatus.TODO,
-          targetQuota: 1,
-        },
-      })
-    }
-
-    // Ghi nhận nhiệm vụ vào AuditLog
+    // 4. Ghi Audit Log
     await this.prisma.auditLog.create({
       data: {
-        userId: currentUserId,
-        action: 'ASSIGN_SURVEYOR',
+        userId: shopOwnerId,
+        action: 'ASSIGN_SURVEYOR_WITH_SYSTEM_CONFIG',
         targetEntity: 'Project',
         targetId: id,
         metaData: {
           surveyorId: surveyor.id,
           surveyorName: surveyor.fullName,
-          surveyorPhone: surveyor.phone,
-          note: `Khảo sát hiện trường: ${project.name} (${project.clientAddress})`,
+          clientPhone: dto.clientPhone,
+          clientAddress: dto.clientAddress,
+          system: dto.system,
+          systemName: finalSystemName,
+          glassType: finalGlassType,
+          unitPricePerM2: finalUnitPrice,
         },
       },
     })
 
     return {
-      message: `Đã phân công thợ đo ${surveyor.fullName} phụ trách khảo sát công trình`,
-      projectId: id,
-      surveyor: {
-        id: surveyor.id,
-        fullName: surveyor.fullName,
-        phone: surveyor.phone,
-      },
+      message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
+      project: updatedProject,
     }
   }
-
   /**
    * [Chốt chặn Luồng 1] Phê duyệt kỹ thuật & Phát lệnh đưa vào sản xuất
    */
