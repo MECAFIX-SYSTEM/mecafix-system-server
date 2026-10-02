@@ -1,0 +1,58 @@
+interface MeasurableDoor {
+  rawWidth: unknown
+  rawHeight: unknown
+  componentMeasurements: unknown
+  variantRule?: { requiresMullionDimension: boolean; components: unknown } | null
+}
+
+export function isSurveyDoorMeasured(door: MeasurableDoor): boolean {
+  const componentValues: unknown = door.variantRule?.components
+  const rawComponents: unknown[] = Array.isArray(componentValues)
+    ? componentValues.map((component: unknown) => component)
+    : []
+  const components = rawComponents.filter(
+    (component: unknown): component is { position: string } =>
+      typeof component === 'object' &&
+      component !== null &&
+      'position' in component &&
+      typeof component.position === 'string',
+  )
+  const measurementValues: unknown = door.componentMeasurements
+  const rawMeasurements: unknown[] = Array.isArray(measurementValues)
+    ? measurementValues.map((measurement: unknown) => measurement)
+    : []
+  const measurements = rawMeasurements.filter(
+    (measurement: unknown): measurement is { position: string; rawWidth: number; rawHeight: number } =>
+      typeof measurement === 'object' &&
+      measurement !== null &&
+      'position' in measurement &&
+      typeof measurement.position === 'string' &&
+      'rawWidth' in measurement &&
+      typeof measurement.rawWidth === 'number' &&
+      'rawHeight' in measurement &&
+      typeof measurement.rawHeight === 'number' &&
+      measurement.rawWidth > 0 &&
+      measurement.rawHeight > 0,
+  )
+  const hasGrid = components.some((component) => component.position.toUpperCase() === 'GRID')
+  const fixedPositions = components
+    .filter((component) => component.position.toUpperCase() !== 'GRID')
+    .map((component) => component.position.toUpperCase())
+
+  if (!door.variantRule?.requiresMullionDimension && measurements.length === 0) {
+    return Number(door.rawWidth) > 0 && Number(door.rawHeight) > 0
+  }
+  if (components.length === 0) return Number(door.rawWidth) > 0 && Number(door.rawHeight) > 0
+
+  return (
+    measurements.length >= fixedPositions.length + (hasGrid ? 1 : 0) &&
+    fixedPositions.every((position) =>
+      measurements.some((measurement) => measurement.position.toUpperCase() === position),
+    ) &&
+    measurements.every((measurement) =>
+      hasGrid && /^GRID[_:-]\d+$/i.test(measurement.position)
+        ? true
+        : components.some((component) => component.position.toUpperCase() === measurement.position.toUpperCase()),
+    )
+  )
+}

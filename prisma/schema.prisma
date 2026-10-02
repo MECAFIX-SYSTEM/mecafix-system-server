@@ -163,7 +163,7 @@ model Project {
   customConfig     Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
   // Dòng tiền báo giá (Luồng 1)
-  totalAreaM2     Decimal @default(0) @db.Decimal(8, 2)
+  totalAreaM2     Decimal @default(0) @db.Decimal(16, 8)
   totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
   depositPaid     Decimal @default(0) @db.Decimal(12, 2)
   pdfQuoteUrl     String?
@@ -226,6 +226,7 @@ model Door {
 
   rawWidth       Decimal @db.Decimal(8, 2) // mm phủ bì
   rawHeight      Decimal @db.Decimal(8, 2) // mm phủ bì
+  componentMeasurements Json? // Số đo và kích thước kính lý thuyết theo từng khoang cửa chia đố
   quantity       Int     @default(1)
   wallNotes      String? @db.Text
   hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]

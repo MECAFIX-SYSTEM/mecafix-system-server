@@ -44,7 +44,7 @@ export class DoorCalculationEngine {
           const gDed = custom?.glassWidthDeduction ?? 145
 
           const sashH = rawHeight - hDed
-          const sashW = (rawWidth - wDed) / 2
+          const sashW = rawWidth - wDed
 
           glassH = sashH - gDed
           glassW = sashW - gDed

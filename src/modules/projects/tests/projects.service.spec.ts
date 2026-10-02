@@ -1,5 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import { BadRequestException } from '@nestjs/common'
+import { ProjectStatus, UserRole } from '@prisma/client'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
 
@@ -9,6 +11,11 @@ describe('ProjectsService', () => {
   const mockPrisma = {
     project: {
       findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    },
+    auditLog: {
+      create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     },
   }
 
@@ -32,6 +39,22 @@ describe('ProjectsService', () => {
       const projects = [
         {
           id: 'project-1',
+          status: ProjectStatus.SURVEYING,
+          doors: [
+            {
+              id: 'door-1',
+              code: 'D1',
+              rawWidth: 0,
+              rawHeight: 0,
+              componentMeasurements: null,
+              variantRule: {
+                variantKey: 'FIX_NO_MULLION',
+                name: 'Vách Fix không chia đố',
+                requiresMullionDimension: false,
+                components: [{ position: 'SINGLE', doorType: 'FIXED_WINDOW' }],
+              },
+            },
+          ],
           assignedTo: {
             id: 'surveyor-1',
             fullName: 'Nguyễn Văn Thợ Đo',
@@ -42,7 +65,25 @@ describe('ProjectsService', () => {
       ]
       mockPrisma.project.findMany.mockResolvedValue(projects)
 
-      await expect(service.findMyAssignedProjects('surveyor-1')).resolves.toBe(projects)
+      await expect(service.findMyAssignedProjects('surveyor-1')).resolves.toEqual([
+        expect.objectContaining({
+          doors: [
+            expect.objectContaining({
+              id: 'door-1',
+              code: 'D1',
+              measurementStatus: 'PENDING',
+              variantRule: expect.objectContaining({ variantKey: 'FIX_NO_MULLION' }),
+            }),
+          ],
+          surveyProgress: {
+            totalDoors: 1,
+            measuredDoors: 0,
+            unmeasuredDoors: 1,
+            canContinueSurvey: true,
+            readyForTechnicalApproval: false,
+          },
+        }),
+      ])
       expect(mockPrisma.project.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { assignedToId: 'surveyor-1' },
@@ -58,6 +99,61 @@ describe('ProjectsService', () => {
           }),
         }),
       )
+    })
+  })
+
+  describe('approveTechnical', () => {
+    it('không cho duyệt sản xuất khi project chưa chuyển sang QUOTED', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.SURVEYING,
+        doors: [],
+      })
+
+      await expect(service.approveTechnical('project-1', {}, 'owner-1')).rejects.toThrow(BadRequestException)
+      expect(mockPrisma.project.update).not.toHaveBeenCalled()
+    })
+
+    it('không cho duyệt sản xuất nếu còn cửa chưa đo đủ', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.QUOTED,
+        doors: [
+          {
+            rawWidth: 0,
+            rawHeight: 0,
+            componentMeasurements: null,
+            variantRule: {
+              requiresMullionDimension: true,
+              components: [
+                { position: 'TOP', doorType: 'FIXED_WINDOW' },
+                { position: 'BOTTOM', doorType: 'FIXED_WINDOW' },
+              ],
+            },
+          },
+        ],
+      })
+
+      await expect(service.approveTechnical('project-1', {}, 'owner-1')).rejects.toThrow(
+        'Còn 1 bộ cửa chưa có đủ số đo',
+      )
+      expect(mockPrisma.project.update).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('updateStatus', () => {
+    it('không cho dùng endpoint status để bỏ qua bước duyệt kỹ thuật', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.QUOTED,
+        qcTickets: [],
+        doors: [],
+      })
+
+      await expect(
+        service.updateStatus('project-1', ProjectStatus.PRODUCTION_CONFIRMED, UserRole.SHOP_OWNER, 'owner-1'),
+      ).rejects.toThrow('Sai luồng quy trình')
+      expect(mockPrisma.project.update).not.toHaveBeenCalled()
     })
   })
 })

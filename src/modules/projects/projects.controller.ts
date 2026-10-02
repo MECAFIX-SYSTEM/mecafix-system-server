@@ -47,7 +47,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[THỢ ĐO] Xem danh sách công trình được phân công cho mình',
     description:
-      'Chỉ tài khoản SURVEYOR được truy cập. Chỉ trả về công trình có assignedToId trùng với tài khoản thợ đo đang đăng nhập.',
+      'Chỉ tài khoản SURVEYOR được truy cập. Chỉ trả về công trình có assignedToId trùng với tài khoản đang đăng nhập, kèm status, danh sách mã cửa, variant/rule, số đo hiện có và tiến độ từng cửa. Dùng door.id làm doorId khi gọi PATCH /api/v1/doors/{doorId}; gọi GET /api/v1/doors/survey-task/{projectId} để xem hướng dẫn đo chi tiết.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
@@ -139,7 +139,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG / KỸ THUẬT TRƯỞNG] Duyệt hồ sơ kỹ thuật & Phát lệnh sản xuất',
     description:
-      'Chốt chặn kỹ thuật: Sau khi thợ đo nhập đủ danh mục cửa, Chủ xưởng kiểm tra và bấm duyệt để công trình chính thức chuyển sang giai đoạn sản xuất (PRODUCTION_CONFIRMED).',
+      'Chỉ duyệt khi dự án đã ở QUOTED (mọi bộ cửa đã đo đủ và hệ thống đã tính tổng diện tích/giá). Chủ xưởng kiểm tra hồ sơ rồi bấm duyệt để chuyển sang PRODUCTION_CONFIRMED. Không thể bỏ qua bước khảo sát bằng API cập nhật trạng thái.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async approveTechnical(@Param('id') id: string, @Body() dto: ApproveTechnicalDto, @CurrentUser() user: User) {
@@ -151,7 +151,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: 'Cập nhật trạng thái tiến độ công trình (FSM Engine)',
     description:
-      'Chuyển bước thi công thực tế của công trình (bắt đầu cắt ráp, lên xe chở đi, bắt đầu lắp đặt, bàn giao). Tự động kiểm tra chốt chặn QC xưởng và QC hiện trường.',
+      'Chỉ dùng cho các bước sau khi đã duyệt sản xuất: PRODUCTION_CONFIRMED → MANUFACTURING → READY_TO_SHIP → INSTALLING → QC_PASSED → HANDED_OVER → SETTLED. Trạng thái SURVEYING/QUOTED do luồng khảo sát và API approve-technical quản lý; không thể dùng endpoint này để bỏ qua đo đạc hoặc duyệt kỹ thuật. Tự động kiểm tra chốt chặn QC xưởng và QC hiện trường.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async updateStatus(@Param('id') id: string, @Body() dto: UpdateProjectStatusDto, @CurrentUser() user: User) {
