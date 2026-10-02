@@ -28,6 +28,15 @@ export class CreateDoorVariantDto {
   @IsNotEmpty({ message: 'doorType không được để trống' })
   doorType: DoorType
 
+  @ApiPropertyOptional({
+    example:
+      '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
+    description: 'Hướng dẫn cụ thể các giá trị thợ đo cần nhập trên form (Để rỗng nếu chưa có quy chuẩn)',
+  })
+  @IsString()
+  @IsOptional()
+  surveyorFormGuide?: string
+
   @ApiProperty({
     example:
       'Trên là ô Fix chết, dưới là Cửa đi 2 cánh mở ra ngoài. Đo phủ bì W, H và chiều cao tim đố ngang cách nền.',

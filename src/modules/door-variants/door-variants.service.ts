@@ -26,6 +26,7 @@ export class DoorVariantsService {
         name: dto.name.trim(),
         doorType: dto.doorType,
         ruleDescription: dto.ruleDescription.trim(),
+        surveyorFormGuide: dto.surveyorFormGuide ?? '', // <--- Thêm trường này
         requiresMullionDimension: dto.requiresMullionDimension ?? false,
         isActive: dto.isActive ?? true,
       },
@@ -108,6 +109,7 @@ export class DoorVariantsService {
         ...(dto.name && { name: dto.name.trim() }),
         ...(dto.doorType && { doorType: dto.doorType }),
         ...(dto.ruleDescription && { ruleDescription: dto.ruleDescription.trim() }),
+        ...(dto.surveyorFormGuide !== undefined && { surveyorFormGuide: dto.surveyorFormGuide }), // <--- Thêm trường này
         ...(dto.requiresMullionDimension !== undefined && {
           requiresMullionDimension: dto.requiresMullionDimension,
         }),
