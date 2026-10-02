@@ -1,13 +1,20 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common'
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
+import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { CreateDoorVariantDto } from './dto/create-door-variant.dto'
 import { UpdateDoorVariantDto } from './dto/update-door-variant.dto'
 import { FilterDoorVariantDto } from './dto/filter-door-variant.dto'
+import { DoorType } from '@prisma/client'
 
 @Injectable()
 export class DoorVariantsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * Tạo mới một quy tắc biến thể cửa
+   */
   /**
    * Tạo mới một quy tắc biến thể cửa
    */
@@ -20,14 +27,49 @@ export class DoorVariantsService {
       throw new ConflictException(`Biến thể với key '${dto.variantKey}' đã tồn tại trong hệ thống!`)
     }
 
+    let finalComponents = dto.components ?? []
+
+    // 1. Nếu có chia đố: Bắt buộc truyền components và tối thiểu 2 khoang (trừ khoang lưới GRID)
+    if (dto.requiresMullionDimension === true) {
+      if (!dto.components || dto.components.length === 0) {
+        throw new BadRequestException(
+          'Biến thể có chia đố (requiresMullionDimension: true) bắt buộc phải khai báo mảng components!',
+        )
+      }
+
+      const isGrid = dto.components.some((c) => c.position.toUpperCase() === 'GRID')
+      if (!isGrid && dto.components.length < 2) {
+        throw new BadRequestException(
+          'Biến thể có chia đố / đa khoang bắt buộc phải có ít nhất 2 component thành phần!',
+        )
+      }
+    }
+    // 2. Nếu không chia đố (cửa đơn): Đồng nhất luôn có 1 component dạng SINGLE
+    else {
+      if (finalComponents.length === 0) {
+        // Suy luận doorType cho component từ variantKey nếu client không truyền
+        let inferredType: DoorType = DoorType.CASEMENT_DOOR
+        const key = dto.variantKey.toUpperCase()
+        if (key.startsWith('FIX_')) inferredType = DoorType.FIXED_WINDOW
+        else if (key.startsWith('WIN_')) inferredType = DoorType.CASEMENT_WINDOW
+
+        finalComponents = [{ position: 'SINGLE', doorType: inferredType }]
+      } else if (finalComponents.length > 1) {
+        throw new BadRequestException(
+          'Biến thể không chia đố (requiresMullionDimension: false) chỉ được phép có tối đa 1 component!',
+        )
+      }
+    }
+
     return this.prisma.doorVariantRule.create({
       data: {
         variantKey: dto.variantKey.trim().toUpperCase(),
         name: dto.name.trim(),
-        doorType: dto.doorType,
+        // XÓA DÒNG NÀY: doorType: null,
         ruleDescription: dto.ruleDescription.trim(),
-        surveyorFormGuide: dto.surveyorFormGuide ?? '', // <--- Thêm trường này
-        requiresMullionDimension: dto.requiresMullionDimension ?? false,
+        surveyorFormGuide: dto.surveyorFormGuide ?? '',
+        requiresMullionDimension: dto.requiresMullionDimension,
+        components: finalComponents as any,
         isActive: dto.isActive ?? true,
       },
     })
@@ -39,10 +81,16 @@ export class DoorVariantsService {
   async findAll(filter: FilterDoorVariantDto) {
     return this.prisma.doorVariantRule.findMany({
       where: {
-        ...(filter.doorType && { doorType: filter.doorType }),
         ...(filter.isActive !== undefined && { isActive: filter.isActive }),
+        ...(filter.doorType && {
+          // BỎ CÁI NÀY: OR: [ { doorType: filter.doorType }, { components: ... } ]
+          // CHỈ GIỮ LẠI TÌM TRONG COMPONENTS:
+          components: {
+            array_contains: [{ doorType: filter.doorType }],
+          },
+        }),
       },
-      orderBy: [{ doorType: 'asc' }, { variantKey: 'asc' }],
+      orderBy: [{ variantKey: 'asc' }],
     })
   }
 
@@ -85,34 +133,67 @@ export class DoorVariantsService {
    * Cập nhật quy tắc biến thể
    */
   async update(id: string, dto: UpdateDoorVariantDto) {
-    const rule = await this.prisma.doorVariantRule.findUnique({
-      where: { id },
-    })
+    const rule = await this.prisma.doorVariantRule.findUnique({ where: { id } })
+    if (!rule) throw new NotFoundException('Không tìm thấy quy tắc biến thể cửa để cập nhật')
 
-    if (!rule) {
-      throw new NotFoundException('Không tìm thấy quy tắc biến thể cửa để cập nhật')
-    }
-
-    if (dto.variantKey && dto.variantKey.trim().toUpperCase() !== rule.variantKey) {
+    // 1. Kiểm tra trùng lặp variantKey nếu có cập nhật key
+    const newVariantKey = dto.variantKey ? dto.variantKey.trim().toUpperCase() : rule.variantKey
+    if (dto.variantKey && newVariantKey !== rule.variantKey) {
       const duplicateKey = await this.prisma.doorVariantRule.findUnique({
-        where: { variantKey: dto.variantKey.trim().toUpperCase() },
+        where: { variantKey: newVariantKey },
       })
       if (duplicateKey) {
         throw new ConflictException(`Mã '${dto.variantKey}' đã được sử dụng bởi biến thể khác`)
       }
     }
 
+    // 2. Xác định trạng thái cờ chia đố và danh sách components sau cập nhật
+    const effectiveRequiresMullion =
+      dto.requiresMullionDimension !== undefined ? dto.requiresMullionDimension : rule.requiresMullionDimension
+
+    let finalComponents = dto.components !== undefined ? dto.components : (rule.components as any[]) || []
+
+    // 3. Validate theo quy tắc đồng nhất components
+    if (effectiveRequiresMullion === true) {
+      // Có chia đố: Bắt buộc có components và tối thiểu 2 phần tử (trừ trường hợp GRID)
+      if (!finalComponents || finalComponents.length === 0) {
+        throw new BadRequestException(
+          'Biến thể có chia đố (requiresMullionDimension: true) bắt buộc phải có mảng components!',
+        )
+      }
+      const isGrid = finalComponents.some((c: any) => c.position?.toUpperCase() === 'GRID')
+      if (!isGrid && finalComponents.length < 2) {
+        throw new BadRequestException(
+          'Biến thể có chia đố / đa khoang bắt buộc phải có ít nhất 2 component thành phần!',
+        )
+      }
+    } else {
+      // Không chia đố: Đồng nhất luôn có 1 component dạng SINGLE
+      if (!finalComponents || finalComponents.length === 0) {
+        let inferredType: DoorType = DoorType.CASEMENT_DOOR
+        if (newVariantKey.startsWith('FIX_')) inferredType = DoorType.FIXED_WINDOW
+        else if (newVariantKey.startsWith('WIN_')) inferredType = DoorType.CASEMENT_WINDOW
+
+        finalComponents = [{ position: 'SINGLE', doorType: inferredType }]
+      } else if (finalComponents.length > 1) {
+        throw new BadRequestException(
+          'Biến thể không chia đố (requiresMullionDimension: false) chỉ được phép có tối đa 1 component!',
+        )
+      }
+    }
+
+    // 4. Lưu cập nhật (bỏ qua doorType ở root, lưu components đồng nhất)
     return this.prisma.doorVariantRule.update({
       where: { id },
       data: {
-        ...(dto.variantKey && { variantKey: dto.variantKey.trim().toUpperCase() }),
+        ...(dto.variantKey && { variantKey: newVariantKey }),
         ...(dto.name && { name: dto.name.trim() }),
-        ...(dto.doorType && { doorType: dto.doorType }),
         ...(dto.ruleDescription && { ruleDescription: dto.ruleDescription.trim() }),
-        ...(dto.surveyorFormGuide !== undefined && { surveyorFormGuide: dto.surveyorFormGuide }), // <--- Thêm trường này
+        ...(dto.surveyorFormGuide !== undefined && { surveyorFormGuide: dto.surveyorFormGuide }),
         ...(dto.requiresMullionDimension !== undefined && {
           requiresMullionDimension: dto.requiresMullionDimension,
         }),
+        components: finalComponents as any,
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
     })

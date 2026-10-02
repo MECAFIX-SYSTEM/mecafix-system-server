@@ -607,6 +607,7 @@ export class DoorsService {
     const ruleMap = new Map(existingRules.map((r) => [r.variantKey, r]))
 
     // 4. Đối soát từng bộ cửa: Phải có rule tồn tại và khớp chủng loại doorType
+    // Validate từng bộ cửa đối soát với Master Data
     for (const item of dto.doors) {
       const vKey = item.variantKey.trim().toUpperCase()
       const rule = ruleMap.get(vKey)
@@ -615,9 +616,16 @@ export class DoorsService {
         throw new BadRequestException(`Bộ cửa '${item.code}': Biến thể quy tắc '${vKey}' không tồn tại trong hệ thống!`)
       }
 
-      if (rule.doorType !== item.doorType) {
+      // Kiểm tra tương thích doorType:
+      // 1. Nếu rule có doorType riêng (cửa đơn) -> Phải khớp chính xác
+      // Xóa logic kiểm tra rule.doorType cũ, thay bằng kiểm tra trực tiếp trong mảng components
+      const componentTypes = Array.isArray(rule.components)
+        ? (rule.components as Array<{ doorType: string }>).map((c) => c.doorType)
+        : []
+
+      if (!componentTypes.includes(item.doorType)) {
         throw new BadRequestException(
-          `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không tương thích với biến thể '${rule.name}' (thuộc nhóm '${rule.doorType}')!`,
+          `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không tồn tại trong cấu trúc thành phần của biến thể '${rule.name}'!`,
         )
       }
     }
@@ -658,9 +666,11 @@ export class DoorsService {
             select: {
               variantKey: true,
               name: true,
+              // XÓA DÒNG NÀY: doorType: true,
               ruleDescription: true,
               surveyorFormGuide: true,
               requiresMullionDimension: true,
+              components: true,
             },
           },
         },
@@ -713,9 +723,11 @@ export class DoorsService {
                 id: true,
                 variantKey: true,
                 name: true,
+                // doorType: true,
                 ruleDescription: true,
-                surveyorFormGuide: true, // <--- 1. Lấy thêm field này từ DB
+                surveyorFormGuide: true,
                 requiresMullionDimension: true,
+                components: true, // <--- Bổ sung field này
               },
             },
           },
@@ -763,8 +775,9 @@ export class DoorsService {
               variantKey: door.variantRule.variantKey,
               variantName: door.variantRule.name,
               instructions: door.variantRule.ruleDescription,
-              formGuide: door.variantRule.surveyorFormGuide, // <--- 2. Trả chuỗi hướng dẫn form ra cho thợ đo
+              formGuide: door.variantRule.surveyorFormGuide,
               requiresMullionDimension: door.variantRule.requiresMullionDimension,
+              components: door.variantRule.components ?? [], // <--- Trả mảng components về cho thợ
             }
           : null,
       })),

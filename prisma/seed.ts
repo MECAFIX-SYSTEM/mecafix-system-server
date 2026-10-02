@@ -1,3 +1,7 @@
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-require-imports */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import 'dotenv/config'
 import {
   PrismaClient,
@@ -13,7 +17,7 @@ import {
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
-
+const allVariantRules = require('./allVariantRules-final.json')
 // Khởi tạo connection pool với DATABASE_URL
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 const adapter = new PrismaPg(pool)
@@ -322,470 +326,39 @@ async function main() {
   // -------------------------------------------------------------------------
   // 6. MASTER DATA: TOÀN BỘ BIẾN THỂ CỬA (FULL DOOR VARIANT RULES)
   // -------------------------------------------------------------------------
-  const allVariantRules = [
-    // =======================================================================
-    // I. CỬA FIX (Ô CHẾT) - DoorType.FIXED_WINDOW
-    // =======================================================================
-    {
-      variantKey: 'FIX_NO_MULLION',
-      name: 'Vách Fix không chia đố',
-      doorType: DoorType.FIXED_WINDOW,
-      ruleDescription:
-        'Vách kính chết liền tấm, không chia đố. Thợ đo chỉ cần đo kích thước phủ bì Chiều rộng (W) và Chiều cao (H).',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'FIX_HORIZONTAL_MULLION',
-      name: 'Vách Fix chia đố ngang',
-      doorType: DoorType.FIXED_WINDOW,
-      ruleDescription:
-        'Vách kính chết chia tầng bởi các đố ngang. Thợ đo cần đo phủ bì (W, H) và đo cao độ vị trí từng đố ngang tính từ mép dưới lên.',
-      surveyorFormGuide: '',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'FIX_VERTICAL_MULLION',
-      name: 'Vách Fix chia đố dọc',
-      doorType: DoorType.FIXED_WINDOW,
-      ruleDescription:
-        'Vách kính chết chia khoang bởi các đố đứng. Thợ đo cần đo phủ bì (W, H) và khoảng cách tim từng đố dọc tính từ mép trái sang.',
-      surveyorFormGuide: '',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'FIX_COMBINED_MULLION',
-      name: 'Vách Fix chia đố kết hợp (Ngang + Dọc)',
-      doorType: DoorType.FIXED_WINDOW,
-      ruleDescription:
-        'Vách kính chết chia ô dạng caro kết hợp đố ngang và đố dọc. Thợ đo cần đo phủ bì (W, H), số lượng đố và khoảng cách chia tim của từng đố.',
-      surveyorFormGuide: '',
-      requiresMullionDimension: true,
-    },
-
-    // =======================================================================
-    // II. CỬA SỔ - DoorType.CASEMENT_WINDOW
-    // =======================================================================
-    // --- 1. Cửa sổ không chia đố ---
-    {
-      variantKey: 'WIN_1P_AWNING_OUT',
-      name: 'Cửa sổ 1 cánh mở hất ra ngoài',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 1 cánh mở hất (mặc định hất ra ngoài). Thợ đo chỉ cần đo kích thước phủ bì Chiều rộng (W) và Chiều cao (H) ô tường.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_1P_SWING_OUT_LEFT',
-      name: 'Cửa sổ 1 cánh mở quay ra ngoài - Bản lề Trái',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 1 cánh mở quay ra ngoài, bản lề bên Trái. Thợ đo kiểm tra khoảng không mở cánh phía ngoài bên trái và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_1P_SWING_OUT_RIGHT',
-      name: 'Cửa sổ 1 cánh mở quay ra ngoài - Bản lề Phải',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 1 cánh mở quay ra ngoài, bản lề bên Phải. Thợ đo kiểm tra khoảng không mở cánh phía ngoài bên phải và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_1P_SWING_IN_LEFT',
-      name: 'Cửa sổ 1 cánh mở quay vào trong - Bản lề Trái',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 1 cánh mở quay vào trong nhà, bản lề bên Trái. Thợ đo kiểm tra rèm cửa hoặc vật cản phía trong bên trái và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_1P_SWING_IN_RIGHT',
-      name: 'Cửa sổ 1 cánh mở quay vào trong - Bản lề Phải',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 1 cánh mở quay vào trong nhà, bản lề bên Phải. Thợ đo kiểm tra rèm cửa hoặc vật cản phía trong bên phải và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_2P_AWNING_OUT',
-      name: 'Cửa sổ 2 cánh mở hất ra ngoài',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 2 cánh mở hất song song ra ngoài. Thợ đo chỉ cần đo kích thước phủ bì Chiều rộng (W) và Chiều cao (H) ô tường.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_2P_SWING_OUT',
-      name: 'Cửa sổ 2 cánh mở quay ra ngoài',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 2 cánh mở quay ra ngoài (1 cánh bản lề trái, 1 cánh bản lề phải). Thợ đo chỉ cần đo kích thước phủ bì W và H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'WIN_2P_SWING_IN',
-      name: 'Cửa sổ 2 cánh mở quay vào trong',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Cửa sổ 2 cánh mở quay vào trong nhà. Thợ đo kiểm tra khoảng trống mở quét 2 cánh trong phòng và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: false,
-    },
-
-    // --- 2. Cửa sổ có chia đố (Trên là Ô Fix, Dưới là Cửa sổ) ---
-    {
-      variantKey: 'WIN_TRANSOM_1P_AWNING_OUT',
-      name: 'Cửa sổ trên Fix dưới 1 cánh mở hất',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh mở hất ra ngoài. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ngăn cách ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_1P_SWING_OUT_LEFT',
-      name: 'Cửa sổ trên Fix dưới 1 cánh mở quay ra ngoài (Bản lề Trái)',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh mở quay ra ngoài bản lề Trái. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_1P_SWING_OUT_RIGHT',
-      name: 'Cửa sổ trên Fix dưới 1 cánh mở quay ra ngoài (Bản lề Phải)',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh mở quay ra ngoài bản lề Phải. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_1P_SWING_IN_LEFT',
-      name: 'Cửa sổ trên Fix dưới 1 cánh mở quay vào trong (Bản lề Trái)',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh mở quay vào trong bản lề Trái. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_1P_SWING_IN_RIGHT',
-      name: 'Cửa sổ trên Fix dưới 1 cánh mở quay vào trong (Bản lề Phải)',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh mở quay vào trong bản lề Phải. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 1 cánh\n+ Nhập chiều cao phủ bì cửa sổ 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_2P_AWNING_OUT',
-      name: 'Cửa sổ trên Fix dưới 2 cánh mở hất',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 2 cánh mở hất ra ngoài. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ngăn cách ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_2P_SWING_OUT',
-      name: 'Cửa sổ trên Fix dưới 2 cánh mở quay ra ngoài',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 2 cánh mở quay ra ngoài. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ngăn cách ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'WIN_TRANSOM_2P_SWING_IN',
-      name: 'Cửa sổ trên Fix dưới 2 cánh mở quay vào trong',
-      doorType: DoorType.CASEMENT_WINDOW,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 2 cánh mở quay vào trong. Thợ đo cần đo phủ bì (W, H) và cao độ tim đố ngang ngăn cách ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa sổ 2 cánh\n+ Nhập chiều cao phủ bì cửa sổ 2 cánh',
-      requiresMullionDimension: true,
-    },
-
-    // =======================================================================
-    // III. CỬA ĐI - DoorType.CASEMENT_DOOR
-    // =======================================================================
-    // --- 1. Cửa đi không chia đố ---
-    {
-      variantKey: 'DOOR_1P_IN_LEFT',
-      name: 'Cửa đi 1 cánh mở vào trong - Bản lề Trái',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở vào trong phòng, bản lề bên Trái. Thợ đo cần đo phủ bì (W, H), cao độ cốt nền hoàn thiện và góc tường mở cánh.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'DOOR_1P_IN_RIGHT',
-      name: 'Cửa đi 1 cánh mở vào trong - Bản lề Phải',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở vào trong phòng, bản lề bên Phải. Thợ đo cần đo phủ bì (W, H), cao độ cốt nền hoàn thiện và góc tường mở cánh.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'DOOR_1P_OUT_LEFT',
-      name: 'Cửa đi 1 cánh mở ra ngoài - Bản lề Trái',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở ra ngoài (ban công/cửa phụ), bản lề bên Trái. Thợ đo kiểm tra giọt ranh, gờ hạ bậc chống nước và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'DOOR_1P_OUT_RIGHT',
-      name: 'Cửa đi 1 cánh mở ra ngoài - Bản lề Phải',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở ra ngoài (ban công/cửa phụ), bản lề bên Phải. Thợ đo kiểm tra giọt ranh, gờ hạ bậc chống nước và đo phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'DOOR_2P_IN',
-      name: 'Cửa đi 2 cánh mở vào trong',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 2 cánh mở quay vào trong nhà. Thợ đo cần đo phủ bì (W, H), cốt nền hoàn thiện và khoảng không gian quét mở 2 cánh bên trong.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: false,
-    },
-    {
-      variantKey: 'DOOR_2P_OUT',
-      name: 'Cửa đi 2 cánh mở ra ngoài',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 2 cánh mở quay ra ngoài (cửa sảnh/chính). Thợ đo kiểm tra thềm bậc tam cấp ngoài nhà và đo kích thước phủ bì W, H.',
-      surveyorFormGuide: '+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: false,
-    },
-
-    // --- 2A. Cửa đi chia đố ngang: Phần trên là Ô FIX ---
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_1P_IN_LEFT',
-      name: 'Cửa đi trên Fix dưới 1 cánh mở vào (Trái)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 1 cánh mở vào trong bản lề Trái. Thợ đo cần đo phủ bì (W, H), chiều cao lọt lòng cửa đi và cao độ đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_1P_IN_RIGHT',
-      name: 'Cửa đi trên Fix dưới 1 cánh mở vào (Phải)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 1 cánh mở vào trong bản lề Phải. Thợ đo cần đo phủ bì (W, H), chiều cao lọt lòng cửa đi và cao độ đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_1P_OUT_LEFT',
-      name: 'Cửa đi trên Fix dưới 1 cánh mở ra (Trái)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 1 cánh mở ra ngoài bản lề Trái. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và cao độ đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_1P_OUT_RIGHT',
-      name: 'Cửa đi trên Fix dưới 1 cánh mở ra (Phải)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 1 cánh mở ra ngoài bản lề Phải. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và cao độ đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_2P_IN',
-      name: 'Cửa đi trên Fix dưới 2 cánh mở vào',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 2 cánh mở vào trong. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi dưới và tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
-      name: 'Cửa đi trên Fix dưới 2 cánh mở ra ngoài',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Ô Fix chết, phần dưới là Cửa đi 2 cánh mở ra ngoài. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi dưới và tim đố ngang ô Fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-
-    // --- 2A. Cửa đi chia đố ngang: Phần trên là CỬA SỔ MỞ HẤT ---
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_1P_IN_LEFT',
-      name: 'Cửa đi trên Sổ hất dưới 1 cánh mở vào (Trái)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 1 cánh mở vào trong bản lề Trái. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và khoang sổ hất trên.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_1P_IN_RIGHT',
-      name: 'Cửa đi trên Sổ hất dưới 1 cánh mở vào (Phải)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 1 cánh mở vào trong bản lề Phải. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và khoang sổ hất trên.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_1P_OUT_LEFT',
-      name: 'Cửa đi trên Sổ hất dưới 1 cánh mở ra (Trái)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 1 cánh mở ra ngoài bản lề Trái. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và khoang sổ hất trên.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_1P_OUT_RIGHT',
-      name: 'Cửa đi trên Sổ hất dưới 1 cánh mở ra (Phải)',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 1 cánh mở ra ngoài bản lề Phải. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và khoang sổ hất trên.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_2P_IN',
-      name: 'Cửa đi trên Sổ hất dưới 2 cánh mở vào',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 2 cánh mở vào trong. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và tim đố ngang chia tầng.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_TRANSOM_AWN_2P_OUT',
-      name: 'Cửa đi trên Sổ hất dưới 2 cánh mở ra ngoài',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Phần trên là Cửa sổ mở hất ra ngoài, phần dưới là Cửa đi 2 cánh mở ra ngoài. Thợ đo cần đo phủ bì (W, H), chiều cao cửa đi và tim đố ngang chia tầng.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì cửa sổ mở hất\n+ Nhập chiều cao phủ bì cửa sổ mở hất\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-
-    // --- 2B. Cửa đi chia đố dọc: Kết hợp Vách FIX (Trái, Phải, Cả 2 bên) ---
-    {
-      variantKey: 'DOOR_MULLION_1P_IN_L_FIX_LEFT',
-      name: 'Cửa đi 1 cánh mở vào (Trái) + Vách Fix bên Trái',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở vào (bản lề trái) kết hợp 1 vách Fix chết bên Trái. Thợ đo cần đo phủ bì (W, H), bề rộng khoang cửa đi và bề rộng khoang Fix bên trái.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_MULLION_1P_IN_R_FIX_RIGHT',
-      name: 'Cửa đi 1 cánh mở vào (Phải) + Vách Fix bên Phải',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở vào (bản lề phải) kết hợp 1 vách Fix chết bên Phải. Thợ đo cần đo phủ bì (W, H), bề rộng khoang cửa đi và bề rộng khoang Fix bên phải.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_MULLION_1P_OUT_L_FIX_LEFT',
-      name: 'Cửa đi 1 cánh mở ra (Trái) + Vách Fix bên Trái',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở ra ngoài (bản lề trái) kết hợp 1 vách Fix chết bên Trái. Thợ đo cần đo phủ bì (W, H), bề rộng khoang cửa đi và khoang Fix bên trái.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_MULLION_1P_OUT_R_FIX_RIGHT',
-      name: 'Cửa đi 1 cánh mở ra (Phải) + Vách Fix bên Phải',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 1 cánh mở ra ngoài (bản lề phải) kết hợp 1 vách Fix chết bên Phải. Thợ đo cần đo phủ bì (W, H), bề rộng khoang cửa đi và khoang Fix bên phải.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix\n+ Nhập chiều rộng phủ bì cửa đi 1 cánh\n+ Nhập chiều cao phủ bì cửa đi 1 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_MULLION_2P_IN_FIX_BOTH',
-      name: 'Cửa đi 2 cánh mở vào + 2 Vách Fix hai bên',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 2 cánh mở vào nằm ở giữa, hai bên là 2 vách Fix chết đối xứng. Thợ đo cần đo phủ bì (W, H), khoảng cách tim 2 đố đứng phân chia khoang cửa và 2 khoang fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix bên trái\n+ Nhập chiều cao phủ bì ô fix bên trái\n+ Nhập chiều rộng phủ bì ô fix bên phải\n+ Nhập chiều cao phủ bì ô fix bên phải\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-    {
-      variantKey: 'DOOR_MULLION_2P_OUT_FIX_BOTH',
-      name: 'Cửa đi 2 cánh mở ra + 2 Vách Fix hai bên',
-      doorType: DoorType.CASEMENT_DOOR,
-      ruleDescription:
-        'Cửa đi 2 cánh mở ra ngoài nằm ở giữa, hai bên là 2 vách Fix chết đối xứng. Thợ đo cần đo phủ bì (W, H), khoảng cách tim 2 đố đứng phân chia khoang cửa và 2 khoang fix.',
-      surveyorFormGuide:
-        '+ Nhập chiều rộng phủ bì ô fix bên trái\n+ Nhập chiều cao phủ bì ô fix bên trái\n+ Nhập chiều rộng phủ bì ô fix bên phải\n+ Nhập chiều cao phủ bì ô fix bên phải\n+ Nhập chiều rộng phủ bì cửa đi 2 cánh\n+ Nhập chiều cao phủ bì cửa đi 2 cánh',
-      requiresMullionDimension: true,
-    },
-  ]
 
   for (const v of allVariantRules) {
+    // 1. Tự động chuẩn hóa components: nếu chưa có thì gán 1 khoang SINGLE
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    let componentsData = (v as any).components ? (v as any).components : []
+
+    if (componentsData.length === 0) {
+      let inferredType = 'CASEMENT_DOOR'
+      const key = v.variantKey.toUpperCase()
+      if (key.startsWith('FIX_')) inferredType = 'FIXED_WINDOW'
+      else if (key.startsWith('WIN_')) inferredType = 'CASEMENT_WINDOW'
+
+      componentsData = [{ position: 'SINGLE', doorType: inferredType }]
+    }
+
+    // 2. Upsert (KHÔNG truyền doorType nữa)
     await prisma.doorVariantRule.upsert({
       where: { variantKey: v.variantKey },
       update: {
         name: v.name,
-        doorType: v.doorType,
         ruleDescription: v.ruleDescription,
-        surveyorFormGuide: v.surveyorFormGuide,
-        requiresMullionDimension: v.requiresMullionDimension,
+        surveyorFormGuide: v.surveyorFormGuide ?? '',
+        requiresMullionDimension: v.requiresMullionDimension ?? false,
+        components: componentsData,
         isActive: true,
       },
       create: {
         variantKey: v.variantKey,
         name: v.name,
-        doorType: v.doorType,
         ruleDescription: v.ruleDescription,
-        surveyorFormGuide: v.surveyorFormGuide,
-        requiresMullionDimension: v.requiresMullionDimension,
+        surveyorFormGuide: v.surveyorFormGuide ?? '',
+        requiresMullionDimension: v.requiresMullionDimension ?? false,
+        components: componentsData,
         isActive: true,
       },
     })

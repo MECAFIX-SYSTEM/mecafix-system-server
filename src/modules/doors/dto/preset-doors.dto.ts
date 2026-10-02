@@ -32,7 +32,7 @@ export class PresetDoorItemDto {
   doorType: DoorType
 
   @ApiProperty({
-    example: 'DOOR_TRANSOM_FIX_2P_OUT',
+    example: 'DOOR_TRANSOM_FIX_2P', // <--- Cập nhật key chuẩn mới theo allVariantRules-final.json
     description: 'Mã biến thể quy tắc đo (Variant Key) gán riêng cho bộ cửa này',
   })
   @IsString()
