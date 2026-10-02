@@ -19,6 +19,7 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
+import { isSurveyDoorMeasured } from './door-measurement.utils'
 
 export const DEFAULT_UNIT_PRICE_XINGFA_65 = 2500000 // 2.500.000 VNĐ / m2
 
@@ -75,36 +76,6 @@ function calculateDoorAreaM2(door: { rawWidth: unknown; rawHeight: unknown; comp
   return (Number(door.rawWidth) * Number(door.rawHeight)) / 1_000_000
 }
 
-function isSurveyDoorMeasured(door: {
-  rawWidth: unknown
-  componentMeasurements: unknown
-  variantRule?: { requiresMullionDimension: boolean; components: unknown } | null
-}): boolean {
-  const expectedComponents = Array.isArray(door.variantRule?.components)
-    ? (door.variantRule.components as unknown as DoorRuleComponent[])
-    : []
-  const measurements = readComponentMeasurements(door.componentMeasurements)
-  const hasGrid = expectedComponents.some((component) => component.position.toUpperCase() === 'GRID')
-  const fixedPositions = expectedComponents
-    .filter((component) => component.position.toUpperCase() !== 'GRID')
-    .map((component) => component.position.toUpperCase())
-
-  if (!door.variantRule?.requiresMullionDimension && measurements.length === 0) {
-    return Number(door.rawWidth) > 0
-  }
-  if (expectedComponents.length === 0) return Number(door.rawWidth) > 0
-
-  return (
-    measurements.length >= fixedPositions.length + (hasGrid ? 1 : 0) &&
-    fixedPositions.every((position) => measurements.some((item) => item.position.toUpperCase() === position)) &&
-    measurements.every((item) =>
-      hasGrid && item.position.toUpperCase() !== 'GRID' && /^GRID[_:-]\d+$/i.test(item.position)
-        ? true
-        : expectedComponents.some((component) => component.position.toUpperCase() === item.position.toUpperCase()),
-    )
-  )
-}
-
 function isGridMeasurementPosition(position: string): boolean {
   return /^GRID(?:[_:-]\d+)?$/i.test(position)
 }
@@ -155,7 +126,7 @@ export class DoorsService {
    * - Tự động kế thừa hệ nhôm, loại kính, công thức hèm và đơn giá từ công trình (Project)
    * - Bóc tách danh sách phôi cắt (DoorCutItem) và kính lý thuyết
    * - Tự động tính giá: (W/1000) * (H/1000) * unitPricePerM2 * quantity
-   * - Tự động cập nhật totalAreaM2, totalQuoted vào Project và đổi trạng thái sang QUOTED
+   * - Tự động cập nhật totalAreaM2, totalQuoted vào Project
    */
   async create(dto: CreateDoorDto, userId: string) {
     const project = await this.prisma.project.findUnique({
@@ -283,7 +254,7 @@ export class DoorsService {
       // Lấy toàn bộ danh sách cửa của công trình để tính tổng
       const allDoors = await tx.door.findMany({
         where: { projectId: dto.projectId },
-        select: { rawWidth: true, rawHeight: true, quantity: true, componentMeasurements: true },
+        include: { variantRule: true },
       })
 
       let totalProjectArea = 0
@@ -299,7 +270,10 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: project.status === ProjectStatus.SURVEYING ? ProjectStatus.QUOTED : project.status,
+          status:
+            allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured)
+              ? ProjectStatus.QUOTED
+              : ProjectStatus.SURVEYING,
         },
       })
 
@@ -642,7 +616,7 @@ export class DoorsService {
 
       const allDoors = await tx.door.findMany({
         where: { projectId: door.projectId },
-        select: { rawWidth: true, rawHeight: true, quantity: true, componentMeasurements: true },
+        include: { variantRule: true },
       })
 
       let totalProjectArea = 0
@@ -657,6 +631,10 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
+          status:
+            allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured)
+              ? ProjectStatus.QUOTED
+              : ProjectStatus.SURVEYING,
         },
       })
 
@@ -884,7 +862,7 @@ export class DoorsService {
 
       const remainingDoors = await tx.door.findMany({
         where: { projectId: door.projectId },
-        select: { rawWidth: true, rawHeight: true, quantity: true, componentMeasurements: true },
+        include: { variantRule: true },
       })
 
       let totalProjectArea = 0
@@ -899,6 +877,10 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
+          status:
+            remainingDoors.length > 0 && remainingDoors.every(isSurveyDoorMeasured)
+              ? ProjectStatus.QUOTED
+              : ProjectStatus.SURVEYING,
         },
       })
     })
@@ -1007,6 +989,15 @@ export class DoorsService {
 
       await tx.door.createMany({
         data: doorsData,
+      })
+
+      await tx.project.update({
+        where: { id: projectId },
+        data: {
+          status: ProjectStatus.SURVEYING,
+          totalAreaM2: new Decimal(0),
+          totalQuoted: new Decimal(0),
+        },
       })
 
       return tx.door.findMany({
@@ -1145,6 +1136,7 @@ export class DoorsService {
         clientPhone: project.clientPhone,
         clientAddress: project.clientAddress,
         status: project.status,
+        canMeasure: project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED,
         system: project.system,
         systemName: project.customSystemName || 'Khung bao 65 Xingfa',
         glassType: project.glassType,
@@ -1155,6 +1147,7 @@ export class DoorsService {
         totalDoors: project.doors.length,
         measuredDoors: project.doors.filter(isSurveyDoorMeasured).length,
         unmeasuredDoors: project.doors.filter((door) => !isSurveyDoorMeasured(door)).length,
+        allDoorsMeasured: project.doors.length > 0 && project.doors.every(isSurveyDoorMeasured),
       },
       doorsToMeasure: project.doors.map((door) => ({
         doorId: door.id,

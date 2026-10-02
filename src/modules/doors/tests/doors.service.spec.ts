@@ -217,12 +217,60 @@ describe('DoorsService', () => {
         }),
       )
       expect(mockTransaction.project.update).toHaveBeenCalled()
+      expect(mockTransaction.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: ProjectStatus.QUOTED }),
+        }),
+      )
       expect(result.costEstimation).toEqual({
         areaM2PerDoor: 2.56,
         quantity: 1,
         unitPricePerM2: 2500000,
         totalDoorPrice: 6400000,
       })
+    })
+
+    it('giữ SURVEYING nếu vẫn còn cửa khác chưa đo đủ', async () => {
+      mockPrisma.door.findUnique.mockResolvedValue(savedDoor)
+      mockPrisma.aluminumProfile.findFirst.mockResolvedValue({ id: 'profile-1' })
+      mockTransaction.doorCutItem.deleteMany.mockResolvedValue({})
+      mockTransaction.door.update.mockResolvedValue(savedDoor)
+      mockTransaction.door.findMany.mockResolvedValue([
+        {
+          rawWidth: 1200,
+          rawHeight: 2300,
+          quantity: 1,
+          componentMeasurements,
+          variantRule: savedDoor.variantRule,
+        },
+        {
+          rawWidth: 0,
+          rawHeight: 0,
+          quantity: 1,
+          componentMeasurements: null,
+          variantRule: savedDoor.variantRule,
+        },
+      ])
+      mockTransaction.project.update.mockResolvedValue({})
+      mockPrisma.auditLog.create.mockResolvedValue({})
+
+      await service.update(
+        'door-1',
+        {
+          componentMeasurements: [
+            { position: 'TOP', rawWidth: 800, rawHeight: 500 },
+            { position: 'BOTTOM', rawWidth: 1200, rawHeight: 1800 },
+          ],
+        },
+        'surveyor-1',
+        UserRole.SURVEYOR,
+      )
+
+      expect(mockTransaction.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: ProjectStatus.SURVEYING }),
+        }),
+      )
     })
 
     it('từ chối cập nhật nếu surveyor không được phân công công trình', async () => {

@@ -272,7 +272,8 @@ Trên Swagger: **Authorize** bằng tài khoản \`WORKSHOP_FABRICATOR\` hoặc 
 4. Trong \`doorsToMeasure\`, mỗi cửa có \`doorId\`, mã cửa, \`isMeasured\`, \`currentDimensions\` và hướng dẫn \`measurementGuidance\`.
 5. Nếu \`requiresMullionDimension=false\`, dùng W/H phủ bì chung. Nếu \`true\`, dùng từng \`components[].position\` làm position cho cặp W/H trong \`PATCH /api/v1/doors/{doorId}\`. Với \`GRID\`, gửi một phần tử cho mỗi ô, đặt position như \`GRID_1\`, \`GRID_2\`.
 
-\`summary.measuredDoors\` chỉ tính cửa đã nhập đủ khoang; \`unmeasuredDoors\` là số cửa còn thiếu số đo.
+\`projectInfo.status\` là trạng thái hiện hành. Thợ chỉ được nhập số đo khi dự án ở \`SURVEYING\` hoặc \`QUOTED\`; khi đã chốt sản xuất thì API cập nhật số đo bị khóa.
+\`summary.measuredDoors\` chỉ tính cửa đã nhập đủ khoang; \`unmeasuredDoors\` là số cửa còn thiếu số đo. Sau khi cửa cuối cùng được đo đủ, hệ thống tự chuyển dự án sang \`QUOTED\`, cộng diện tích và tính tổng tiền.
     `,
   })
   @ApiResponse({ status: 200, description: 'Lấy danh mục nhiệm vụ đo thành công' })
