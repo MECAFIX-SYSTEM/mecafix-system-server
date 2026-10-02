@@ -21,7 +21,15 @@ export class DoorVariantsController {
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Tạo mới một quy tắc biến thể cửa',
-    description: 'Khai báo key biến thể, tên quy cách, loại cửa và đoạn văn mô tả rule chỉ dẫn cho thợ đo.',
+    description: `
+### QUY TẮC RÀNG BUỘC KHI TẠO BIẾN THỂ:
+1. **Đã bỏ trường \`doorType\` ở cấp root**: Toàn bộ chủng loại cửa được xác định tường minh qua mảng \`components\`.
+2. **Khi \`requiresMullionDimension: true\` (Cửa chia đố)**:
+   - Bắt buộc phải truyền mảng \`components\`.
+   - Phải có **ít nhất 2 object con** đại diện cho các khoang (VD: TOP + BOTTOM hoặc LEFT + RIGHT, trừ trường hợp vách lưới GRID).
+3. **Khi \`requiresMullionDimension: false\` (Cửa đơn)**:
+   - Không cần truyền \`components\` (hệ thống tự động sinh 1 khoang \`SINGLE\`) hoặc truyền đúng 1 object \`SINGLE\`.
+    `,
   })
   @ApiResponse({ status: 201, description: 'Tạo quy tắc thành công' })
   async create(@Body() dto: CreateDoorVariantDto) {

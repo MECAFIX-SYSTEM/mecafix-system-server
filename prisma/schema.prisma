@@ -195,21 +195,19 @@ model Project {
 // =========================================================================
 
 model DoorVariantRule {
-  id                       String    @id @default(uuid())
-  variantKey               String    @unique
+  id                       String   @id @default(uuid())
+  variantKey               String   @unique
   name                     String
-  doorType                 DoorType? // Đổi thành Nullable vì các biến thể chia đố kết hợp không dùng 1 type duy nhất
-  ruleDescription          String    @db.Text
-  surveyorFormGuide        String    @default("") @db.Text
-  requiresMullionDimension Boolean   @default(false)
+  ruleDescription          String   @db.Text
+  surveyorFormGuide        String   @default("") @db.Text
+  requiresMullionDimension Boolean  @default(false)
   components               Json? // Lưu mảng: [{ "position": "TOP", "doorType": "FIXED_WINDOW" }, ...]
-  isActive                 Boolean   @default(true)
-  createdAt                DateTime  @default(now())
-  updatedAt                DateTime  @updatedAt
+  isActive                 Boolean  @default(true)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
 
   doors Door[]
 
-  @@index([doorType])
   @@index([isActive])
 }
 

@@ -146,19 +146,19 @@ export class DoorsController {
             {
               code: 'D1',
               doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_TRANSOM_FIX_2P_OUT',
+              variantKey: 'DOOR_TRANSOM_FIX_2P', // Key mới
               wallNotes: 'Cửa chính phòng khách tầng 1',
             },
             {
               code: 'D2',
               doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_1P_IN_LEFT',
+              variantKey: 'DOOR_1P', // Key mới
               wallNotes: 'Cửa thông phòng ngủ 1',
             },
             {
               code: 'W1',
               doorType: DoorType.CASEMENT_WINDOW,
-              variantKey: 'WIN_2P_SWING_OUT',
+              variantKey: 'WIN_2P_SWING', // Key mới
               wallNotes: 'Cửa sổ ban công trước',
             },
           ],
