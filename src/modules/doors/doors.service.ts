@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
@@ -658,6 +659,7 @@ export class DoorsService {
               variantKey: true,
               name: true,
               ruleDescription: true,
+              surveyorFormGuide: true,
               requiresMullionDimension: true,
             },
           },
@@ -712,6 +714,7 @@ export class DoorsService {
                 variantKey: true,
                 name: true,
                 ruleDescription: true,
+                surveyorFormGuide: true, // <--- 1. Lấy thêm field này từ DB
                 requiresMullionDimension: true,
               },
             },
@@ -755,12 +758,12 @@ export class DoorsService {
           rawHeight: Number(door.rawHeight),
         },
         wallNotes: door.wallNotes,
-        // Hướng dẫn quy tắc đo trực tiếp cho thợ xem
         measurementGuidance: door.variantRule
           ? {
               variantKey: door.variantRule.variantKey,
               variantName: door.variantRule.name,
               instructions: door.variantRule.ruleDescription,
+              formGuide: door.variantRule.surveyorFormGuide, // <--- 2. Trả chuỗi hướng dẫn form ra cho thợ đo
               requiresMullionDimension: door.variantRule.requiresMullionDimension,
             }
           : null,

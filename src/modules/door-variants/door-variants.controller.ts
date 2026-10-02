@@ -8,6 +8,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { UserRole } from '@prisma/client'
+import { DoorVariantResponseDto } from './dto/door-variant-response.dto'
 
 @ApiTags('Master Data: Quy Tắc & Biến Thể Cửa (Door Variants)')
 @Controller('door-variants')
@@ -32,7 +33,7 @@ export class DoorVariantsController {
     summary: 'Lấy danh sách các quy tắc biến thể cửa',
     description: 'Hỗ trợ lọc theo loại cửa (FIXED_WINDOW, CASEMENT_WINDOW, CASEMENT_DOOR) và trạng thái isActive.',
   })
-  @ApiResponse({ status: 200, description: 'Lấy danh sách thành công' })
+  @ApiResponse({ status: 200, type: [DoorVariantResponseDto] })
   async findAll(@Query() filter: FilterDoorVariantDto) {
     return this.doorVariantsService.findAll(filter)
   }
@@ -41,7 +42,7 @@ export class DoorVariantsController {
   @ApiOperation({
     summary: 'Xem chi tiết 1 quy tắc theo ID',
   })
-  @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
+  @ApiResponse({ status: 200, type: DoorVariantResponseDto })
   async findOne(@Param('id') id: string) {
     return this.doorVariantsService.findOne(id)
   }
