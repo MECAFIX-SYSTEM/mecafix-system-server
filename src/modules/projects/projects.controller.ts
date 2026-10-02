@@ -43,9 +43,11 @@ export class ProjectsController {
   }
 
   @Get('my-assigned')
+  @Roles(UserRole.SURVEYOR)
   @ApiOperation({
-    summary: '[THỢ ĐO / THỢ LẮP] Xem danh sách công trình được phân công cho mình',
-    description: 'Thợ mở điện thoại lên xem danh sách công trình & công việc mình đang chịu trách nhiệm.',
+    summary: '[THỢ ĐO] Xem danh sách công trình được phân công cho mình',
+    description:
+      'Chỉ tài khoản SURVEYOR được truy cập. Chỉ trả về công trình có assignedToId trùng với tài khoản thợ đo đang đăng nhập.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
