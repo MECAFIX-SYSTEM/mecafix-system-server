@@ -64,18 +64,20 @@ export class ProjectsService {
   }
 
   /**
-   * [Thợ đo / Thợ hiện trường] Lấy danh sách công trình được giao cho cá nhân
+   * [Thợ đo] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
    */
   async findMyAssignedProjects(userId: string) {
     return this.prisma.project.findMany({
-      where: {
-        tasks: {
-          some: {
-            assignedToId: userId,
+      where: { assignedToId: userId },
+      include: {
+        assignedTo: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            role: true,
           },
         },
-      },
-      include: {
         _count: {
           select: { doors: true, tasks: true },
         },
