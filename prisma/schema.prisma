@@ -195,18 +195,18 @@ model Project {
 // =========================================================================
 
 model DoorVariantRule {
-  id                       String   @id @default(uuid())
-  variantKey               String   @unique // VD: FIX_NO_MULLION, WIN_1P_AWNING_OUT, DOOR_2P_OUT...
-  name                     String // Tên quy cách: Cửa sổ 1 cánh mở hất
-  doorType                 DoorType // FIXED_WINDOW | CASEMENT_WINDOW | CASEMENT_DOOR
-  ruleDescription          String   @db.Text // Mô tả chi tiết chỉ dẫn cho thợ đo
-  surveyorFormGuide        String   @default("") @db.Text // Hướng dẫn các ô số đo thợ cần nhập trên form
-  requiresMullionDimension Boolean  @default(false) // Có cần đo kích thước đố ngang/dọc hay không
-  isActive                 Boolean  @default(true) // Trạng thái kích hoạt
-  createdAt                DateTime @default(now())
-  updatedAt                DateTime @updatedAt
+  id                       String    @id @default(uuid())
+  variantKey               String    @unique
+  name                     String
+  doorType                 DoorType? // Đổi thành Nullable vì các biến thể chia đố kết hợp không dùng 1 type duy nhất
+  ruleDescription          String    @db.Text
+  surveyorFormGuide        String    @default("") @db.Text
+  requiresMullionDimension Boolean   @default(false)
+  components               Json? // Lưu mảng: [{ "position": "TOP", "doorType": "FIXED_WINDOW" }, ...]
+  isActive                 Boolean   @default(true)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
-  // Quan hệ: 1 quy tắc áp dụng cho nhiều bộ cửa
   doors Door[]
 
   @@index([doorType])
