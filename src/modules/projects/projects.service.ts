@@ -166,6 +166,9 @@ export class ProjectsService {
             componentMeasurements: true,
             variantRule: {
               select: {
+                variantKey: true,
+                name: true,
+                ruleDescription: true,
                 requiresMullionDimension: true,
                 components: true,
               },
@@ -226,6 +229,15 @@ export class ProjectsService {
         rawHeightMm: Number(door.rawHeight),
         glassMeasurements,
         totalDoorPrice: Math.round(areaM2PerDoor * unitPricePerM2 * door.quantity),
+        variant: door.variantRule
+          ? {
+              variantKey: door.variantRule.variantKey,
+              name: door.variantRule.name,
+              ruleDescription: door.variantRule.ruleDescription,
+              requiresMullionDimension: door.variantRule.requiresMullionDimension,
+              components: door.variantRule.components,
+            }
+          : null,
       }
     })
 
@@ -235,7 +247,7 @@ export class ProjectsService {
       name: project.name,
       status: project.status,
       doors,
-      totalProjectPrice: Number(project.totalQuoted),
+      totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
     }
   }
 

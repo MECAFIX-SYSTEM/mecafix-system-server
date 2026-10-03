@@ -69,11 +69,11 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem toàn bộ chi tiết công trình, số đo từng cửa và báo giá',
     description:
-      'Chỉ trả thông tin cần xem: status project; từng cửa gồm mã, loại cửa, chiều rộng/cao phủ bì (mm), kích thước kính tính được (mm) và totalDoorPrice; cuối response có totalProjectPrice. Trước khi đo, kích thước và giá có thể bằng 0; sau mỗi lần PATCH /api/v1/doors/{doorId}, gọi lại API này để xem số liệu mới.',
+      'Trả status project; từng cửa gồm mã, loại cửa, chiều rộng/cao phủ bì (mm), kích thước kính tính được (mm), totalDoorPrice và thông tin variant (mã, tên, mô tả, cấu trúc component); totalProjectPrice luôn bằng tổng totalDoorPrice các cửa trong response. Trước khi đo, kích thước và giá có thể bằng 0; sau mỗi lần PATCH /api/v1/doors/{doorId}, gọi lại API này để xem số liệu mới.',
   })
   @ApiResponse({
     status: 200,
-    description: 'Lấy chi tiết thành công với status, danh sách cửa rút gọn và tổng giá project.',
+    description: 'Lấy chi tiết thành công với status, số đo, variant từng cửa và tổng giá các cửa.',
   })
   async findOne(@Param('id') id: string) {
     return this.projectsService.findOne(id)
