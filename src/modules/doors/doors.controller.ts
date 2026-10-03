@@ -86,11 +86,11 @@ export class DoorsController {
   @ApiOperation({
     summary: 'Lấy toàn bộ danh sách cửa của một công trình',
     description:
-      'Gọi để xem các cửa trong công trình, số đo đã lưu và thông tin diện tích/đơn giá/thành tiền. Cửa chia đố có componentMeasurements theo từng khoang.',
+      'Trả danh sách gọn: mã cửa, loại cửa, phủ bì ngang/cao (mm), kích thước kính theo từng khoang (mm) và tổng tiền từng bộ cửa. Không trả bảng phôi, cấu hình phần cứng hay metadata nội bộ.',
   })
   @ApiResponse({
     status: 200,
-    description: 'Danh sách cửa; mỗi cửa có areaM2, unitPrice, totalPrice và số đo từng khoang nếu là cửa chia đố.',
+    description: 'Danh sách cửa dạng rút gọn gồm mã, loại, số đo phủ bì, kích thước kính và totalDoorPrice.',
   })
   async findByProject(@Param('projectId') projectId: string) {
     return this.doorsService.findByProject(projectId)

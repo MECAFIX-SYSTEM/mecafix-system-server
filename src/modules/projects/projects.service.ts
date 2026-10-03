@@ -7,7 +7,11 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
-import { isSurveyDoorMeasured } from '../doors/door-measurement.utils'
+import {
+  calculateDoorAreaM2,
+  DEFAULT_UNIT_PRICE_XINGFA_65,
+  isSurveyDoorMeasured,
+} from '../doors/door-measurement.utils'
 
 @Injectable()
 export class ProjectsService {
@@ -137,40 +141,37 @@ export class ProjectsService {
   }
 
   /**
-   * Xem chi tiết hồ sơ công trình kèm danh sách cửa và tiến độ tác vụ
+   * [CHỦ XƯỞNG] Xem trạng thái project, số đo và giá từng cửa, cùng tổng giá project
    */
   async findOne(id: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
-      include: {
-        // Thông tin thợ đo được giao (null nếu chưa assign, trả về thông tin thợ nếu đã assign)
-        assignedTo: {
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        totalQuoted: true,
+        unitPricePerM2: true,
+        doors: {
           select: {
             id: true,
-            fullName: true,
-            phone: true,
-            role: true,
-          },
-        },
-        tasks: {
-          select: {
-            id: true,
-            taskType: true,
-            status: true,
-            targetQuota: true,
-            completedQuota: true,
-            assignedTo: {
+            code: true,
+            doorType: true,
+            rawWidth: true,
+            rawHeight: true,
+            glassWidthTheory: true,
+            glassHeightTheory: true,
+            quantity: true,
+            componentMeasurements: true,
+            variantRule: {
               select: {
-                id: true,
-                fullName: true,
-                phone: true,
-                role: true,
+                requiresMullionDimension: true,
+                components: true,
               },
             },
           },
-        },
-        _count: {
-          select: { doors: true, tasks: true, qcTickets: true },
+          orderBy: { code: 'asc' },
         },
       },
     })
@@ -179,7 +180,63 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    return project
+    const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    const doors = project.doors.map((door) => {
+      const areaM2PerDoor = calculateDoorAreaM2(door)
+      const storedMeasurements: unknown = door.componentMeasurements
+      const componentMeasurements: unknown[] = Array.isArray(storedMeasurements)
+        ? storedMeasurements.map((measurement: unknown) => measurement)
+        : []
+      const glassMeasurements =
+        componentMeasurements.length > 0
+          ? componentMeasurements.map((measurement) => {
+              const item = measurement as {
+                position?: string
+                doorType?: string
+                rawWidth?: number
+                rawHeight?: number
+                glassWidthTheory?: number
+                glassHeightTheory?: number
+              }
+              return {
+                position: item.position,
+                doorType: item.doorType,
+                rawWidthMm: item.rawWidth ?? 0,
+                rawHeightMm: item.rawHeight ?? 0,
+                glassWidthMm: item.glassWidthTheory ?? 0,
+                glassHeightMm: item.glassHeightTheory ?? 0,
+              }
+            })
+          : [
+              {
+                position: 'SINGLE',
+                doorType: door.doorType,
+                rawWidthMm: Number(door.rawWidth),
+                rawHeightMm: Number(door.rawHeight),
+                glassWidthMm: Number(door.glassWidthTheory),
+                glassHeightMm: Number(door.glassHeightTheory),
+              },
+            ]
+
+      return {
+        id: door.id,
+        code: door.code,
+        doorType: door.doorType,
+        rawWidthMm: Number(door.rawWidth),
+        rawHeightMm: Number(door.rawHeight),
+        glassMeasurements,
+        totalDoorPrice: Math.round(areaM2PerDoor * unitPricePerM2 * door.quantity),
+      }
+    })
+
+    return {
+      id: project.id,
+      code: project.code,
+      name: project.name,
+      status: project.status,
+      doors,
+      totalProjectPrice: Number(project.totalQuoted),
+    }
   }
 
   /**

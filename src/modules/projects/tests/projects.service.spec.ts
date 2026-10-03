@@ -102,6 +102,98 @@ describe('ProjectsService', () => {
     })
   })
 
+  describe('findOne', () => {
+    it('trả status, số đo từng cửa, kích thước kính và giá cửa/tổng project', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        name: 'Test project',
+        status: ProjectStatus.QUOTED,
+        unitPricePerM2: 2500000,
+        totalAreaM2: 2.4,
+        totalQuoted: 6000000,
+        assignedTo: { id: 'surveyor-1', fullName: 'Surveyor', phone: '0900000000', role: 'SURVEYOR' },
+        doors: [
+          {
+            id: 'door-1',
+            code: 'D1',
+            doorType: 'FIXED_WINDOW',
+            rawWidth: 1200,
+            rawHeight: 2000,
+            quantity: 1,
+            glassWidthTheory: 1128,
+            glassHeightTheory: 1928,
+            glassActualW: null,
+            glassActualH: null,
+            componentMeasurements: [
+              {
+                position: 'SINGLE',
+                doorType: 'FIXED_WINDOW',
+                rawWidth: 1200,
+                rawHeight: 2000,
+                glassWidthTheory: 1128,
+                glassHeightTheory: 1928,
+              },
+            ],
+            variantRule: {
+              variantKey: 'FIX_NO_MULLION',
+              requiresMullionDimension: false,
+              components: [{ position: 'SINGLE', doorType: 'FIXED_WINDOW' }],
+            },
+            doorCutItems: [],
+          },
+        ],
+        tasks: [],
+        _count: { doors: 1, tasks: 0, qcTickets: 0 },
+      })
+
+      const result = await service.findOne('project-1')
+
+      expect(result).toEqual({
+        id: 'project-1',
+        code: 'PRJ-001',
+        name: 'Test project',
+        status: ProjectStatus.QUOTED,
+        doors: [
+          {
+            id: 'door-1',
+            code: 'D1',
+            doorType: 'FIXED_WINDOW',
+            rawWidthMm: 1200,
+            rawHeightMm: 2000,
+            glassMeasurements: [
+              {
+                position: 'SINGLE',
+                doorType: 'FIXED_WINDOW',
+                rawWidthMm: 1200,
+                rawHeightMm: 2000,
+                glassWidthMm: 1128,
+                glassHeightMm: 1928,
+              },
+            ],
+            totalDoorPrice: 6000000,
+          },
+        ],
+        totalProjectPrice: 6000000,
+      })
+      expect(mockPrisma.project.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          select: expect.objectContaining({
+            status: true,
+            doors: expect.objectContaining({
+              select: expect.objectContaining({
+                rawWidth: true,
+                rawHeight: true,
+                componentMeasurements: true,
+              }),
+            }),
+          }),
+        }),
+      )
+    })
+  })
+
   describe('approveTechnical', () => {
     it('không cho duyệt sản xuất khi project chưa chuyển sang QUOTED', async () => {
       mockPrisma.project.findUnique.mockResolvedValue({

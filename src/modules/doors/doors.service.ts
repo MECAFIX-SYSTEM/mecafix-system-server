@@ -19,9 +19,7 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
-import { isSurveyDoorMeasured } from './door-measurement.utils'
-
-export const DEFAULT_UNIT_PRICE_XINGFA_65 = 2500000 // 2.500.000 VNĐ / m2
+import { calculateDoorAreaM2, DEFAULT_UNIT_PRICE_XINGFA_65, isSurveyDoorMeasured } from './door-measurement.utils'
 
 interface DoorRuleComponent {
   position: string
@@ -65,15 +63,6 @@ function readComponentMeasurements(value: unknown): DoorComponentMeasurement[] {
       'glassHeightTheory' in item &&
       typeof item.glassHeightTheory === 'number',
   )
-}
-
-function calculateDoorAreaM2(door: { rawWidth: unknown; rawHeight: unknown; componentMeasurements?: unknown }): number {
-  const measurements = readComponentMeasurements(door.componentMeasurements)
-  if (measurements.length > 0) {
-    return measurements.reduce((area, item) => area + (item.rawWidth * item.rawHeight) / 1_000_000, 0)
-  }
-
-  return (Number(door.rawWidth) * Number(door.rawHeight)) / 1_000_000
 }
 
 function isGridMeasurementPosition(position: string): boolean {
@@ -323,6 +312,7 @@ export class DoorsService {
   async findByProject(projectId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
+      select: { id: true, unitPricePerM2: true },
     })
 
     if (!project) {
@@ -331,23 +321,54 @@ export class DoorsService {
 
     const doors = await this.prisma.door.findMany({
       where: { projectId },
-      include: {
-        doorCutItems: true,
+      select: {
+        id: true,
+        code: true,
+        doorType: true,
+        rawWidth: true,
+        rawHeight: true,
+        quantity: true,
+        glassWidthTheory: true,
+        glassHeightTheory: true,
+        componentMeasurements: true,
       },
       orderBy: { code: 'asc' },
     })
 
     const unitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
 
-    return doors.map((d) => {
-      const exactAreaM2 = calculateDoorAreaM2(d)
-      const totalPrice = Math.round(exactAreaM2 * unitPrice * d.quantity)
-
+    return doors.map((door) => {
+      const areaM2 = calculateDoorAreaM2(door)
+      const storedMeasurements: unknown = door.componentMeasurements
+      const measurements: unknown[] = Array.isArray(storedMeasurements)
+        ? storedMeasurements.map((measurement: unknown) => measurement)
+        : []
+      const glassMeasurements =
+        measurements.length > 0
+          ? measurements.map((measurement) => {
+              const item = measurement as {
+                position?: string
+                doorType?: DoorType
+                rawWidth?: number
+                rawHeight?: number
+                glassWidthTheory?: number
+                glassHeightTheory?: number
+              }
+              return {
+                position: item.position,
+                widthMm: item.glassWidthTheory ?? 0,
+                heightMm: item.glassHeightTheory ?? 0,
+              }
+            })
+          : [{ position: 'SINGLE', widthMm: Number(door.glassWidthTheory), heightMm: Number(door.glassHeightTheory) }]
       return {
-        ...d,
-        areaM2: Math.round(exactAreaM2 * 10000) / 10000,
-        unitPrice,
-        totalPrice,
+        id: door.id,
+        code: door.code,
+        doorType: door.doorType,
+        widthMm: Number(door.rawWidth),
+        heightMm: Number(door.rawHeight),
+        glassMeasurements,
+        totalDoorPrice: Math.round(areaM2 * unitPrice * door.quantity),
       }
     })
   }
