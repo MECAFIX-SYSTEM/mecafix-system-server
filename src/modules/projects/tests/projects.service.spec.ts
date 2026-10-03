@@ -34,6 +34,54 @@ describe('ProjectsService', () => {
     jest.clearAllMocks()
   })
 
+  describe('findAll', () => {
+    it('tính totalAreaM2 từ toàn bộ số đo cửa và quantity thay vì giá trị lưu cũ', async () => {
+      mockPrisma.project.findMany.mockResolvedValue([
+        {
+          id: 'project-1',
+          totalAreaM2: 99,
+          doors: [
+            {
+              rawWidth: 1000,
+              rawHeight: 1000,
+              quantity: 2,
+              componentMeasurements: null,
+            },
+            {
+              rawWidth: 500,
+              rawHeight: 1000,
+              quantity: 1,
+              componentMeasurements: null,
+            },
+          ],
+          _count: { doors: 2, tasks: 0 },
+        },
+      ])
+
+      await expect(service.findAll()).resolves.toEqual([
+        {
+          id: 'project-1',
+          totalAreaM2: 2.5,
+          _count: { doors: 2, tasks: 0 },
+        },
+      ])
+      expect(mockPrisma.project.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            doors: {
+              select: {
+                rawWidth: true,
+                rawHeight: true,
+                quantity: true,
+                componentMeasurements: true,
+              },
+            },
+          }),
+        }),
+      )
+    })
+  })
+
   describe('findMyAssignedProjects', () => {
     it('chỉ lấy công trình được phân công trực tiếp cho surveyor và trả thông tin surveyor', async () => {
       const projects = [
@@ -108,7 +156,12 @@ describe('ProjectsService', () => {
         id: 'project-1',
         code: 'PRJ-001',
         name: 'Test project',
+        clientName: 'Test Client',
+        clientPhone: '0900000000',
+        clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        createdAt: new Date('2026-10-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         unitPricePerM2: 2500000,
         totalAreaM2: 3.118878,
         totalQuoted: 6048000,
@@ -176,7 +229,12 @@ describe('ProjectsService', () => {
         id: 'project-1',
         code: 'PRJ-001',
         name: 'Test project',
+        clientName: 'Test Client',
+        clientPhone: '0900000000',
+        clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        createdAt: new Date('2026-10-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         doors: [
           {
             id: 'door-1',
@@ -229,6 +287,7 @@ describe('ProjectsService', () => {
             },
           },
         ],
+        totalAreaM2: 3.118878,
         totalProjectPrice: 7797195,
       })
       expect(mockPrisma.project.findUnique).toHaveBeenCalledWith(
@@ -236,6 +295,11 @@ describe('ProjectsService', () => {
           where: { id: 'project-1' },
           select: expect.objectContaining({
             status: true,
+            clientName: true,
+            clientPhone: true,
+            clientAddress: true,
+            createdAt: true,
+            updatedAt: true,
             doors: expect.objectContaining({
               select: expect.objectContaining({
                 rawWidth: true,

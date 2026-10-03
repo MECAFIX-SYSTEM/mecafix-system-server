@@ -9,6 +9,7 @@ import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/clie
 import { Decimal } from '@prisma/client/runtime/client'
 import {
   calculateDoorAreaM2,
+  calculateProjectAreaM2,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
 } from '../doors/door-measurement.utils'
@@ -57,14 +58,30 @@ export class ProjectsService {
    * Lấy danh sách công trình theo dõi tiến độ
    */
   async findAll(status?: ProjectStatus) {
-    return this.prisma.project.findMany({
+    const projects = await this.prisma.project.findMany({
       where: status ? { status } : undefined,
       include: {
+        doors: {
+          select: {
+            rawWidth: true,
+            rawHeight: true,
+            quantity: true,
+            componentMeasurements: true,
+          },
+        },
         _count: {
           select: { doors: true, tasks: true },
         },
       },
       orderBy: { createdAt: 'desc' },
+    })
+
+    return projects.map((project) => {
+      const { doors, ...projectData } = project
+      return {
+        ...projectData,
+        totalAreaM2: calculateProjectAreaM2(doors),
+      }
     })
   }
 
@@ -90,6 +107,7 @@ export class ProjectsService {
             doorType: true,
             rawWidth: true,
             rawHeight: true,
+            quantity: true,
             componentMeasurements: true,
             wallNotes: true,
             variantRule: {
@@ -128,6 +146,7 @@ export class ProjectsService {
       return {
         ...project,
         doors,
+        totalAreaM2: calculateProjectAreaM2(doors),
         surveyProgress: {
           totalDoors: doors.length,
           measuredDoors,
@@ -150,7 +169,12 @@ export class ProjectsService {
         id: true,
         code: true,
         name: true,
+        clientName: true,
+        clientPhone: true,
+        clientAddress: true,
         status: true,
+        createdAt: true,
+        updatedAt: true,
         totalQuoted: true,
         unitPricePerM2: true,
         doors: {
@@ -245,8 +269,14 @@ export class ProjectsService {
       id: project.id,
       code: project.code,
       name: project.name,
+      clientName: project.clientName,
+      clientPhone: project.clientPhone,
+      clientAddress: project.clientAddress,
       status: project.status,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
       doors,
+      totalAreaM2: calculateProjectAreaM2(project.doors),
       totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
     }
   }

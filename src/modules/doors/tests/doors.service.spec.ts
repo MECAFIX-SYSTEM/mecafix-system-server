@@ -103,6 +103,11 @@ describe('DoorsService', () => {
 
     service = module.get<DoorsService>(DoorsService)
     jest.clearAllMocks()
+    mockTransaction.project.update.mockImplementation((args: unknown) =>
+      Promise.resolve({
+        status: (args as { data: { status: ProjectStatus } }).data.status,
+      }),
+    )
   })
 
   describe('findByProject', () => {
@@ -278,6 +283,7 @@ describe('DoorsService', () => {
           data: expect.objectContaining({ status: ProjectStatus.QUOTED }),
         }),
       )
+      expect(result.projectStatus).toBe(ProjectStatus.QUOTED)
       expect(result.costEstimation).toEqual({
         areaM2PerDoor: 2.56,
         quantity: 1,
@@ -310,7 +316,7 @@ describe('DoorsService', () => {
       mockTransaction.project.update.mockResolvedValue({})
       mockPrisma.auditLog.create.mockResolvedValue({})
 
-      await service.update(
+      const result = await service.update(
         'door-1',
         {
           componentMeasurements: [
@@ -327,6 +333,7 @@ describe('DoorsService', () => {
           data: expect.objectContaining({ status: ProjectStatus.SURVEYING }),
         }),
       )
+      expect(result.projectStatus).toBe(ProjectStatus.SURVEYING)
     })
 
     it('từ chối cập nhật nếu surveyor không được phân công công trình', async () => {

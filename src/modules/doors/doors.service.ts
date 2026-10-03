@@ -599,7 +599,7 @@ export class DoorsService {
       })
     }
 
-    const updatedDoor = await this.prisma.$transaction(async (tx) => {
+    const updateResult = await this.prisma.$transaction(async (tx) => {
       await tx.doorCutItem.deleteMany({ where: { doorId: id } })
 
       const result = await tx.door.update({
@@ -646,21 +646,21 @@ export class DoorsService {
       }
 
       const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
+      const projectStatus =
+        allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
 
       await tx.project.update({
         where: { id: door.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status:
-            allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured)
-              ? ProjectStatus.QUOTED
-              : ProjectStatus.SURVEYING,
+          status: projectStatus,
         },
       })
 
-      return result
+      return { door: result, projectStatus }
     })
+    const updatedDoor = updateResult.door
 
     const auditMetaData: Prisma.InputJsonObject = {
       ...(dto.code !== undefined && { code: dto.code }),
@@ -692,6 +692,7 @@ export class DoorsService {
     const exactAreaM2 = calculateDoorAreaM2(updatedDoor)
     return {
       ...updatedDoor,
+      projectStatus: updateResult.projectStatus,
       costEstimation: {
         areaM2PerDoor: Math.round(exactAreaM2 * 10000) / 10000,
         quantity: updatedQty,

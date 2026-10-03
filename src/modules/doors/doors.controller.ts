@@ -127,7 +127,7 @@ export class DoorsController {
 - Server áp công thức theo \`components[].doorType\` cho từng phần, kể cả cửa chỉ có một component. Ví dụ component \`FIXED_WINDOW\` dùng công thức fix; component \`CASEMENT_DOOR\` dùng công thức cửa đi.
 - Diện tích tính riêng từng component = W×H/1.000.000 m²; cộng diện tích tất cả component của bộ cửa, nhân số lượng và đơn giá công trình (mặc định 2.500.000 đ/m²) để ra thành tiền.
 
-Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng component trong \`componentMeasurements\`, cùng \`costEstimation\` gồm diện tích m², đơn giá, thành tiền. Nếu cập nhật số đo, trạng thái xác nhận kính sẽ được đặt lại.
+Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng component trong \`componentMeasurements\`, \`costEstimation\` gồm diện tích m², đơn giá, thành tiền, và \`projectStatus\`. Khi tất cả bộ cửa của project đã đo đủ, \`projectStatus\` trả \`QUOTED\`; nếu còn cửa/khoang thiếu, trả \`SURVEYING\`. Nếu cập nhật số đo, trạng thái xác nhận kính sẽ được đặt lại.
     `,
   })
   @ApiBody({

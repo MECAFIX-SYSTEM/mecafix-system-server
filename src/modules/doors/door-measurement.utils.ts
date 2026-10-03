@@ -13,6 +13,10 @@ interface AreaDoor {
   componentMeasurements?: unknown
 }
 
+interface ProjectAreaDoor extends AreaDoor {
+  quantity: number
+}
+
 export function calculateDoorAreaM2(door: AreaDoor): number {
   const measurementValues: unknown = door.componentMeasurements
   const measurements: unknown[] = Array.isArray(measurementValues)
@@ -33,6 +37,10 @@ export function calculateDoorAreaM2(door: AreaDoor): number {
   }
 
   return (Number(door.rawWidth) * Number(door.rawHeight)) / 1_000_000
+}
+
+export function calculateProjectAreaM2(doors: readonly ProjectAreaDoor[]): number {
+  return doors.reduce((totalArea, door) => totalArea + calculateDoorAreaM2(door) * door.quantity, 0)
 }
 
 export function isSurveyDoorMeasured(door: MeasurableDoor): boolean {
