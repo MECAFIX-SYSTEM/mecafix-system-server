@@ -108,7 +108,12 @@ describe('ProjectsService', () => {
         id: 'project-1',
         code: 'PRJ-001',
         name: 'Test project',
+        clientName: 'Test Client',
+        clientPhone: '0900000000',
+        clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        createdAt: new Date('2026-10-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         unitPricePerM2: 2500000,
         totalAreaM2: 3.118878,
         totalQuoted: 6048000,
@@ -176,7 +181,12 @@ describe('ProjectsService', () => {
         id: 'project-1',
         code: 'PRJ-001',
         name: 'Test project',
+        clientName: 'Test Client',
+        clientPhone: '0900000000',
+        clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        createdAt: new Date('2026-10-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         doors: [
           {
             id: 'door-1',
@@ -229,6 +239,7 @@ describe('ProjectsService', () => {
             },
           },
         ],
+        totalAreaM2: 3.118878,
         totalProjectPrice: 7797195,
       })
       expect(mockPrisma.project.findUnique).toHaveBeenCalledWith(
@@ -236,6 +247,11 @@ describe('ProjectsService', () => {
           where: { id: 'project-1' },
           select: expect.objectContaining({
             status: true,
+            clientName: true,
+            clientPhone: true,
+            clientAddress: true,
+            createdAt: true,
+            updatedAt: true,
             doors: expect.objectContaining({
               select: expect.objectContaining({
                 rawWidth: true,
