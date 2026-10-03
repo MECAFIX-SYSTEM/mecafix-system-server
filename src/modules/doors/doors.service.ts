@@ -312,6 +312,7 @@ export class DoorsService {
   async findByProject(projectId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
+      select: { id: true, unitPricePerM2: true },
     })
 
     if (!project) {
@@ -320,23 +321,54 @@ export class DoorsService {
 
     const doors = await this.prisma.door.findMany({
       where: { projectId },
-      include: {
-        doorCutItems: true,
+      select: {
+        id: true,
+        code: true,
+        doorType: true,
+        rawWidth: true,
+        rawHeight: true,
+        quantity: true,
+        glassWidthTheory: true,
+        glassHeightTheory: true,
+        componentMeasurements: true,
       },
       orderBy: { code: 'asc' },
     })
 
     const unitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
 
-    return doors.map((d) => {
-      const exactAreaM2 = calculateDoorAreaM2(d)
-      const totalPrice = Math.round(exactAreaM2 * unitPrice * d.quantity)
-
+    return doors.map((door) => {
+      const areaM2 = calculateDoorAreaM2(door)
+      const storedMeasurements: unknown = door.componentMeasurements
+      const measurements: unknown[] = Array.isArray(storedMeasurements)
+        ? storedMeasurements.map((measurement: unknown) => measurement)
+        : []
+      const glassMeasurements =
+        measurements.length > 0
+          ? measurements.map((measurement) => {
+              const item = measurement as {
+                position?: string
+                doorType?: DoorType
+                rawWidth?: number
+                rawHeight?: number
+                glassWidthTheory?: number
+                glassHeightTheory?: number
+              }
+              return {
+                position: item.position,
+                widthMm: item.glassWidthTheory ?? 0,
+                heightMm: item.glassHeightTheory ?? 0,
+              }
+            })
+          : [{ position: 'SINGLE', widthMm: Number(door.glassWidthTheory), heightMm: Number(door.glassHeightTheory) }]
       return {
-        ...d,
-        areaM2: Math.round(exactAreaM2 * 10000) / 10000,
-        unitPrice,
-        totalPrice,
+        id: door.id,
+        code: door.code,
+        doorType: door.doorType,
+        widthMm: Number(door.rawWidth),
+        heightMm: Number(door.rawHeight),
+        glassMeasurements,
+        totalDoorPrice: Math.round(areaM2 * unitPrice * door.quantity),
       }
     })
   }

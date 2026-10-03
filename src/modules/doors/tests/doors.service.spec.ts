@@ -73,7 +73,11 @@ describe('DoorsService', () => {
   const mockPrisma = {
     door: {
       findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
       update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    },
+    project: {
+      findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     },
     aluminumProfile: {
       findFirst: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -99,6 +103,58 @@ describe('DoorsService', () => {
 
     service = module.get<DoorsService>(DoorsService)
     jest.clearAllMocks()
+  })
+
+  describe('findByProject', () => {
+    it('returns compact door measurements and per-door prices', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        unitPricePerM2: 2500000,
+      })
+      mockPrisma.door.findMany.mockResolvedValue([
+        {
+          id: 'door-1',
+          code: 'D1',
+          doorType: DoorType.FIXED_WINDOW,
+          rawWidth: 1200,
+          rawHeight: 2000,
+          quantity: 1,
+          glassWidthTheory: 1128,
+          glassHeightTheory: 1928,
+          componentMeasurements: [
+            {
+              position: 'SINGLE',
+              doorType: DoorType.FIXED_WINDOW,
+              rawWidth: 1200,
+              rawHeight: 2000,
+              glassWidthTheory: 1128,
+              glassHeightTheory: 1928,
+            },
+          ],
+        },
+      ])
+
+      await expect(service.findByProject('project-1')).resolves.toEqual([
+        {
+          id: 'door-1',
+          code: 'D1',
+          doorType: DoorType.FIXED_WINDOW,
+          widthMm: 1200,
+          heightMm: 2000,
+          glassMeasurements: [{ position: 'SINGLE', widthMm: 1128, heightMm: 1928 }],
+          totalDoorPrice: 6000000,
+        },
+      ])
+      expect(mockPrisma.door.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            componentMeasurements: true,
+            rawWidth: true,
+            rawHeight: true,
+          }),
+        }),
+      )
+    })
   })
 
   describe('update', () => {
