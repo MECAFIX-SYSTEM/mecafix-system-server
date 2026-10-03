@@ -280,7 +280,11 @@ describe('DoorsService', () => {
       expect(mockTransaction.project.update).toHaveBeenCalled()
       expect(mockTransaction.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ status: ProjectStatus.QUOTED }),
+          data: expect.objectContaining({
+            status: ProjectStatus.QUOTED,
+            totalAreaM2: expect.any(Object),
+            totalQuoted: expect.any(Object),
+          }),
         }),
       )
       expect(result.projectStatus).toBe(ProjectStatus.QUOTED)

@@ -10,8 +10,10 @@ import { Decimal } from '@prisma/client/runtime/client'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
+  calculateProjectQuoted,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
+  isSurveyProjectComplete,
 } from '../doors/door-measurement.utils'
 
 @Injectable()
@@ -67,6 +69,12 @@ export class ProjectsService {
             rawHeight: true,
             quantity: true,
             componentMeasurements: true,
+            variantRule: {
+              select: {
+                requiresMullionDimension: true,
+                components: true,
+              },
+            },
           },
         },
         _count: {
@@ -76,13 +84,42 @@ export class ProjectsService {
       orderBy: { createdAt: 'desc' },
     })
 
-    return projects.map((project) => {
-      const { doors, ...projectData } = project
-      return {
-        ...projectData,
-        totalAreaM2: calculateProjectAreaM2(doors),
-      }
-    })
+    return Promise.all(
+      projects.map(async (project) => {
+        const { doors, ...projectData } = project
+        const totalAreaM2 = calculateProjectAreaM2(doors)
+        const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+        const totalQuoted = calculateProjectQuoted(doors, unitPricePerM2)
+        const status =
+          project.status === ProjectStatus.SURVEYING && isSurveyProjectComplete(doors)
+            ? ProjectStatus.QUOTED
+            : project.status
+
+        const needsQuoteSync = project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED
+        if (
+          needsQuoteSync &&
+          (status !== project.status ||
+            Number(project.totalAreaM2) !== totalAreaM2 ||
+            Number(project.totalQuoted) !== totalQuoted)
+        ) {
+          await this.prisma.project.update({
+            where: { id: project.id },
+            data: {
+              status,
+              totalAreaM2: new Decimal(totalAreaM2),
+              totalQuoted: new Decimal(totalQuoted),
+            },
+          })
+        }
+
+        return {
+          ...projectData,
+          status,
+          totalAreaM2,
+          totalQuoted,
+        }
+      }),
+    )
   }
 
   /**
@@ -147,6 +184,10 @@ export class ProjectsService {
         ...project,
         doors,
         totalAreaM2: calculateProjectAreaM2(doors),
+        totalQuoted: calculateProjectQuoted(
+          project.doors,
+          Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
+        ),
         surveyProgress: {
           totalDoors: doors.length,
           measuredDoors,
@@ -175,6 +216,7 @@ export class ProjectsService {
         status: true,
         createdAt: true,
         updatedAt: true,
+        totalAreaM2: true,
         totalQuoted: true,
         unitPricePerM2: true,
         doors: {
@@ -208,6 +250,25 @@ export class ProjectsService {
     }
 
     const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    const surveyComplete = isSurveyProjectComplete(project.doors)
+    const status = project.status === ProjectStatus.SURVEYING && surveyComplete ? ProjectStatus.QUOTED : project.status
+    const totalAreaM2 = calculateProjectAreaM2(project.doors)
+    const totalProjectPrice = calculateProjectQuoted(project.doors, unitPricePerM2)
+    if (
+      (project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED) &&
+      (status !== project.status ||
+        Number(project.totalAreaM2) !== totalAreaM2 ||
+        Number(project.totalQuoted) !== totalProjectPrice)
+    ) {
+      await this.prisma.project.update({
+        where: { id: project.id },
+        data: {
+          status,
+          totalAreaM2: new Decimal(totalAreaM2),
+          totalQuoted: new Decimal(totalProjectPrice),
+        },
+      })
+    }
     const doors = project.doors.map((door) => {
       const areaM2PerDoor = calculateDoorAreaM2(door)
       const storedMeasurements: unknown = door.componentMeasurements
@@ -272,11 +333,12 @@ export class ProjectsService {
       clientName: project.clientName,
       clientPhone: project.clientPhone,
       clientAddress: project.clientAddress,
-      status: project.status,
+      status,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       doors,
-      totalAreaM2: calculateProjectAreaM2(project.doors),
+      totalAreaM2,
+      totalQuoted: totalProjectPrice,
       totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
     }
   }
