@@ -150,7 +150,12 @@ export class ProjectsService {
         id: true,
         code: true,
         name: true,
+        clientName: true,
+        clientPhone: true,
+        clientAddress: true,
         status: true,
+        createdAt: true,
+        updatedAt: true,
         totalQuoted: true,
         unitPricePerM2: true,
         doors: {
@@ -184,8 +189,10 @@ export class ProjectsService {
     }
 
     const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    let totalProjectAreaM2 = 0
     const doors = project.doors.map((door) => {
       const areaM2PerDoor = calculateDoorAreaM2(door)
+      totalProjectAreaM2 += areaM2PerDoor * door.quantity
       const storedMeasurements: unknown = door.componentMeasurements
       const componentMeasurements: unknown[] = Array.isArray(storedMeasurements)
         ? storedMeasurements.map((measurement: unknown) => measurement)
@@ -245,8 +252,14 @@ export class ProjectsService {
       id: project.id,
       code: project.code,
       name: project.name,
+      clientName: project.clientName,
+      clientPhone: project.clientPhone,
+      clientAddress: project.clientAddress,
       status: project.status,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
       doors,
+      totalAreaM2: totalProjectAreaM2,
       totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
     }
   }
