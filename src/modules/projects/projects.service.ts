@@ -7,6 +7,11 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
+import {
+  calculateDoorAreaM2,
+  DEFAULT_UNIT_PRICE_XINGFA_65,
+  isSurveyDoorMeasured,
+} from '../doors/door-measurement.utils'
 
 @Injectable()
 export class ProjectsService {
@@ -64,34 +69,12 @@ export class ProjectsService {
   }
 
   /**
-   * [Thợ đo / Thợ hiện trường] Lấy danh sách công trình được giao cho cá nhân
+   * [Thợ đo] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
    */
   async findMyAssignedProjects(userId: string) {
-    return this.prisma.project.findMany({
-      where: {
-        tasks: {
-          some: {
-            assignedToId: userId,
-          },
-        },
-      },
+    const projects = await this.prisma.project.findMany({
+      where: { assignedToId: userId },
       include: {
-        _count: {
-          select: { doors: true, tasks: true },
-        },
-      },
-      orderBy: { updatedAt: 'desc' },
-    })
-  }
-
-  /**
-   * Xem chi tiết hồ sơ công trình kèm danh sách cửa và tiến độ tác vụ
-   */
-  async findOne(id: string) {
-    const project = await this.prisma.project.findUnique({
-      where: { id },
-      include: {
-        // Thông tin thợ đo được giao (null nếu chưa assign, trả về thông tin thợ nếu đã assign)
         assignedTo: {
           select: {
             id: true,
@@ -100,25 +83,95 @@ export class ProjectsService {
             role: true,
           },
         },
-        tasks: {
+        doors: {
           select: {
             id: true,
-            taskType: true,
-            status: true,
-            targetQuota: true,
-            completedQuota: true,
-            assignedTo: {
+            code: true,
+            doorType: true,
+            rawWidth: true,
+            rawHeight: true,
+            componentMeasurements: true,
+            wallNotes: true,
+            variantRule: {
               select: {
-                id: true,
-                fullName: true,
-                phone: true,
-                role: true,
+                variantKey: true,
+                name: true,
+                ruleDescription: true,
+                surveyorFormGuide: true,
+                requiresMullionDimension: true,
+                components: true,
               },
             },
           },
+          orderBy: { code: 'asc' },
         },
         _count: {
-          select: { doors: true, tasks: true, qcTickets: true },
+          select: { doors: true, tasks: true },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+    })
+
+    return projects.map((project) => {
+      const doors = project.doors.map((door) => {
+        const isMeasured = isSurveyDoorMeasured(door)
+        return {
+          ...door,
+          rawWidth: Number(door.rawWidth),
+          rawHeight: Number(door.rawHeight),
+          isMeasured,
+          measurementStatus: isMeasured ? 'MEASURED' : 'PENDING',
+        }
+      })
+      const measuredDoors = doors.filter((door) => door.isMeasured).length
+
+      return {
+        ...project,
+        doors,
+        surveyProgress: {
+          totalDoors: doors.length,
+          measuredDoors,
+          unmeasuredDoors: doors.length - measuredDoors,
+          canContinueSurvey: project.status === ProjectStatus.SURVEYING,
+          readyForTechnicalApproval:
+            project.status === ProjectStatus.QUOTED && doors.length > 0 && measuredDoors === doors.length,
+        },
+      }
+    })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Xem trạng thái project, số đo và giá từng cửa, cùng tổng giá project
+   */
+  async findOne(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        totalQuoted: true,
+        unitPricePerM2: true,
+        doors: {
+          select: {
+            id: true,
+            code: true,
+            doorType: true,
+            rawWidth: true,
+            rawHeight: true,
+            glassWidthTheory: true,
+            glassHeightTheory: true,
+            quantity: true,
+            componentMeasurements: true,
+            variantRule: {
+              select: {
+                requiresMullionDimension: true,
+                components: true,
+              },
+            },
+          },
+          orderBy: { code: 'asc' },
         },
       },
     })
@@ -127,7 +180,63 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    return project
+    const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    const doors = project.doors.map((door) => {
+      const areaM2PerDoor = calculateDoorAreaM2(door)
+      const storedMeasurements: unknown = door.componentMeasurements
+      const componentMeasurements: unknown[] = Array.isArray(storedMeasurements)
+        ? storedMeasurements.map((measurement: unknown) => measurement)
+        : []
+      const glassMeasurements =
+        componentMeasurements.length > 0
+          ? componentMeasurements.map((measurement) => {
+              const item = measurement as {
+                position?: string
+                doorType?: string
+                rawWidth?: number
+                rawHeight?: number
+                glassWidthTheory?: number
+                glassHeightTheory?: number
+              }
+              return {
+                position: item.position,
+                doorType: item.doorType,
+                rawWidthMm: item.rawWidth ?? 0,
+                rawHeightMm: item.rawHeight ?? 0,
+                glassWidthMm: item.glassWidthTheory ?? 0,
+                glassHeightMm: item.glassHeightTheory ?? 0,
+              }
+            })
+          : [
+              {
+                position: 'SINGLE',
+                doorType: door.doorType,
+                rawWidthMm: Number(door.rawWidth),
+                rawHeightMm: Number(door.rawHeight),
+                glassWidthMm: Number(door.glassWidthTheory),
+                glassHeightMm: Number(door.glassHeightTheory),
+              },
+            ]
+
+      return {
+        id: door.id,
+        code: door.code,
+        doorType: door.doorType,
+        rawWidthMm: Number(door.rawWidth),
+        rawHeightMm: Number(door.rawHeight),
+        glassMeasurements,
+        totalDoorPrice: Math.round(areaM2PerDoor * unitPricePerM2 * door.quantity),
+      }
+    })
+
+    return {
+      id: project.id,
+      code: project.code,
+      name: project.name,
+      status: project.status,
+      doors,
+      totalProjectPrice: Number(project.totalQuoted),
+    }
   }
 
   /**
@@ -265,16 +374,27 @@ export class ProjectsService {
   async approveTechnical(id: string, dto: ApproveTechnicalDto, userId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
-      include: { doors: true },
+      include: { doors: { include: { variantRule: true } } },
     })
 
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
+    if (project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Chỉ được duyệt kỹ thuật sau khi khảo sát đủ cửa và hệ thống đã sinh báo giá.')
+    }
+
     if (project.doors.length === 0) {
       throw new BadRequestException(
         'Công trình chưa có bộ cửa nào được bóc tách kỹ thuật. Không thể phát lệnh sản xuất!',
+      )
+    }
+
+    const unmeasuredDoors = project.doors.filter((door) => !isSurveyDoorMeasured(door))
+    if (unmeasuredDoors.length > 0) {
+      throw new BadRequestException(
+        `Còn ${unmeasuredDoors.length} bộ cửa chưa có đủ số đo. Không thể phát lệnh sản xuất.`,
       )
     }
 
@@ -316,8 +436,8 @@ export class ProjectsService {
 
     // 1. Ma trận chuyển trạng thái hợp lệ theo enum ProjectStatus
     const VALID_TRANSITIONS: Partial<Record<ProjectStatus, ProjectStatus[]>> = {
-      [ProjectStatus.SURVEYING]: [ProjectStatus.QUOTED, ProjectStatus.PRODUCTION_CONFIRMED],
-      [ProjectStatus.QUOTED]: [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.SURVEYING],
+      [ProjectStatus.SURVEYING]: [],
+      [ProjectStatus.QUOTED]: [],
       [ProjectStatus.PRODUCTION_CONFIRMED]: [ProjectStatus.MANUFACTURING],
       [ProjectStatus.MANUFACTURING]: [ProjectStatus.READY_TO_SHIP],
       [ProjectStatus.READY_TO_SHIP]: [ProjectStatus.INSTALLING],

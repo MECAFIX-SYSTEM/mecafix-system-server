@@ -8,6 +8,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { UserRole } from '@prisma/client'
+import { DoorVariantResponseDto } from './dto/door-variant-response.dto'
 
 @ApiTags('Master Data: Quy Tắc & Biến Thể Cửa (Door Variants)')
 @Controller('door-variants')
@@ -20,7 +21,15 @@ export class DoorVariantsController {
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Tạo mới một quy tắc biến thể cửa',
-    description: 'Khai báo key biến thể, tên quy cách, loại cửa và đoạn văn mô tả rule chỉ dẫn cho thợ đo.',
+    description: `
+### QUY TẮC RÀNG BUỘC KHI TẠO BIẾN THỂ:
+1. **Đã bỏ trường \`doorType\` ở cấp root**: Toàn bộ chủng loại cửa được xác định tường minh qua mảng \`components\`.
+2. **Khi \`requiresMullionDimension: true\` (Cửa chia đố)**:
+   - Bắt buộc phải truyền mảng \`components\`.
+   - Phải có **ít nhất 2 object con** đại diện cho các khoang (VD: TOP + BOTTOM hoặc LEFT + RIGHT, trừ trường hợp vách lưới GRID).
+3. **Khi \`requiresMullionDimension: false\` (Cửa đơn)**:
+   - Không cần truyền \`components\` (hệ thống tự động sinh 1 khoang \`SINGLE\`) hoặc truyền đúng 1 object \`SINGLE\`.
+    `,
   })
   @ApiResponse({ status: 201, description: 'Tạo quy tắc thành công' })
   async create(@Body() dto: CreateDoorVariantDto) {
@@ -32,7 +41,7 @@ export class DoorVariantsController {
     summary: 'Lấy danh sách các quy tắc biến thể cửa',
     description: 'Hỗ trợ lọc theo loại cửa (FIXED_WINDOW, CASEMENT_WINDOW, CASEMENT_DOOR) và trạng thái isActive.',
   })
-  @ApiResponse({ status: 200, description: 'Lấy danh sách thành công' })
+  @ApiResponse({ status: 200, type: [DoorVariantResponseDto] })
   async findAll(@Query() filter: FilterDoorVariantDto) {
     return this.doorVariantsService.findAll(filter)
   }
@@ -41,7 +50,7 @@ export class DoorVariantsController {
   @ApiOperation({
     summary: 'Xem chi tiết 1 quy tắc theo ID',
   })
-  @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
+  @ApiResponse({ status: 200, type: DoorVariantResponseDto })
   async findOne(@Param('id') id: string) {
     return this.doorVariantsService.findOne(id)
   }

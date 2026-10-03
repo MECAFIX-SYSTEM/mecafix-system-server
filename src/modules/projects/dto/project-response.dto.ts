@@ -1,5 +1,39 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { ProjectStatus } from '@prisma/client'
+import { ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+
+class AssignedWorkerResponseDto {
+  @ApiProperty({ example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' })
+  id: string
+
+  @ApiProperty({ example: 'Nguyễn Văn Thợ' })
+  fullName: string
+
+  @ApiProperty({ example: '0900000000' })
+  phone: string
+
+  @ApiProperty({ enum: UserRole })
+  role: UserRole
+}
+
+class AssignedTaskResponseDto {
+  @ApiProperty({ example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' })
+  id: string
+
+  @ApiProperty({ enum: TaskType, example: TaskType.ON_SITE_INSTALLATION })
+  taskType: TaskType
+
+  @ApiProperty({ enum: TaskStatus, example: TaskStatus.IN_PROGRESS })
+  status: TaskStatus
+
+  @ApiProperty({ example: 1 })
+  targetQuota: number
+
+  @ApiProperty({ example: 0 })
+  completedQuota: number
+
+  @ApiProperty({ type: AssignedWorkerResponseDto })
+  assignedTo: AssignedWorkerResponseDto
+}
 
 export class ProjectResponseDto {
   @ApiProperty({ example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' })
@@ -31,6 +65,15 @@ export class ProjectResponseDto {
     description: 'Ghi chú kỹ thuật khi phê duyệt sản xuất',
   })
   technicalNote?: string
+
+  @ApiPropertyOptional({
+    type: AssignedWorkerResponseDto,
+    description: 'Thợ đo được phân công trực tiếp cho công trình',
+  })
+  assignedTo?: AssignedWorkerResponseDto | null
+
+  @ApiPropertyOptional({ type: [AssignedTaskResponseDto] })
+  tasks?: AssignedTaskResponseDto[]
 
   @ApiProperty({ example: '2026-09-24T10:00:00.000Z' })
   createdAt: Date

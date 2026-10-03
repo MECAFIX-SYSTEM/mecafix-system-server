@@ -163,7 +163,7 @@ model Project {
   customConfig     Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
   // Dòng tiền báo giá (Luồng 1)
-  totalAreaM2     Decimal @default(0) @db.Decimal(8, 2)
+  totalAreaM2     Decimal @default(0) @db.Decimal(16, 8)
   totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
   depositPaid     Decimal @default(0) @db.Decimal(12, 2)
   pdfQuoteUrl     String?
@@ -196,19 +196,18 @@ model Project {
 
 model DoorVariantRule {
   id                       String   @id @default(uuid())
-  variantKey               String   @unique // VD: FIX_NO_MULLION, WIN_1P_AWNING_OUT, DOOR_2P_OUT...
-  name                     String // Tên quy cách: Cửa sổ 1 cánh mở hất
-  doorType                 DoorType // FIXED_WINDOW | CASEMENT_WINDOW | CASEMENT_DOOR
-  ruleDescription          String   @db.Text // Mô tả chi tiết chỉ dẫn cho thợ đo
-  requiresMullionDimension Boolean  @default(false) // Có cần đo kích thước đố ngang/dọc hay không
-  isActive                 Boolean  @default(true) // Trạng thái kích hoạt
+  variantKey               String   @unique
+  name                     String
+  ruleDescription          String   @db.Text
+  surveyorFormGuide        String   @default("") @db.Text
+  requiresMullionDimension Boolean  @default(false)
+  components               Json? // Lưu mảng: [{ "position": "TOP", "doorType": "FIXED_WINDOW" }, ...]
+  isActive                 Boolean  @default(true)
   createdAt                DateTime @default(now())
   updatedAt                DateTime @updatedAt
 
-  // Quan hệ: 1 quy tắc áp dụng cho nhiều bộ cửa
   doors Door[]
 
-  @@index([doorType])
   @@index([isActive])
 }
 
@@ -227,6 +226,7 @@ model Door {
 
   rawWidth       Decimal @db.Decimal(8, 2) // mm phủ bì
   rawHeight      Decimal @db.Decimal(8, 2) // mm phủ bì
+  componentMeasurements Json? // Số đo và kích thước kính lý thuyết theo từng khoang cửa chia đố
   quantity       Int     @default(1)
   wallNotes      String? @db.Text
   hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]

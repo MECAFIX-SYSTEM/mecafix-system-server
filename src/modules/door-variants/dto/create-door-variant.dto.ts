@@ -1,10 +1,30 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { IsString, IsNotEmpty, IsEnum, IsBoolean, IsOptional } from 'class-validator'
+import { IsString, IsNotEmpty, IsEnum, IsBoolean, IsOptional, IsArray, ValidateNested } from 'class-validator'
+import { Type } from 'class-transformer'
 import { DoorType } from '@prisma/client'
+
+export class VariantComponentItemDto {
+  @ApiProperty({
+    example: 'TOP',
+    description: 'Vị trí khoang: TOP, BOTTOM, LEFT, RIGHT, CENTER, GRID, SINGLE',
+  })
+  @IsString()
+  @IsNotEmpty({ message: 'position không được để trống' })
+  position: string
+
+  @ApiProperty({
+    enum: DoorType,
+    example: DoorType.FIXED_WINDOW,
+    description: 'Loại cửa của khoang này: FIXED_WINDOW, CASEMENT_WINDOW, CASEMENT_DOOR',
+  })
+  @IsEnum(DoorType, { message: 'doorType của component không hợp lệ' })
+  @IsNotEmpty({ message: 'doorType của component không được để trống' })
+  doorType: DoorType
+}
 
 export class CreateDoorVariantDto {
   @ApiProperty({
-    example: 'DOOR_TRANSOM_FIX_2P_OUT',
+    example: 'WIN_TRANSOM_1P_SWING',
     description: 'Mã định danh duy nhất (Unique Key) của biến thể cửa',
   })
   @IsString()
@@ -12,45 +32,52 @@ export class CreateDoorVariantDto {
   variantKey: string
 
   @ApiProperty({
-    example: 'Cửa đi trên Fix dưới 2 cánh mở ra ngoài',
-    description: 'Tên quy cách hiển thị cho biến thể',
+    example: 'Cửa sổ trên Fix dưới 1 cánh mở quay',
+    description: 'Tên quy cách hiển thị',
   })
   @IsString()
   @IsNotEmpty({ message: 'name không được để trống' })
   name: string
 
-  @ApiProperty({
-    enum: DoorType,
-    example: DoorType.CASEMENT_DOOR,
-    description: 'Nhóm loại cửa: FIXED_WINDOW, CASEMENT_WINDOW, CASEMENT_DOOR',
+  @ApiPropertyOptional({
+    example: '+ Nhập chiều rộng phủ bì ô fix\n+ Nhập chiều cao phủ bì ô fix',
+    description: 'Hướng dẫn các ô số đo thợ cần nhập trên form (Để rỗng nếu chưa có)',
   })
-  @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
-  @IsNotEmpty({ message: 'doorType không được để trống' })
-  doorType: DoorType
+  @IsString()
+  @IsOptional()
+  surveyorFormGuide?: string
 
   @ApiProperty({
-    example:
-      'Trên là ô Fix chết, dưới là Cửa đi 2 cánh mở ra ngoài. Đo phủ bì W, H và chiều cao tim đố ngang cách nền.',
-    description: 'Đoạn chỉ dẫn quy tắc đo cho thợ đo hiện trường',
+    example: 'Phần trên là Ô Fix chết, phần dưới là Cửa sổ 1 cánh...',
+    description: 'Đoạn chỉ dẫn quy tắc đo cho thợ hiện trường',
   })
   @IsString()
   @IsNotEmpty({ message: 'ruleDescription không được để trống' })
   ruleDescription: string
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     example: true,
-    default: false,
-    description: 'Có bắt buộc thợ đo phải nhập thêm kích thước tim đố hay không',
+    description:
+      'Quy cách đo đố:\n- true: Cửa có chia đố / đa khoang -> BẮT BUỘC truyền mảng components có ít nhất 2 phần tử (trừ kiểu GRID)\n- false: Cửa đơn không chia đố -> KHÔNG TRUYỀN components (hệ thống tự tạo 1 component SINGLE) hoặc truyền 1 component',
   })
   @IsBoolean()
-  @IsOptional()
-  requiresMullionDimension?: boolean
+  requiresMullionDimension: boolean
 
   @ApiPropertyOptional({
-    example: true,
-    default: true,
-    description: 'Trạng thái hoạt động',
+    type: [VariantComponentItemDto],
+    example: [
+      { position: 'TOP', doorType: DoorType.FIXED_WINDOW },
+      { position: 'BOTTOM', doorType: DoorType.CASEMENT_WINDOW },
+    ],
+    description: 'Danh sách các khoang thành phần. Bắt buộc tối thiểu 2 phần tử khi requiresMullionDimension = true',
   })
+  @IsArray()
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => VariantComponentItemDto)
+  components?: VariantComponentItemDto[]
+
+  @ApiPropertyOptional({ default: true })
   @IsBoolean()
   @IsOptional()
   isActive?: boolean
