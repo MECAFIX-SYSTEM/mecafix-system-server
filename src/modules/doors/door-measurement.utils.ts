@@ -5,6 +5,36 @@ interface MeasurableDoor {
   variantRule?: { requiresMullionDimension: boolean; components: unknown } | null
 }
 
+export const DEFAULT_UNIT_PRICE_XINGFA_65 = 2500000
+
+interface AreaDoor {
+  rawWidth: unknown
+  rawHeight: unknown
+  componentMeasurements?: unknown
+}
+
+export function calculateDoorAreaM2(door: AreaDoor): number {
+  const measurementValues: unknown = door.componentMeasurements
+  const measurements: unknown[] = Array.isArray(measurementValues)
+    ? measurementValues.map((measurement: unknown) => measurement)
+    : []
+  const validMeasurements = measurements.filter(
+    (measurement: unknown): measurement is { rawWidth: number; rawHeight: number } =>
+      typeof measurement === 'object' &&
+      measurement !== null &&
+      'rawWidth' in measurement &&
+      typeof measurement.rawWidth === 'number' &&
+      'rawHeight' in measurement &&
+      typeof measurement.rawHeight === 'number',
+  )
+
+  if (validMeasurements.length > 0) {
+    return validMeasurements.reduce((area, item) => area + (item.rawWidth * item.rawHeight) / 1_000_000, 0)
+  }
+
+  return (Number(door.rawWidth) * Number(door.rawHeight)) / 1_000_000
+}
+
 export function isSurveyDoorMeasured(door: MeasurableDoor): boolean {
   const componentValues: unknown = door.variantRule?.components
   const rawComponents: unknown[] = Array.isArray(componentValues)

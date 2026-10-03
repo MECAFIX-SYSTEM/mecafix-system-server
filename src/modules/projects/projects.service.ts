@@ -7,7 +7,11 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
-import { isSurveyDoorMeasured } from '../doors/door-measurement.utils'
+import {
+  calculateDoorAreaM2,
+  DEFAULT_UNIT_PRICE_XINGFA_65,
+  isSurveyDoorMeasured,
+} from '../doors/door-measurement.utils'
 
 @Injectable()
 export class ProjectsService {
@@ -152,6 +156,15 @@ export class ProjectsService {
             role: true,
           },
         },
+        doors: {
+          include: {
+            variantRule: true,
+            doorCutItems: {
+              include: { profile: true },
+            },
+          },
+          orderBy: { code: 'asc' },
+        },
         tasks: {
           select: {
             id: true,
@@ -179,7 +192,38 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    return project
+    const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    const doors = project.doors.map((door) => {
+      const areaM2PerDoor = calculateDoorAreaM2(door)
+
+      return {
+        ...door,
+        costEstimation: {
+          areaM2PerDoor: Math.round(areaM2PerDoor * 10000) / 10000,
+          quantity: door.quantity,
+          unitPricePerM2,
+          totalDoorPrice: Math.round(areaM2PerDoor * unitPricePerM2 * door.quantity),
+        },
+      }
+    })
+    const measuredDoors = doors.filter((door) => isSurveyDoorMeasured(door)).length
+
+    return {
+      ...project,
+      doors,
+      totalAreaM2: Number(project.totalAreaM2),
+      totalQuoted: Number(project.totalQuoted),
+      surveyProgress: {
+        totalDoors: doors.length,
+        measuredDoors,
+        unmeasuredDoors: doors.length - measuredDoors,
+      },
+      pricingSummary: {
+        totalAreaM2: Number(project.totalAreaM2),
+        unitPricePerM2,
+        totalQuoted: Number(project.totalQuoted),
+      },
+    }
   }
 
   /**

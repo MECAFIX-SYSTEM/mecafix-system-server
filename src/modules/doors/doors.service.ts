@@ -19,9 +19,7 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
-import { isSurveyDoorMeasured } from './door-measurement.utils'
-
-export const DEFAULT_UNIT_PRICE_XINGFA_65 = 2500000 // 2.500.000 VNĐ / m2
+import { calculateDoorAreaM2, DEFAULT_UNIT_PRICE_XINGFA_65, isSurveyDoorMeasured } from './door-measurement.utils'
 
 interface DoorRuleComponent {
   position: string
@@ -65,15 +63,6 @@ function readComponentMeasurements(value: unknown): DoorComponentMeasurement[] {
       'glassHeightTheory' in item &&
       typeof item.glassHeightTheory === 'number',
   )
-}
-
-function calculateDoorAreaM2(door: { rawWidth: unknown; rawHeight: unknown; componentMeasurements?: unknown }): number {
-  const measurements = readComponentMeasurements(door.componentMeasurements)
-  if (measurements.length > 0) {
-    return measurements.reduce((area, item) => area + (item.rawWidth * item.rawHeight) / 1_000_000, 0)
-  }
-
-  return (Number(door.rawWidth) * Number(door.rawHeight)) / 1_000_000
 }
 
 function isGridMeasurementPosition(position: string): boolean {

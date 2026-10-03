@@ -102,6 +102,97 @@ describe('ProjectsService', () => {
     })
   })
 
+  describe('findOne', () => {
+    it('trả status, số đo từng cửa, kích thước kính và giá cửa/tổng project', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.QUOTED,
+        unitPricePerM2: 2500000,
+        totalAreaM2: 2.4,
+        totalQuoted: 6000000,
+        assignedTo: { id: 'surveyor-1', fullName: 'Surveyor', phone: '0900000000', role: 'SURVEYOR' },
+        doors: [
+          {
+            id: 'door-1',
+            code: 'D1',
+            doorType: 'FIXED_WINDOW',
+            rawWidth: 1200,
+            rawHeight: 2000,
+            quantity: 1,
+            glassWidthTheory: 1128,
+            glassHeightTheory: 1928,
+            glassActualW: null,
+            glassActualH: null,
+            componentMeasurements: [
+              {
+                position: 'SINGLE',
+                doorType: 'FIXED_WINDOW',
+                rawWidth: 1200,
+                rawHeight: 2000,
+                glassWidthTheory: 1128,
+                glassHeightTheory: 1928,
+              },
+            ],
+            variantRule: {
+              variantKey: 'FIX_NO_MULLION',
+              requiresMullionDimension: false,
+              components: [{ position: 'SINGLE', doorType: 'FIXED_WINDOW' }],
+            },
+            doorCutItems: [],
+          },
+        ],
+        tasks: [],
+        _count: { doors: 1, tasks: 0, qcTickets: 0 },
+      })
+
+      const result = await service.findOne('project-1')
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: ProjectStatus.QUOTED,
+          totalAreaM2: 2.4,
+          totalQuoted: 6000000,
+          surveyProgress: { totalDoors: 1, measuredDoors: 1, unmeasuredDoors: 0 },
+          pricingSummary: {
+            totalAreaM2: 2.4,
+            unitPricePerM2: 2500000,
+            totalQuoted: 6000000,
+          },
+          doors: [
+            expect.objectContaining({
+              code: 'D1',
+              rawWidth: 1200,
+              rawHeight: 2000,
+              componentMeasurements: [
+                expect.objectContaining({
+                  glassWidthTheory: 1128,
+                  glassHeightTheory: 1928,
+                }),
+              ],
+              costEstimation: {
+                areaM2PerDoor: 2.4,
+                quantity: 1,
+                unitPricePerM2: 2500000,
+                totalDoorPrice: 6000000,
+              },
+            }),
+          ],
+        }),
+      )
+      expect(mockPrisma.project.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          include: expect.objectContaining({
+            doors: expect.objectContaining({
+              include: expect.objectContaining({ variantRule: true }),
+            }),
+          }),
+        }),
+      )
+    })
+  })
+
   describe('approveTechnical', () => {
     it('không cho duyệt sản xuất khi project chưa chuyển sang QUOTED', async () => {
       mockPrisma.project.findUnique.mockResolvedValue({
