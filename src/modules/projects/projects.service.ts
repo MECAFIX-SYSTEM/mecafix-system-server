@@ -9,6 +9,7 @@ import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/clie
 import { Decimal } from '@prisma/client/runtime/client'
 import {
   calculateDoorAreaM2,
+  calculateProjectAreaM2,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
 } from '../doors/door-measurement.utils'
@@ -57,14 +58,30 @@ export class ProjectsService {
    * Lấy danh sách công trình theo dõi tiến độ
    */
   async findAll(status?: ProjectStatus) {
-    return this.prisma.project.findMany({
+    const projects = await this.prisma.project.findMany({
       where: status ? { status } : undefined,
       include: {
+        doors: {
+          select: {
+            rawWidth: true,
+            rawHeight: true,
+            quantity: true,
+            componentMeasurements: true,
+          },
+        },
         _count: {
           select: { doors: true, tasks: true },
         },
       },
       orderBy: { createdAt: 'desc' },
+    })
+
+    return projects.map((project) => {
+      const { doors, ...projectData } = project
+      return {
+        ...projectData,
+        totalAreaM2: calculateProjectAreaM2(doors),
+      }
     })
   }
 
@@ -90,6 +107,7 @@ export class ProjectsService {
             doorType: true,
             rawWidth: true,
             rawHeight: true,
+            quantity: true,
             componentMeasurements: true,
             wallNotes: true,
             variantRule: {
@@ -128,6 +146,7 @@ export class ProjectsService {
       return {
         ...project,
         doors,
+        totalAreaM2: calculateProjectAreaM2(doors),
         surveyProgress: {
           totalDoors: doors.length,
           measuredDoors,
@@ -189,10 +208,8 @@ export class ProjectsService {
     }
 
     const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-    let totalProjectAreaM2 = 0
     const doors = project.doors.map((door) => {
       const areaM2PerDoor = calculateDoorAreaM2(door)
-      totalProjectAreaM2 += areaM2PerDoor * door.quantity
       const storedMeasurements: unknown = door.componentMeasurements
       const componentMeasurements: unknown[] = Array.isArray(storedMeasurements)
         ? storedMeasurements.map((measurement: unknown) => measurement)
@@ -259,7 +276,7 @@ export class ProjectsService {
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       doors,
-      totalAreaM2: totalProjectAreaM2,
+      totalAreaM2: calculateProjectAreaM2(project.doors),
       totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
     }
   }

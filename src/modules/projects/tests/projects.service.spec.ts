@@ -34,6 +34,54 @@ describe('ProjectsService', () => {
     jest.clearAllMocks()
   })
 
+  describe('findAll', () => {
+    it('tính totalAreaM2 từ toàn bộ số đo cửa và quantity thay vì giá trị lưu cũ', async () => {
+      mockPrisma.project.findMany.mockResolvedValue([
+        {
+          id: 'project-1',
+          totalAreaM2: 99,
+          doors: [
+            {
+              rawWidth: 1000,
+              rawHeight: 1000,
+              quantity: 2,
+              componentMeasurements: null,
+            },
+            {
+              rawWidth: 500,
+              rawHeight: 1000,
+              quantity: 1,
+              componentMeasurements: null,
+            },
+          ],
+          _count: { doors: 2, tasks: 0 },
+        },
+      ])
+
+      await expect(service.findAll()).resolves.toEqual([
+        {
+          id: 'project-1',
+          totalAreaM2: 2.5,
+          _count: { doors: 2, tasks: 0 },
+        },
+      ])
+      expect(mockPrisma.project.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            doors: {
+              select: {
+                rawWidth: true,
+                rawHeight: true,
+                quantity: true,
+                componentMeasurements: true,
+              },
+            },
+          }),
+        }),
+      )
+    })
+  })
+
   describe('findMyAssignedProjects', () => {
     it('chỉ lấy công trình được phân công trực tiếp cho surveyor và trả thông tin surveyor', async () => {
       const projects = [

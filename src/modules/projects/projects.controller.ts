@@ -34,7 +34,8 @@ export class ProjectsController {
   @Get()
   @ApiOperation({
     summary: 'Danh sách công trình đang theo dõi',
-    description: 'Tất cả các bộ phận (Thợ đo, Thợ xưởng, QC, Thợ lắp) đều có thể xem để nắm tiến độ.',
+    description:
+      'Tất cả các bộ phận đều có thể xem tiến độ. totalAreaM2 được tính từ kích thước đã đo của tất cả bộ cửa, tính theo từng component và nhân quantity; dùng cùng cách tính với GET /api/v1/projects/{id}.',
   })
   @ApiQuery({ name: 'status', enum: ProjectStatus, required: false })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
