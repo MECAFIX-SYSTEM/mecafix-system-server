@@ -43,6 +43,17 @@ export function calculateProjectAreaM2(doors: readonly ProjectAreaDoor[]): numbe
   return doors.reduce((totalArea, door) => totalArea + calculateDoorAreaM2(door) * door.quantity, 0)
 }
 
+export function calculateProjectQuoted(doors: readonly ProjectAreaDoor[], unitPricePerM2: number): number {
+  return doors.reduce(
+    (totalQuoted, door) => totalQuoted + Math.round(calculateDoorAreaM2(door) * unitPricePerM2 * door.quantity),
+    0,
+  )
+}
+
+export function isSurveyProjectComplete(doors: readonly MeasurableDoor[]): boolean {
+  return doors.length > 0 && doors.every(isSurveyDoorMeasured)
+}
+
 export function isSurveyDoorMeasured(door: MeasurableDoor): boolean {
   const componentValues: unknown = door.variantRule?.components
   const rawComponents: unknown[] = Array.isArray(componentValues)

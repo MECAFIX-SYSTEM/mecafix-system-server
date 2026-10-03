@@ -19,7 +19,13 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
-import { calculateDoorAreaM2, DEFAULT_UNIT_PRICE_XINGFA_65, isSurveyDoorMeasured } from './door-measurement.utils'
+import {
+  calculateDoorAreaM2,
+  calculateProjectQuoted,
+  DEFAULT_UNIT_PRICE_XINGFA_65,
+  isSurveyDoorMeasured,
+  isSurveyProjectComplete,
+} from './door-measurement.utils'
 
 interface DoorRuleComponent {
   position: string
@@ -246,12 +252,8 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of allDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
+      const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
+      const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
 
       // Cập nhật thông tin cho Project và chuyển sang trạng thái QUOTED
       await tx.project.update({
@@ -259,10 +261,7 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status:
-            allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured)
-              ? ProjectStatus.QUOTED
-              : ProjectStatus.SURVEYING,
+          status: isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
         },
       })
 
@@ -640,14 +639,9 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of allDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
-      const projectStatus =
-        allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
+      const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
+      const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
+      const projectStatus = isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
 
       await tx.project.update({
         where: { id: door.projectId },
@@ -887,22 +881,18 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of remainingDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
+      const totalProjectArea = remainingDoors.reduce(
+        (area, item) => area + calculateDoorAreaM2(item) * item.quantity,
+        0,
+      )
+      const totalQuotedPrice = calculateProjectQuoted(remainingDoors, unitPrice)
 
       await tx.project.update({
         where: { id: door.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status:
-            remainingDoors.length > 0 && remainingDoors.every(isSurveyDoorMeasured)
-              ? ProjectStatus.QUOTED
-              : ProjectStatus.SURVEYING,
+          status: isSurveyProjectComplete(remainingDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
         },
       })
     })
