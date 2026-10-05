@@ -223,6 +223,10 @@ Trên Swagger: **Authorize** bằng tài khoản \`WORKSHOP_FABRICATOR\` hoặc 
 - Trường \`totalDoors\` đại diện cho tổng số lượng bộ cửa của công trình.
 - Mảng \`doors\` phải chứa **chính xác số lượng object bằng với \`totalDoors\`**.
 - Mỗi object là 1 bộ cửa riêng biệt (không có trường \`quantity\`), bắt buộc phải có mã riêng (\`code\`) và biến thể quy tắc (\`variantKey\`).
+- Cửa không chia đố loại \`CASEMENT_DOOR\`/\`CASEMENT_WINDOW\`: bắt buộc truyền \`numPanels: 1\` hoặc \`2\`.
+- Cửa chia đố: truyền \`componentPanels\` gồm số cánh riêng cho mỗi component mở (ví dụ TOP/BOTTOM); component \`FIXED_WINDOW\` không khai báo số cánh.
+- Nếu tất cả component là \`FIXED_WINDOW\`, không truyền \`numPanels\` hoặc \`componentPanels\`.
+- Ví dụ \`DOOR_TRANSOM_FIX_2P\`: TOP là \`FIXED_WINDOW\`, BOTTOM là \`CASEMENT_DOOR\`; chỉ gửi \`componentPanels: [{ "position": "BOTTOM", "numPanels": 2 }]\`. Khi nhập số đo vẫn gửi phủ bì cho cả TOP và BOTTOM.
     `,
   })
   @ApiBody({
@@ -235,19 +239,22 @@ Trên Swagger: **Authorize** bằng tài khoản \`WORKSHOP_FABRICATOR\` hoặc 
             {
               code: 'D1',
               doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_TRANSOM_FIX_2P', // Key mới
-              wallNotes: 'Cửa chính phòng khách tầng 1',
+              variantKey: 'DOOR_TRANSOM_FIX_2P',
+              componentPanels: [{ position: 'BOTTOM', numPanels: 2 }],
+              wallNotes: 'TOP là FIX (không có cánh); BOTTOM là cửa đi 2 cánh',
             },
             {
               code: 'D2',
               doorType: DoorType.CASEMENT_DOOR,
               variantKey: 'DOOR_1P', // Key mới
+              numPanels: 1,
               wallNotes: 'Cửa thông phòng ngủ 1',
             },
             {
               code: 'W1',
               doorType: DoorType.CASEMENT_WINDOW,
               variantKey: 'WIN_2P_SWING', // Key mới
+              numPanels: 2,
               wallNotes: 'Cửa sổ ban công trước',
             },
           ],

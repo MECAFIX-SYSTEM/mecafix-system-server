@@ -224,12 +224,14 @@ model Door {
   variantRuleId String?
   variantRule   DoorVariantRule? @relation(fields: [variantRuleId], references: [id], onDelete: SetNull)
 
-  rawWidth       Decimal @db.Decimal(8, 2) // mm phủ bì
-  rawHeight      Decimal @db.Decimal(8, 2) // mm phủ bì
+  rawWidth              Decimal @db.Decimal(8, 2) // mm phủ bì
+  rawHeight             Decimal @db.Decimal(8, 2) // mm phủ bì
+  numPanels             Int? // Số cánh cho cửa đơn; null với cửa fix/cửa chia đố
+  componentPanels       Json? // Số cánh từng component cửa chia đố: [{ position, numPanels }]
   componentMeasurements Json? // Số đo và kích thước kính lý thuyết theo từng khoang cửa chia đố
-  quantity       Int     @default(1)
-  wallNotes      String? @db.Text
-  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  quantity              Int     @default(1)
+  wallNotes             String? @db.Text
+  hardwareConfig        Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
