@@ -19,17 +19,57 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
-import { calculateDoorAreaM2, DEFAULT_UNIT_PRICE_XINGFA_65, isSurveyDoorMeasured } from './door-measurement.utils'
+import {
+  calculateDoorAreaM2,
+  calculateProjectQuoted,
+  DEFAULT_UNIT_PRICE_XINGFA_65,
+  isSurveyDoorMeasured,
+  isSurveyProjectComplete,
+} from './door-measurement.utils'
 
 interface DoorRuleComponent {
   position: string
   doorType: DoorType
 }
 
+function readDoorRuleComponents(value: unknown): DoorRuleComponent[] {
+  if (!Array.isArray(value)) return []
+
+  return value.filter(
+    (component): component is DoorRuleComponent =>
+      typeof component === 'object' &&
+      component !== null &&
+      'position' in component &&
+      typeof component.position === 'string' &&
+      'doorType' in component &&
+      typeof component.doorType === 'string' &&
+      Object.values(DoorType).some((doorType) => doorType === component.doorType),
+  )
+}
+
 interface SubmittedComponentMeasurement {
   position: string
   rawWidth: number
   rawHeight: number
+}
+
+interface ComponentPanelCount {
+  position: string
+  numPanels: number
+}
+
+function readComponentPanelCounts(value: unknown): ComponentPanelCount[] {
+  if (!Array.isArray(value)) return []
+
+  return value.filter(
+    (item): item is ComponentPanelCount =>
+      typeof item === 'object' &&
+      item !== null &&
+      'position' in item &&
+      typeof item.position === 'string' &&
+      'numPanels' in item &&
+      (item.numPanels === 1 || item.numPanels === 2),
+  )
 }
 
 export interface DoorComponentMeasurement {
@@ -76,8 +116,30 @@ function getComponentPanelCount(variantKey: string | undefined, position: string
   if (key.includes('1P_OVER_2P')) {
     return position.toUpperCase() === 'BOTTOM' ? 2 : 1
   }
-
   return key.includes('2P') ? 2 : 1
+}
+
+function getDoorComponentPanelCount(
+  door: { numPanels?: number | null; componentPanels?: unknown; variantRule?: { variantKey: string } | null },
+  position: string,
+  doorType: DoorType,
+): number {
+  if (doorType === DoorType.FIXED_WINDOW) return 0
+
+  const componentPanels = readComponentPanelCounts(door.componentPanels)
+  const normalizedPosition = position.toUpperCase()
+  const configuredComponent = componentPanels.find(
+    (component) => component.position.toUpperCase() === normalizedPosition,
+  )
+  if (configuredComponent) return configuredComponent.numPanels
+
+  if (/^GRID[_:-]\d+$/i.test(position)) {
+    const gridPanels = componentPanels.find((component) => component.position.toUpperCase() === 'GRID')
+    if (gridPanels) return gridPanels.numPanels
+  }
+
+  if (door.numPanels === 1 || door.numPanels === 2) return door.numPanels
+  return getComponentPanelCount(door.variantRule?.variantKey, position, doorType)
 }
 
 function getComponentEnvelope(components: DoorRuleComponent[], measurements: DoorComponentMeasurement[]) {
@@ -175,7 +237,7 @@ export class DoorsService {
       system,
       dto.rawWidth,
       dto.rawHeight,
-      dto.numPanels || 1,
+      dto.numPanels ?? 1,
       customDeductions,
     )
 
@@ -216,6 +278,7 @@ export class DoorsService {
           projectId: dto.projectId,
           code: dto.code,
           doorType: dto.doorType,
+          numPanels: dto.doorType === DoorType.FIXED_WINDOW ? null : (dto.numPanels ?? 1),
           openingDirection: dto.openingDirection,
           system,
           rawWidth: new Decimal(dto.rawWidth),
@@ -246,12 +309,8 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of allDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
+      const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
+      const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
 
       // Cập nhật thông tin cho Project và chuyển sang trạng thái QUOTED
       await tx.project.update({
@@ -259,10 +318,7 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status:
-            allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured)
-              ? ProjectStatus.QUOTED
-              : ProjectStatus.SURVEYING,
+          status: isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
         },
       })
 
@@ -443,6 +499,8 @@ export class DoorsService {
     let updatedWidth = dto.rawWidth ?? Number(door.rawWidth)
     let updatedHeight = dto.rawHeight ?? Number(door.rawHeight)
     const updatedType = dto.doorType ?? door.doorType
+    const updatedNumPanels =
+      dto.numPanels ?? door.numPanels ?? getComponentPanelCount(door.variantRule?.variantKey, 'SINGLE', updatedType)
     const updatedQty = dto.quantity ?? door.quantity
     const updatedDirection = dto.openingDirection ?? door.openingDirection
     const dimensionsChanged =
@@ -456,14 +514,20 @@ export class DoorsService {
     const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
     const customDeductions = this.getCustomDeductions(system, door.project.customConfig, updatedType)
 
-    const ruleComponents = Array.isArray(door.variantRule?.components)
-      ? (door.variantRule.components as unknown as DoorRuleComponent[])
-      : []
+    const ruleComponents = readDoorRuleComponents(door.variantRule?.components)
     const components = ruleComponents.length > 0 ? ruleComponents : [{ position: 'SINGLE', doorType: updatedType }]
     const gridComponent = components.find((component) => component.position.toUpperCase() === 'GRID')
     const fixedComponents = components.filter((component) => component.position.toUpperCase() !== 'GRID')
     const usesMultipleComponents =
       (door.variantRule?.requiresMullionDimension ?? false) || components.length > 1 || gridComponent !== undefined
+    if (usesMultipleComponents && dto.numPanels !== undefined) {
+      throw new BadRequestException(
+        'Cửa chia đố dùng số cánh đã khai báo theo từng component trong preset-doors; không gửi numPanels chung.',
+      )
+    }
+    if (updatedType === DoorType.FIXED_WINDOW && dto.numPanels !== undefined) {
+      throw new BadRequestException('FIXED_WINDOW không có cánh, không truyền numPanels.')
+    }
     if (dto.componentMeasurements && (dto.rawWidth !== undefined || dto.rawHeight !== undefined)) {
       throw new BadRequestException('Gửi componentMeasurements hoặc rawWidth/rawHeight, không gửi cả hai')
     }
@@ -521,9 +585,9 @@ export class DoorsService {
         system,
         measurement.rawWidth,
         measurement.rawHeight,
-        components.length === 1 && dto.numPanels !== undefined
-          ? dto.numPanels
-          : getComponentPanelCount(door.variantRule?.variantKey, component.position, component.doorType),
+        usesMultipleComponents
+          ? getDoorComponentPanelCount(door, component.position, component.doorType)
+          : updatedNumPanels,
         this.getCustomDeductions(system, door.project.customConfig, component.doorType),
       )
 
@@ -607,6 +671,7 @@ export class DoorsService {
         data: {
           ...(dto.code && { code: dto.code }),
           doorType: updatedType,
+          numPanels: usesMultipleComponents || updatedType === DoorType.FIXED_WINDOW ? null : updatedNumPanels,
           openingDirection: updatedDirection,
           rawWidth: new Decimal(updatedWidth),
           rawHeight: new Decimal(updatedHeight),
@@ -640,14 +705,9 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of allDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
-      const projectStatus =
-        allDoors.length > 0 && allDoors.every(isSurveyDoorMeasured) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
+      const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
+      const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
+      const projectStatus = isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
 
       await tx.project.update({
         where: { id: door.projectId },
@@ -718,9 +778,7 @@ export class DoorsService {
     let warning: string | undefined
     const componentMeasurements = readComponentMeasurements(door.componentMeasurements)
     let updated: Awaited<ReturnType<typeof this.prisma.door.update>>
-    const variantComponents = Array.isArray(door.variantRule?.components)
-      ? (door.variantRule.components as unknown as DoorRuleComponent[])
-      : []
+    const variantComponents = readDoorRuleComponents(door.variantRule?.components)
     const requiresComponentGlass =
       (door.variantRule?.requiresMullionDimension ?? false) ||
       variantComponents.length > 1 ||
@@ -887,22 +945,18 @@ export class DoorsService {
         include: { variantRule: true },
       })
 
-      let totalProjectArea = 0
-      for (const d of remainingDoors) {
-        totalProjectArea += calculateDoorAreaM2(d) * d.quantity
-      }
-
-      const totalQuotedPrice = Math.round(totalProjectArea * unitPrice)
+      const totalProjectArea = remainingDoors.reduce(
+        (area, item) => area + calculateDoorAreaM2(item) * item.quantity,
+        0,
+      )
+      const totalQuotedPrice = calculateProjectQuoted(remainingDoors, unitPrice)
 
       await tx.project.update({
         where: { id: door.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status:
-            remainingDoors.length > 0 && remainingDoors.every(isSurveyDoorMeasured)
-              ? ProjectStatus.QUOTED
-              : ProjectStatus.SURVEYING,
+          status: isSurveyProjectComplete(remainingDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
         },
       })
     })
@@ -973,13 +1027,58 @@ export class DoorsService {
       // Kiểm tra tương thích doorType:
       // 1. Nếu rule có doorType riêng (cửa đơn) -> Phải khớp chính xác
       // Xóa logic kiểm tra rule.doorType cũ, thay bằng kiểm tra trực tiếp trong mảng components
-      const componentTypes = Array.isArray(rule.components)
-        ? (rule.components as Array<{ doorType: string }>).map((c) => c.doorType)
-        : []
+      const components = readDoorRuleComponents(rule.components)
+      const componentTypes = components.map((component) => component.doorType)
 
       if (!componentTypes.includes(item.doorType)) {
         throw new BadRequestException(
           `Bộ cửa '${item.code}': Loại cửa '${item.doorType}' không tồn tại trong cấu trúc thành phần của biến thể '${rule.name}'!`,
+        )
+      }
+
+      const hasGridComponent = components.some((component) => component.position.toUpperCase() === 'GRID')
+      const isSplitDoor = rule.requiresMullionDimension || components.length > 1 || hasGridComponent
+      const movingPositions = components
+        .filter(
+          (component) =>
+            component.doorType === DoorType.CASEMENT_DOOR || component.doorType === DoorType.CASEMENT_WINDOW,
+        )
+        .map((component) => component.position.toUpperCase())
+
+      if (movingPositions.length === 0) {
+        if (item.numPanels !== undefined || (item.componentPanels?.length ?? 0) > 0) {
+          throw new BadRequestException(`Bộ cửa '${item.code}': FIXED_WINDOW không có cánh, không khai báo số cánh.`)
+        }
+        continue
+      }
+
+      if (!isSplitDoor) {
+        if (item.numPanels !== 1 && item.numPanels !== 2) {
+          throw new BadRequestException(`Bộ cửa '${item.code}': numPanels bắt buộc là 1 hoặc 2 cho cửa không chia đố.`)
+        }
+        if ((item.componentPanels?.length ?? 0) > 0) {
+          throw new BadRequestException(`Bộ cửa '${item.code}': componentPanels chỉ dùng cho cửa chia đố.`)
+        }
+        continue
+      }
+
+      if (item.numPanels !== undefined) {
+        throw new BadRequestException(
+          `Bộ cửa '${item.code}': cửa chia đố phải khai báo số cánh bằng componentPanels, không dùng numPanels chung.`,
+        )
+      }
+
+      const panelEntries = item.componentPanels ?? []
+      const normalizedPositions = panelEntries.map((entry) => entry.position.trim().toUpperCase())
+      if (new Set(normalizedPositions).size !== normalizedPositions.length) {
+        throw new BadRequestException(`Bộ cửa '${item.code}': position trong componentPanels bị trùng.`)
+      }
+      if (
+        normalizedPositions.some((position) => !movingPositions.includes(position)) ||
+        movingPositions.some((position) => !normalizedPositions.includes(position))
+      ) {
+        throw new BadRequestException(
+          `Bộ cửa '${item.code}': componentPanels phải khai báo đúng các vị trí cửa mở: ${movingPositions.join(', ')}. Không khai báo component FIXED_WINDOW.`,
         )
       }
     }
@@ -997,6 +1096,17 @@ export class DoorsService {
           projectId,
           code: d.code.trim().toUpperCase(),
           doorType: d.doorType,
+          numPanels: d.componentPanels?.length
+            ? null
+            : d.doorType === DoorType.FIXED_WINDOW
+              ? null
+              : (d.numPanels ?? null),
+          componentPanels: d.componentPanels?.length
+            ? d.componentPanels.map((component) => ({
+                position: component.position.trim().toUpperCase(),
+                numPanels: component.numPanels,
+              }))
+            : undefined,
           variantRuleId: matchedRule.id,
           system: project.system,
           glassType: project.glassType,
@@ -1191,17 +1301,11 @@ export class DoorsService {
               instructions: door.variantRule.ruleDescription,
               formGuide: door.variantRule.surveyorFormGuide,
               requiresMullionDimension: door.variantRule.requiresMullionDimension,
-              components: Array.isArray(door.variantRule.components)
-                ? (door.variantRule.components as unknown as DoorRuleComponent[]).map((component) => ({
-                    ...component,
-                    allowsMultipleMeasurements: component.position.toUpperCase() === 'GRID',
-                    numPanels: getComponentPanelCount(
-                      door.variantRule!.variantKey,
-                      component.position,
-                      component.doorType,
-                    ),
-                  }))
-                : [],
+              components: readDoorRuleComponents(door.variantRule.components).map((component) => ({
+                ...component,
+                allowsMultipleMeasurements: component.position.toUpperCase() === 'GRID',
+                numPanels: getDoorComponentPanelCount(door, component.position, component.doorType),
+              })),
             }
           : null,
       })),

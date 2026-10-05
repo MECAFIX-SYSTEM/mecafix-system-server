@@ -39,6 +39,8 @@ describe('ProjectsService', () => {
       mockPrisma.project.findMany.mockResolvedValue([
         {
           id: 'project-1',
+          status: ProjectStatus.SURVEYING,
+          unitPricePerM2: 2500000,
           totalAreaM2: 99,
           doors: [
             {
@@ -61,7 +63,10 @@ describe('ProjectsService', () => {
       await expect(service.findAll()).resolves.toEqual([
         {
           id: 'project-1',
+          status: ProjectStatus.QUOTED,
+          totalQuoted: 6250000,
           totalAreaM2: 2.5,
+          unitPricePerM2: 2500000,
           _count: { doors: 2, tasks: 0 },
         },
       ])
@@ -74,8 +79,23 @@ describe('ProjectsService', () => {
                 rawHeight: true,
                 quantity: true,
                 componentMeasurements: true,
+                variantRule: {
+                  select: {
+                    requiresMullionDimension: true,
+                    components: true,
+                  },
+                },
               },
             },
+          }),
+        }),
+      )
+      expect(mockPrisma.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: expect.objectContaining({
+            status: ProjectStatus.QUOTED,
+            totalQuoted: expect.any(Object),
           }),
         }),
       )
@@ -159,9 +179,15 @@ describe('ProjectsService', () => {
         clientName: 'Test Client',
         clientPhone: '0900000000',
         clientAddress: 'Test address',
-        status: ProjectStatus.QUOTED,
+        status: ProjectStatus.SURVEYING,
         createdAt: new Date('2026-10-01T00:00:00.000Z'),
         updatedAt: new Date('2026-10-02T00:00:00.000Z'),
+        assignedTo: {
+          id: 'surveyor-1',
+          fullName: 'Nguyen Van A',
+          phone: '0900000000',
+          role: UserRole.SURVEYOR,
+        },
         unitPricePerM2: 2500000,
         totalAreaM2: 3.118878,
         totalQuoted: 6048000,
@@ -233,6 +259,12 @@ describe('ProjectsService', () => {
         clientPhone: '0900000000',
         clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        assignedSurveyor: {
+          id: 'surveyor-1',
+          fullName: 'Nguyen Van A',
+          phone: '0900000000',
+          role: UserRole.SURVEYOR,
+        },
         createdAt: new Date('2026-10-01T00:00:00.000Z'),
         updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         doors: [
@@ -288,6 +320,7 @@ describe('ProjectsService', () => {
           },
         ],
         totalAreaM2: 3.118878,
+        totalQuoted: 7797195,
         totalProjectPrice: 7797195,
       })
       expect(mockPrisma.project.findUnique).toHaveBeenCalledWith(
@@ -300,6 +333,14 @@ describe('ProjectsService', () => {
             clientAddress: true,
             createdAt: true,
             updatedAt: true,
+            assignedTo: {
+              select: {
+                id: true,
+                fullName: true,
+                phone: true,
+                role: true,
+              },
+            },
             doors: expect.objectContaining({
               select: expect.objectContaining({
                 rawWidth: true,
@@ -316,6 +357,16 @@ describe('ProjectsService', () => {
                 },
               }),
             }),
+          }),
+        }),
+      )
+      expect(mockPrisma.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: expect.objectContaining({
+            status: ProjectStatus.QUOTED,
+            totalAreaM2: expect.any(Object),
+            totalQuoted: expect.any(Object),
           }),
         }),
       )
