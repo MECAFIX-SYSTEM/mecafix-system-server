@@ -219,6 +219,14 @@ export class ProjectsService {
         totalAreaM2: true,
         totalQuoted: true,
         unitPricePerM2: true,
+        assignedTo: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            role: true,
+          },
+        },
         doors: {
           select: {
             id: true,
@@ -334,6 +342,7 @@ export class ProjectsService {
       clientPhone: project.clientPhone,
       clientAddress: project.clientAddress,
       status,
+      assignedSurveyor: project.assignedTo,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       doors,
