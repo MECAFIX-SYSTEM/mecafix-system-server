@@ -9,9 +9,32 @@ import {
   ValidateNested,
   Min,
   ArrayMinSize,
+  IsInt,
+  Max,
 } from 'class-validator'
 import { Type } from 'class-transformer'
 import { DoorType } from '@prisma/client'
+
+export class PresetDoorComponentPanelsDto {
+  @ApiProperty({
+    example: 'TOP',
+    description: 'Vị trí component trong variant; với GRID dùng vị trí GRID',
+  })
+  @IsString()
+  @IsNotEmpty()
+  position: string
+
+  @ApiProperty({
+    enum: [1, 2],
+    example: 2,
+    description: 'Số cánh của component cửa đi/cửa sổ mở',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2)
+  numPanels: number
+}
 
 export class PresetDoorItemDto {
   @ApiProperty({
@@ -30,6 +53,30 @@ export class PresetDoorItemDto {
   @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
   @IsNotEmpty({ message: 'doorType không được để trống' })
   doorType: DoorType
+
+  @ApiPropertyOptional({
+    enum: [1, 2],
+    example: 1,
+    description:
+      'Dùng cho cửa không chia đố CASEMENT_DOOR/CASEMENT_WINDOW. Với cửa chia đố, truyền componentPanels thay vào đó. Không dùng cho FIXED_WINDOW.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'numPanels phải là số nguyên' })
+  @Min(1, { message: 'numPanels phải là 1 hoặc 2' })
+  @Max(2, { message: 'numPanels phải là 1 hoặc 2' })
+  numPanels?: number
+
+  @ApiPropertyOptional({
+    type: [PresetDoorComponentPanelsDto],
+    description:
+      'Dùng cho cửa chia đố: khai báo số cánh riêng theo position của từng component cửa đi/cửa sổ mở. Không khai báo component FIXED_WINDOW.',
+  })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PresetDoorComponentPanelsDto)
+  @IsOptional()
+  componentPanels?: PresetDoorComponentPanelsDto[]
 
   @ApiProperty({
     example: 'DOOR_TRANSOM_FIX_2P', // <--- Cập nhật key chuẩn mới theo allVariantRules-final.json

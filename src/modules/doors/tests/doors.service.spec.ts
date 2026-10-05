@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
-import { DoorType, ProjectStatus, UserRole } from '@prisma/client'
+import { AluminumSystem, DoorType, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { PrismaService } from '../../../database/prisma.service'
 import { DoorsService } from '../doors.service'
 
@@ -64,6 +64,8 @@ describe('DoorsService', () => {
     door: {
       update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
       findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      deleteMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      createMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     },
     project: {
       update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -78,6 +80,9 @@ describe('DoorsService', () => {
     },
     project: {
       findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    },
+    doorVariantRule: {
+      findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     },
     aluminumProfile: {
       findFirst: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -159,6 +164,94 @@ describe('DoorsService', () => {
           }),
         }),
       )
+    })
+  })
+
+  describe('presetDoors', () => {
+    const project = {
+      id: 'project-1',
+      status: ProjectStatus.SURVEYING,
+      system: AluminumSystem.XINGFA_65,
+      glassType: GlassType.TEMPERED_8MM,
+    }
+
+    it('requires panel count for a single casement door', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue(project)
+      mockPrisma.doorVariantRule.findMany.mockResolvedValue([
+        {
+          id: 'rule-1',
+          variantKey: 'WIN_SWING',
+          name: 'Cửa sổ mở',
+          requiresMullionDimension: false,
+          components: [{ position: 'SINGLE', doorType: DoorType.CASEMENT_WINDOW }],
+        },
+      ])
+
+      await expect(
+        service.presetDoors(
+          'project-1',
+          {
+            totalDoors: 1,
+            doors: [{ code: 'W1', doorType: DoorType.CASEMENT_WINDOW, variantKey: 'WIN_SWING' }],
+          },
+          'owner-1',
+        ),
+      ).rejects.toThrow('numPanels bắt buộc là 1 hoặc 2')
+
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled()
+    })
+
+    it('persists panel counts per opening component and omits fixed components', async () => {
+      mockPrisma.project.findUnique.mockResolvedValue(project)
+      mockPrisma.doorVariantRule.findMany.mockResolvedValue([
+        {
+          id: 'rule-1',
+          variantKey: 'DOOR_SPLIT',
+          name: 'Cửa chia đố',
+          requiresMullionDimension: true,
+          components: [
+            { position: 'TOP', doorType: DoorType.FIXED_WINDOW },
+            { position: 'BOTTOM', doorType: DoorType.CASEMENT_DOOR },
+            { position: 'SIDE', doorType: DoorType.CASEMENT_WINDOW },
+          ],
+        },
+      ])
+      mockTransaction.door.deleteMany.mockResolvedValue({})
+      mockTransaction.door.createMany.mockResolvedValue({ count: 1 })
+      mockTransaction.door.findMany.mockResolvedValue([])
+      mockTransaction.project.update.mockResolvedValue({})
+      mockPrisma.auditLog.create.mockResolvedValue({})
+
+      await service.presetDoors(
+        'project-1',
+        {
+          totalDoors: 1,
+          doors: [
+            {
+              code: 'D1',
+              doorType: DoorType.CASEMENT_DOOR,
+              variantKey: 'DOOR_SPLIT',
+              componentPanels: [
+                { position: 'bottom', numPanels: 1 },
+                { position: 'SIDE', numPanels: 2 },
+              ],
+            },
+          ],
+        },
+        'owner-1',
+      )
+
+      expect(mockTransaction.door.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            numPanels: null,
+            componentPanels: [
+              { position: 'BOTTOM', numPanels: 1 },
+              { position: 'SIDE', numPanels: 2 },
+            ],
+          }),
+        ],
+      })
     })
   })
 
@@ -294,6 +387,150 @@ describe('DoorsService', () => {
         unitPricePerM2: 2500000,
         totalDoorPrice: 6400000,
       })
+    })
+
+    it('uses the saved panel count separately for each split-door component', async () => {
+      const splitDoor = {
+        ...savedDoor,
+        doorType: DoorType.CASEMENT_WINDOW,
+        numPanels: null,
+        componentPanels: [
+          { position: 'TOP', numPanels: 1 },
+          { position: 'BOTTOM', numPanels: 2 },
+        ],
+        componentMeasurements: null,
+        variantRule: {
+          variantKey: 'WINDOW_SPLIT',
+          requiresMullionDimension: true,
+          components: [
+            { position: 'TOP', doorType: DoorType.CASEMENT_WINDOW },
+            { position: 'BOTTOM', doorType: DoorType.CASEMENT_WINDOW },
+          ],
+        },
+      }
+      mockPrisma.door.findUnique.mockResolvedValue(splitDoor)
+      mockPrisma.aluminumProfile.findFirst.mockResolvedValue({ id: 'profile-1' })
+      mockTransaction.doorCutItem.deleteMany.mockResolvedValue({})
+      mockTransaction.door.update.mockImplementation((args: unknown) =>
+        Promise.resolve({ ...splitDoor, ...(args as { data: object }).data }),
+      )
+      mockTransaction.door.findMany.mockResolvedValue([
+        {
+          rawWidth: 800,
+          rawHeight: 2000,
+          quantity: 1,
+          componentMeasurements: [
+            {
+              position: 'TOP',
+              doorType: DoorType.CASEMENT_WINDOW,
+              rawWidth: 800,
+              rawHeight: 800,
+              glassWidthTheory: 622,
+              glassHeightTheory: 622,
+            },
+            {
+              position: 'BOTTOM',
+              doorType: DoorType.CASEMENT_WINDOW,
+              rawWidth: 800,
+              rawHeight: 1200,
+              glassWidthTheory: 243,
+              glassHeightTheory: 1022,
+            },
+          ],
+        },
+      ])
+      mockTransaction.project.update.mockResolvedValue({})
+      mockPrisma.auditLog.create.mockResolvedValue({})
+
+      await service.update(
+        'door-1',
+        {
+          componentMeasurements: [
+            { position: 'TOP', rawWidth: 800, rawHeight: 800 },
+            { position: 'BOTTOM', rawWidth: 800, rawHeight: 1200 },
+          ],
+        },
+        'surveyor-1',
+        UserRole.SURVEYOR,
+      )
+
+      expect(mockTransaction.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            componentMeasurements: [
+              expect.objectContaining({ position: 'TOP', glassWidthTheory: 622 }),
+              expect.objectContaining({ position: 'BOTTOM', glassWidthTheory: 243 }),
+            ],
+          }),
+        }),
+      )
+    })
+
+    it('calculates a fixed transom and a two-panel door leaf with their own formulas', async () => {
+      const splitDoor = {
+        ...savedDoor,
+        doorType: DoorType.CASEMENT_DOOR,
+        numPanels: null,
+        componentPanels: [{ position: 'BOTTOM', numPanels: 2 }],
+        componentMeasurements: null,
+        variantRule: {
+          variantKey: 'DOOR_TRANSOM_FIX_2P',
+          requiresMullionDimension: true,
+          components: [
+            { position: 'TOP', doorType: DoorType.FIXED_WINDOW },
+            { position: 'BOTTOM', doorType: DoorType.CASEMENT_DOOR },
+          ],
+        },
+      }
+      mockPrisma.door.findUnique.mockResolvedValue(splitDoor)
+      mockPrisma.aluminumProfile.findFirst.mockResolvedValue({ id: 'profile-1' })
+      mockTransaction.doorCutItem.deleteMany.mockResolvedValue({})
+      mockTransaction.door.update.mockImplementation((args: unknown) =>
+        Promise.resolve({ ...splitDoor, ...(args as { data: object }).data }),
+      )
+      mockTransaction.door.findMany.mockResolvedValue([
+        {
+          rawWidth: 1200,
+          rawHeight: 2300,
+          quantity: 1,
+          componentMeasurements: [],
+        },
+      ])
+      mockTransaction.project.update.mockResolvedValue({})
+      mockPrisma.auditLog.create.mockResolvedValue({})
+
+      await service.update(
+        'door-1',
+        {
+          componentMeasurements: [
+            { position: 'TOP', rawWidth: 1200, rawHeight: 500 },
+            { position: 'BOTTOM', rawWidth: 1200, rawHeight: 1800 },
+          ],
+        },
+        'surveyor-1',
+        UserRole.SURVEYOR,
+      )
+
+      expect(mockTransaction.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            componentMeasurements: [
+              expect.objectContaining({
+                position: 'TOP',
+                doorType: DoorType.FIXED_WINDOW,
+                glassWidthTheory: 1128,
+                glassHeightTheory: 428,
+              }),
+              expect.objectContaining({
+                position: 'BOTTOM',
+                doorType: DoorType.CASEMENT_DOOR,
+                glassWidthTheory: 969,
+                glassHeightTheory: 1605,
+              }),
+            ],
+          }),
+        }),
+      )
     })
 
     it('giữ SURVEYING nếu vẫn còn cửa khác chưa đo đủ', async () => {
