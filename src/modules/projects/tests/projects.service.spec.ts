@@ -182,6 +182,12 @@ describe('ProjectsService', () => {
         status: ProjectStatus.SURVEYING,
         createdAt: new Date('2026-10-01T00:00:00.000Z'),
         updatedAt: new Date('2026-10-02T00:00:00.000Z'),
+        assignedTo: {
+          id: 'surveyor-1',
+          fullName: 'Nguyen Van A',
+          phone: '0900000000',
+          role: UserRole.SURVEYOR,
+        },
         unitPricePerM2: 2500000,
         totalAreaM2: 3.118878,
         totalQuoted: 6048000,
@@ -253,6 +259,12 @@ describe('ProjectsService', () => {
         clientPhone: '0900000000',
         clientAddress: 'Test address',
         status: ProjectStatus.QUOTED,
+        assignedSurveyor: {
+          id: 'surveyor-1',
+          fullName: 'Nguyen Van A',
+          phone: '0900000000',
+          role: UserRole.SURVEYOR,
+        },
         createdAt: new Date('2026-10-01T00:00:00.000Z'),
         updatedAt: new Date('2026-10-02T00:00:00.000Z'),
         doors: [
@@ -321,6 +333,14 @@ describe('ProjectsService', () => {
             clientAddress: true,
             createdAt: true,
             updatedAt: true,
+            assignedTo: {
+              select: {
+                id: true,
+                fullName: true,
+                phone: true,
+                role: true,
+              },
+            },
             doors: expect.objectContaining({
               select: expect.objectContaining({
                 rawWidth: true,
