@@ -8,6 +8,16 @@ import { ProjectsService } from '../projects.service'
 describe('ProjectsService', () => {
   let service: ProjectsService
 
+  const mockTransaction = {
+    project: {
+      findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    },
+    auditLog: {
+      create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    },
+  }
+
   const mockPrisma = {
     project: {
       findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -17,6 +27,9 @@ describe('ProjectsService', () => {
     auditLog: {
       create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     },
+    $transaction: jest.fn(async (callback: (tx: typeof mockTransaction) => Promise<unknown>) =>
+      callback(mockTransaction),
+    ),
   }
 
   beforeEach(async () => {
@@ -370,6 +383,126 @@ describe('ProjectsService', () => {
           }),
         }),
       )
+    })
+  })
+
+  describe('updateUnitPrice', () => {
+    it('updates project-specific unit price and recalculates the final quote', async () => {
+      mockTransaction.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.QUOTED,
+        unitPricePerM2: 2500000,
+        doors: [
+          {
+            rawWidth: 1000,
+            rawHeight: 1000,
+            quantity: 2,
+            componentMeasurements: [{ position: 'SINGLE', rawWidth: 1000, rawHeight: 1000 }],
+            variantRule: {
+              requiresMullionDimension: false,
+              components: [{ position: 'SINGLE', doorType: 'CASEMENT_DOOR' }],
+            },
+          },
+          {
+            rawWidth: 500,
+            rawHeight: 1000,
+            quantity: 1,
+            componentMeasurements: [{ position: 'SINGLE', rawWidth: 500, rawHeight: 1000 }],
+            variantRule: {
+              requiresMullionDimension: false,
+              components: [{ position: 'SINGLE', doorType: 'CASEMENT_WINDOW' }],
+            },
+          },
+        ],
+      })
+      mockTransaction.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.QUOTED,
+        unitPricePerM2: 2200000,
+        totalAreaM2: 2.5,
+        totalQuoted: 5500000,
+      })
+      mockTransaction.auditLog.create.mockResolvedValue({})
+
+      await expect(service.updateUnitPrice('project-1', { unitPricePerM2: 2200000 }, 'owner-1')).resolves.toEqual({
+        message: 'Đã cập nhật đơn giá và tính lại báo giá cho dự án',
+        project: {
+          id: 'project-1',
+          code: 'PRJ-001',
+          status: ProjectStatus.QUOTED,
+          unitPricePerM2: 2200000,
+          totalAreaM2: 2.5,
+          totalQuoted: 5500000,
+        },
+      })
+
+      expect(mockTransaction.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: expect.objectContaining({
+            unitPricePerM2: expect.any(Object),
+            totalAreaM2: expect.any(Object),
+            totalQuoted: expect.any(Object),
+          }),
+        }),
+      )
+      expect(mockTransaction.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: 'owner-1',
+            action: 'UPDATE_PROJECT_UNIT_PRICE',
+            targetId: 'project-1',
+            metaData: expect.objectContaining({
+              oldUnitPricePerM2: 2500000,
+              newUnitPricePerM2: 2200000,
+              totalAreaM2: 2.5,
+              totalQuoted: 5500000,
+            }),
+          }),
+        }),
+      )
+    })
+
+    it('rejects quote adjustment until survey is complete and project is quoted', async () => {
+      mockTransaction.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.SURVEYING,
+        unitPricePerM2: 2500000,
+        doors: [],
+      })
+
+      await expect(service.updateUnitPrice('project-1', { unitPricePerM2: 2200000 }, 'owner-1')).rejects.toThrow(
+        'Chỉ được điều chỉnh đơn giá',
+      )
+
+      expect(mockTransaction.project.update).not.toHaveBeenCalled()
+      expect(mockTransaction.auditLog.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects a quoted project if any door is still unmeasured', async () => {
+      mockTransaction.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        status: ProjectStatus.QUOTED,
+        unitPricePerM2: 2500000,
+        doors: [
+          {
+            rawWidth: 0,
+            rawHeight: 0,
+            quantity: 1,
+            componentMeasurements: null,
+            variantRule: {
+              requiresMullionDimension: false,
+              components: [{ position: 'SINGLE', doorType: 'CASEMENT_DOOR' }],
+            },
+          },
+        ],
+      })
+
+      await expect(service.updateUnitPrice('project-1', { unitPricePerM2: 2200000 }, 'owner-1')).rejects.toThrow(
+        'còn bộ cửa chưa nhập đủ số đo',
+      )
+      expect(mockTransaction.project.update).not.toHaveBeenCalled()
     })
   })
 
