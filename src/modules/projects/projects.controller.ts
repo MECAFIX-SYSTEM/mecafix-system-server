@@ -6,6 +6,7 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
+import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -137,6 +138,32 @@ export class ProjectsController {
   @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
   async assignSurveyor(@Param('id') id: string, @Body() dto: AssignSurveyorDto, @CurrentUser() user: User) {
     return this.projectsService.assignSurveyor(id, dto, user.id)
+  }
+
+  @Patch(':id/unit-price')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Điều chỉnh đơn giá cuối cùng cho dự án đã khảo sát',
+    description: `
+Chỉ dùng sau khi toàn bộ bộ cửa đã được đo và dự án ở trạng thái \`QUOTED\`, trước khi duyệt kỹ thuật/sản xuất.
+
+Đơn giá mới áp dụng riêng cho dự án này. Hệ thống giữ nguyên số đo, tính lại giá của từng cửa theo diện tích phủ bì × \`unitPricePerM2\` × số lượng, rồi cập nhật \`totalAreaM2\` và \`totalQuoted\`. Có thể gọi lại endpoint này khi dự án vẫn ở \`QUOTED\`; mọi lần thay đổi được ghi audit log.
+
+Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá chi tiết mới nhất.
+    `,
+  })
+  @ApiBody({
+    type: UpdateProjectUnitPriceDto,
+    examples: {
+      'Giá ưu đãi riêng cho khách quen': {
+        value: { unitPricePerM2: 2200000 },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã cập nhật đơn giá và tính lại tổng báo giá' })
+  @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
+  async updateUnitPrice(@Param('id') id: string, @Body() dto: UpdateProjectUnitPriceDto, @CurrentUser() user: User) {
+    return this.projectsService.updateUnitPrice(id, dto, user.id)
   }
 
   @Patch(':id/approve-technical')
