@@ -4,7 +4,6 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
-import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
@@ -571,59 +570,6 @@ export class ProjectsService {
         },
       }
     })
-  }
-
-  /**
-   * [Chốt chặn Luồng 1] Phê duyệt kỹ thuật & Phát lệnh đưa vào sản xuất
-   */
-  async approveTechnical(id: string, dto: ApproveTechnicalDto, userId: string) {
-    const project = await this.prisma.project.findUnique({
-      where: { id },
-      include: { doors: { include: { variantRule: true } } },
-    })
-
-    if (!project) {
-      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-    }
-
-    if (project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Chỉ được duyệt kỹ thuật sau khi khảo sát đủ cửa và hệ thống đã sinh báo giá.')
-    }
-
-    if (project.doors.length === 0) {
-      throw new BadRequestException(
-        'Công trình chưa có bộ cửa nào được bóc tách kỹ thuật. Không thể phát lệnh sản xuất!',
-      )
-    }
-
-    const unmeasuredDoors = project.doors.filter((door) => !isSurveyDoorMeasured(door))
-    if (unmeasuredDoors.length > 0) {
-      throw new BadRequestException(
-        `Còn ${unmeasuredDoors.length} bộ cửa chưa có đủ số đo. Không thể phát lệnh sản xuất.`,
-      )
-    }
-
-    const updated = await this.prisma.project.update({
-      where: { id },
-      data: {
-        status: ProjectStatus.PRODUCTION_CONFIRMED,
-      },
-    })
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'APPROVE_TECHNICAL_AND_START_PRODUCTION',
-        targetEntity: 'Project',
-        targetId: id,
-        metaData: {
-          note: dto.technicalNote || 'Đã duyệt kích thước và phương án kỹ thuật',
-          totalDoors: project.doors.length,
-        },
-      },
-    })
-
-    return updated
   }
 
   /**

@@ -4,7 +4,6 @@ import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
-import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
@@ -164,18 +163,6 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
   async updateUnitPrice(@Param('id') id: string, @Body() dto: UpdateProjectUnitPriceDto, @CurrentUser() user: User) {
     return this.projectsService.updateUnitPrice(id, dto, user.id)
-  }
-
-  @Patch(':id/approve-technical')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG / KỸ THUẬT TRƯỞNG] Duyệt hồ sơ kỹ thuật & Phát lệnh sản xuất',
-    description:
-      'Chỉ duyệt khi dự án đã ở QUOTED (mọi bộ cửa đã đo đủ và hệ thống đã tính tổng diện tích/giá). Chủ xưởng kiểm tra hồ sơ rồi bấm duyệt để chuyển sang PRODUCTION_CONFIRMED. Không thể bỏ qua bước khảo sát bằng API cập nhật trạng thái.',
-  })
-  @ApiResponse({ status: 200, type: ProjectResponseDto })
-  async approveTechnical(@Param('id') id: string, @Body() dto: ApproveTechnicalDto, @CurrentUser() user: User) {
-    return this.projectsService.approveTechnical(id, dto, user.id)
   }
 
   @Patch(':id/status')

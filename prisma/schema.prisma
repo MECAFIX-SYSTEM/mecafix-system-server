@@ -127,18 +127,6 @@ model AluminumProfile {
   @@index([system])
 }
 
-model HardwareItem {
-  id           String  @id @default(uuid())
-  sku          String  @unique // KINLONG-4D, DRAHO-LOCK...
-  name         String
-  category     String // Bản lề, Khóa, Tay nắm, Ke góc, Gioăng, Keo
-  unit         String // Cái, Bộ, Mét, Chai
-  costPrice    Decimal @db.Decimal(12, 2)
-  sellingPrice Decimal @db.Decimal(12, 2)
-
-  @@index([category])
-}
-
 // =========================================================================
 // 3. PROJECT & DOORS (Hồ sơ công trình & Chi tiết bóc tách)
 // =========================================================================
@@ -236,10 +224,6 @@ model Door {
   glassType         GlassType
   glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
   glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
-  glassActualW      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  glassActualH      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  isGlassVerified   Boolean   @default(false) // Thợ xưởng chốt
-  glassVerifiedAt   DateTime?
 
   createdAt DateTime @default(now())
 

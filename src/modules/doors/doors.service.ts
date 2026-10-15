@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/restrict-template-expressions */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
@@ -13,7 +12,6 @@ import {
 import { PrismaService } from '../../database/prisma.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
-import { VerifyGlassDto } from './dto/verify-glass.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
@@ -79,8 +77,6 @@ export interface DoorComponentMeasurement {
   rawHeight: number
   glassWidthTheory: number
   glassHeightTheory: number
-  glassActualW?: number
-  glassActualH?: number
 }
 
 function readComponentMeasurements(value: unknown): DoorComponentMeasurement[] {
@@ -288,7 +284,6 @@ export class DoorsService {
           glassType,
           glassWidthTheory: new Decimal(calc.glassWidthTheory),
           glassHeightTheory: new Decimal(calc.glassHeightTheory),
-          isGlassVerified: false,
           doorCutItems: {
             create: calc.cutItems.map((item) => ({
               profileId: profile.id,
@@ -503,12 +498,6 @@ export class DoorsService {
       dto.numPanels ?? door.numPanels ?? getComponentPanelCount(door.variantRule?.variantKey, 'SINGLE', updatedType)
     const updatedQty = dto.quantity ?? door.quantity
     const updatedDirection = dto.openingDirection ?? door.openingDirection
-    const dimensionsChanged =
-      dto.rawWidth !== undefined ||
-      dto.rawHeight !== undefined ||
-      dto.componentMeasurements !== undefined ||
-      dto.doorType !== undefined ||
-      dto.numPanels !== undefined
 
     const system = door.system
     const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
@@ -678,12 +667,6 @@ export class DoorsService {
           quantity: updatedQty,
           ...(dto.wallNotes !== undefined && { wallNotes: dto.wallNotes }),
           ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
-          ...(dimensionsChanged && {
-            glassActualW: null,
-            glassActualH: null,
-            isGlassVerified: false,
-            glassVerifiedAt: null,
-          }),
           glassWidthTheory: new Decimal(glassWidthTheory),
           glassHeightTheory: new Decimal(glassHeightTheory),
           doorCutItems: {
@@ -759,162 +742,6 @@ export class DoorsService {
         unitPricePerM2: unitPrice,
         totalDoorPrice: Math.round(exactAreaM2 * unitPrice * updatedQty),
       },
-    }
-  }
-
-  /**
-   * Chốt chặn lọt lòng kính thực tế
-   */
-  async verifyGlass(id: string, dto: VerifyGlassDto, userId: string) {
-    const door = await this.prisma.door.findUnique({
-      where: { id },
-      include: { project: true, variantRule: true },
-    })
-
-    if (!door) {
-      throw new NotFoundException('Không tìm thấy bộ cửa')
-    }
-
-    let warning: string | undefined
-    const componentMeasurements = readComponentMeasurements(door.componentMeasurements)
-    let updated: Awaited<ReturnType<typeof this.prisma.door.update>>
-    const variantComponents = readDoorRuleComponents(door.variantRule?.components)
-    const requiresComponentGlass =
-      (door.variantRule?.requiresMullionDimension ?? false) ||
-      variantComponents.length > 1 ||
-      variantComponents.some((component) => component.position.toUpperCase() === 'GRID')
-
-    if (requiresComponentGlass) {
-      if (componentMeasurements.length === 0) {
-        throw new BadRequestException('Cần nhập và lưu số đo phủ bì từng khoang trước khi xác nhận kính')
-      }
-      if (!dto.componentGlassMeasurements || dto.glassActualW !== undefined || dto.glassActualH !== undefined) {
-        throw new BadRequestException(
-          'Cửa chia đố cần gửi componentGlassMeasurements cho từng khoang, không gửi kích thước kính tổng',
-        )
-      }
-
-      const glassPositions = dto.componentGlassMeasurements.map((item) => item.position.toUpperCase())
-      if (
-        dto.componentGlassMeasurements.length !== componentMeasurements.length ||
-        new Set(glassPositions).size !== glassPositions.length ||
-        componentMeasurements.some((item) => !glassPositions.includes(item.position.toUpperCase()))
-      ) {
-        throw new BadRequestException(
-          `Cần nhập đủ kích thước kính thực tế cho từng khoang: ${componentMeasurements.map((item) => item.position).join(', ')}`,
-        )
-      }
-
-      const updatedMeasurements = componentMeasurements.map((measurement) => {
-        const actual = dto.componentGlassMeasurements!.find(
-          (item) => item.position.toUpperCase() === measurement.position.toUpperCase(),
-        )!
-        return {
-          ...measurement,
-          glassActualW: actual.glassActualW,
-          glassActualH: actual.glassActualH,
-        }
-      })
-      const mismatches = updatedMeasurements.flatMap((measurement) => {
-        const diffW = Math.abs(measurement.glassActualW! - measurement.glassWidthTheory)
-        const diffH = Math.abs(measurement.glassActualH! - measurement.glassHeightTheory)
-        return diffW > 5 || diffH > 5 ? [`${measurement.position}: W lệch ${diffW}mm, H lệch ${diffH}mm`] : []
-      })
-      if (mismatches.length > 0) {
-        warning = `Cảnh báo: Kích thước kính thực tế lệch quá 5mm so với lý thuyết (${mismatches.join('; ')}).`
-      }
-
-      const componentMeasurementsJson: Prisma.InputJsonArray = updatedMeasurements.map(
-        (measurement): Prisma.InputJsonObject => ({
-          position: measurement.position,
-          doorType: measurement.doorType,
-          rawWidth: measurement.rawWidth,
-          rawHeight: measurement.rawHeight,
-          glassWidthTheory: measurement.glassWidthTheory,
-          glassHeightTheory: measurement.glassHeightTheory,
-          glassActualW: measurement.glassActualW!,
-          glassActualH: measurement.glassActualH!,
-        }),
-      )
-      const firstMeasurement = updatedMeasurements[0]
-      updated = await this.prisma.door.update({
-        where: { id },
-        data: {
-          componentMeasurements: componentMeasurementsJson,
-          glassActualW: new Decimal(firstMeasurement.glassActualW!),
-          glassActualH: new Decimal(firstMeasurement.glassActualH!),
-          isGlassVerified: true,
-          glassVerifiedAt: new Date(),
-        },
-      })
-    } else {
-      if (dto.componentGlassMeasurements || dto.glassActualW === undefined || dto.glassActualH === undefined) {
-        throw new BadRequestException('Cửa một khoang cần gửi glassActualW và glassActualH')
-      }
-
-      const diffW = Math.abs(dto.glassActualW - Number(door.glassWidthTheory))
-      const diffH = Math.abs(dto.glassActualH - Number(door.glassHeightTheory))
-      if (diffW > 5 || diffH > 5) {
-        warning = `Cảnh báo: Kích thước đo thực tế lệch W=${diffW}mm, H=${diffH}mm so với lý thuyết (Nguy cơ ép khung bị lệch)!`
-      }
-
-      const singleComponent = componentMeasurements[0]
-      const componentMeasurementsJson = singleComponent
-        ? [
-            {
-              position: singleComponent.position,
-              doorType: singleComponent.doorType,
-              rawWidth: singleComponent.rawWidth,
-              rawHeight: singleComponent.rawHeight,
-              glassWidthTheory: singleComponent.glassWidthTheory,
-              glassHeightTheory: singleComponent.glassHeightTheory,
-              glassActualW: dto.glassActualW,
-              glassActualH: dto.glassActualH,
-            } satisfies Prisma.InputJsonObject,
-          ]
-        : undefined
-      updated = await this.prisma.door.update({
-        where: { id },
-        data: {
-          ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
-          glassActualW: new Decimal(dto.glassActualW),
-          glassActualH: new Decimal(dto.glassActualH),
-          isGlassVerified: true,
-          glassVerifiedAt: new Date(),
-        },
-      })
-    }
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'VERIFY_GLASS_MEASUREMENT',
-        targetEntity: 'Door',
-        targetId: id,
-        metaData: {
-          theory: componentMeasurements.length
-            ? componentMeasurements.map((measurement) => ({
-                position: measurement.position,
-                width: measurement.glassWidthTheory,
-                height: measurement.glassHeightTheory,
-              }))
-            : `${door.glassWidthTheory} x ${door.glassHeightTheory}`,
-          actual: dto.componentGlassMeasurements
-            ? dto.componentGlassMeasurements.map((measurement): Prisma.InputJsonObject => ({
-                position: measurement.position,
-                glassActualW: measurement.glassActualW,
-                glassActualH: measurement.glassActualH,
-              }))
-            : `${dto.glassActualW} x ${dto.glassActualH}`,
-          warning,
-        },
-      },
-    })
-
-    return {
-      message: 'Đã xác nhận số đo lọt lòng kính thực tế thành công',
-      door: updated,
-      warning,
     }
   }
 

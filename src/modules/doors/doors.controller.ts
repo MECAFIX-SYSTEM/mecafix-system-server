@@ -1,9 +1,8 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common'
+import { Controller, Get, Post, Patch, Body, Param, UseGuards } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody, ApiParam } from '@nestjs/swagger'
 import { DoorsService } from './doors.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
-import { VerifyGlassDto } from './dto/verify-glass.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
@@ -171,53 +170,6 @@ Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng
   @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
   async update(@Param('doorId') doorId: string, @Body() dto: UpdateDoorDto, @CurrentUser() user: User) {
     return this.doorsService.update(doorId, dto, user.id, user.role)
-  }
-
-  @Patch(':id/verify-glass')
-  @Roles(UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[THỢ XƯỞNG / CHỦ XƯỞNG] Chốt chặn lọt lòng kính thực tế',
-    description: `
-### Khi nào dùng?
-Sau khi thợ xưởng đo kính thực tế, dùng API này để so sánh với kích thước kính lý thuyết và xác nhận kính.
-
-### Cách gửi
-- Cửa một khoang: gửi \`glassActualW\` và \`glassActualH\` (mm).
-- Cửa chia đố: gửi \`componentGlassMeasurements\` cho **đủ từng position** đã lưu trong số đo cửa; mỗi phần gồm \`position\`, \`glassActualW\`, \`glassActualH\`.
-- Chênh lệch trên 5mm sẽ được trả về trong \`warning\`; vẫn ghi nhận xác nhận nhưng cần kiểm tra cảnh báo.
-
-Trên Swagger: **Authorize** bằng tài khoản \`WORKSHOP_FABRICATOR\` hoặc \`SHOP_OWNER\` → nhập \`doorId\` → chọn ví dụ → **Execute**.
-    `,
-  })
-  @ApiBody({
-    type: VerifyGlassDto,
-    examples: {
-      'Cửa một khoang': {
-        value: { glassActualW: 675, glassActualH: 2010 },
-      },
-      'Cửa chia hai khoang': {
-        value: {
-          componentGlassMeasurements: [
-            { position: 'TOP', glassActualW: 728, glassActualH: 428 },
-            { position: 'BOTTOM', glassActualW: 1128, glassActualH: 1728 },
-          ],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Xác nhận kích thước kính thành công' })
-  async verifyGlass(@Param('id') id: string, @Body() dto: VerifyGlassDto, @CurrentUser() user: User) {
-    return this.doorsService.verifyGlass(id, dto, user.id)
-  }
-
-  @Delete(':id')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Xóa bộ cửa (Tự động trừ tiền công trình)',
-  })
-  @ApiResponse({ status: 200, description: 'Xóa thành công' })
-  async remove(@Param('id') id: string, @CurrentUser() user: User) {
-    return this.doorsService.remove(id, user.id)
   }
 
   @Post('preset-doors/:projectId')
