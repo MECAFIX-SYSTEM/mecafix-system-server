@@ -266,7 +266,7 @@ export class InstallationService {
 
   /**
    * [Bước 4] Giám sát kỹ thuật hiện trường (On-site QC Pass / Fail theo từng cửa)
-   * Chỉ chuyển Project lên QC_PASSED khi TOÀN BỘ các bộ cửa trong dự án đều đã có phiếu QC ĐẠT.
+   * Chỉ chuyển Project lên QC_PASSED khi TẤT CẢ các bộ cửa ở lần kiểm định mới nhất đều đạt chuẩn.
    */
   async submitSiteQc(projectId: string, dto: SubmitSiteQcDto, inspectorId: string) {
     const project = await this.prisma.project.findUnique({
@@ -354,22 +354,26 @@ export class InstallationService {
         }
       }
 
-      // 5. Trường hợp ĐẠT: Kiểm tra xem TẤT CẢ các bộ cửa trong dự án đã có phiếu QC hiện trường đạt hay chưa
+      // 5. Trường hợp ĐẠT: Kiểm tra xem TẤT CẢ các bộ cửa ở lần kiểm định MỚI NHẤT đều đã pass
       const totalDoorsCount = project.doors.length
 
-      const passedQcTickets = await tx.qcTicket.findMany({
+      const allQcTickets = await tx.qcTicket.findMany({
         where: {
           projectId,
           stage: QcStage.ON_SITE_INSPECTION,
-          isPassed: true,
         },
-        select: { doorId: true },
+        orderBy: { createdAt: 'desc' },
       })
 
-      const passedDoorIds = new Set(passedQcTickets.map((t) => t.doorId))
-      passedDoorIds.add(dto.doorId)
+      const latestQcPerDoor = new Map<string, boolean>()
+      for (const ticket of allQcTickets) {
+        if (ticket.doorId && !latestQcPerDoor.has(ticket.doorId)) {
+          latestQcPerDoor.set(ticket.doorId, ticket.isPassed)
+        }
+      }
+      latestQcPerDoor.set(dto.doorId, true)
 
-      const allDoorsPassed = project.doors.every((d) => passedDoorIds.has(d.id))
+      const allDoorsPassed = project.doors.every((d) => latestQcPerDoor.get(d.id) === true)
 
       let projectUpdated = false
       if (allDoorsPassed && totalDoorsCount > 0) {
@@ -397,8 +401,8 @@ export class InstallationService {
 
       return {
         message: projectUpdated
-          ? `Nghiệm thu cửa ${door.code} thành công. TẤT CẢ các bộ cửa trong công trình đã đạt chuẩn, chuyển sang trạng thái QC_PASSED!`
-          : `Nghiệm thu cửa ${door.code} ĐẠT CHUẨN! (Vẫn còn các bộ cửa khác đang chờ nghiệm thu)`,
+          ? `Nghiệm thu cửa ${door.code} thành công. TẤT CẢ các bộ cửa trong công trình đã đạt chuẩn ở lần kiểm định mới nhất, chuyển sang trạng thái QC_PASSED!`
+          : `Nghiệm thu cửa ${door.code} ĐẠT CHUẨN! (Vẫn còn các bộ cửa khác chưa đạt ở lần kiểm định mới nhất)`,
         qcTicket,
         isPassed: true,
       }
