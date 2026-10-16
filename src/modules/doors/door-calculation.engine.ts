@@ -11,6 +11,8 @@ export interface CalculatedCutItem {
 export interface CalculationResult {
   glassWidthTheory: number
   glassHeightTheory: number
+  sashWidth: number // 0 nếu là vách Fix
+  sashHeight: number // 0 nếu là vách Fix
   cutItems: CalculatedCutItem[]
 }
 
@@ -24,7 +26,7 @@ export interface CustomDeductions {
 export class DoorCalculationEngine {
   static calculate(
     doorType: DoorType,
-    system: AluminumSystem,
+    _system: AluminumSystem,
     rawWidth: number,
     rawHeight: number,
     numPanels = 1,
@@ -32,6 +34,8 @@ export class DoorCalculationEngine {
   ): CalculationResult {
     let glassW = 0
     let glassH = 0
+    let sashWidthOut = 0
+    let sashHeightOut = 0
     const cutItems: CalculatedCutItem[] = []
 
     switch (doorType) {
@@ -44,7 +48,10 @@ export class DoorCalculationEngine {
           const gDed = custom?.glassWidthDeduction ?? 145
 
           const sashH = rawHeight - hDed
-          const sashW = rawWidth - wDed
+          const sashW = (rawWidth - wDed) / 2 // CHIA 2
+
+          sashWidthOut = sashW
+          sashHeightOut = sashH
 
           glassH = sashH - gDed
           glassW = sashW - gDed
@@ -85,6 +92,9 @@ export class DoorCalculationEngine {
 
           const sashH = rawHeight - hDed
           const sashW = rawWidth - wDed
+
+          sashWidthOut = sashW
+          sashHeightOut = sashH
 
           glassH = sashH - gDed
           glassW = sashW - gDed
@@ -132,6 +142,9 @@ export class DoorCalculationEngine {
           const sashH = rawHeight - hDed
           const sashW = (rawWidth - wDed) / 2
 
+          sashWidthOut = sashW
+          sashHeightOut = sashH
+
           glassH = sashH - gDed
           glassW = sashW - gDed
 
@@ -171,6 +184,9 @@ export class DoorCalculationEngine {
 
           const sashH = rawHeight - hDed
           const sashW = rawWidth - wDed
+
+          sashWidthOut = sashW
+          sashHeightOut = sashH
 
           glassH = sashH - gDed
           glassW = sashW - gDed
@@ -242,6 +258,8 @@ export class DoorCalculationEngine {
     return {
       glassWidthTheory: Math.round(glassW * 100) / 100,
       glassHeightTheory: Math.round(glassH * 100) / 100,
+      sashWidth: Math.round(sashWidthOut * 100) / 100,
+      sashHeight: Math.round(sashHeightOut * 100) / 100,
       cutItems: cutItems.map((item) => ({
         ...item,
         cutLengthMm: Math.round(item.cutLengthMm * 100) / 100,
