@@ -3,7 +3,7 @@ import { DoorType, GlassType, OpeningDirection } from '@prisma/client'
 
 /** Phần tử của DoorVariantRule.components */
 export class Door2DVariantComponentDto {
-  @ApiProperty({ example: 'TOP', description: 'Vị trí khoang: SINGLE, TOP, BOTTOM' })
+  @ApiProperty({ example: 'TOP', description: 'Vị trí khoang: SINGLE, TOP, BOTTOM, LEFT, CENTER, RIGHT, GRID' })
   position: string
 
   @ApiProperty({ enum: DoorType, example: DoorType.FIXED_WINDOW })
@@ -35,14 +35,29 @@ export class Door2DComponentPanelsDto {
 
 /** Phần tử của Door.componentMeasurements */
 export class Door2DComponentMeasurementDto {
-  @ApiProperty({ example: 'TOP' })
+  @ApiProperty({ example: 'TOP', description: 'Vị trí khoang (GRID dùng GRID_1, GRID_2...)' })
   position: string
+
+  @ApiPropertyOptional({ enum: DoorType, nullable: true, example: DoorType.CASEMENT_DOOR })
+  doorType: DoorType | null
 
   @ApiProperty({ example: 1200, description: 'Chiều rộng phủ bì khoang (mm)' })
   rawWidth: number
 
   @ApiProperty({ example: 800, description: 'Chiều cao phủ bì khoang (mm)' })
   rawHeight: number
+
+  @ApiProperty({ example: 725, description: 'Chiều rộng kính lý thuyết của khoang (mm)' })
+  glassWidthTheory: number
+
+  @ApiProperty({ example: 2010, description: 'Chiều cao kính lý thuyết của khoang (mm)' })
+  glassHeightTheory: number
+
+  @ApiProperty({ example: 820, description: 'Chiều rộng cánh của khoang (mm); 0 nếu là vách Fix hoặc dữ liệu đo cũ' })
+  sashWidth: number
+
+  @ApiProperty({ example: 2155, description: 'Chiều cao cánh của khoang (mm); 0 nếu là vách Fix hoặc dữ liệu đo cũ' })
+  sashHeight: number
 }
 
 export class Door2DResponseDto {
@@ -73,7 +88,11 @@ export class Door2DResponseDto {
   @ApiPropertyOptional({ type: [Door2DComponentPanelsDto], nullable: true })
   componentPanels: Door2DComponentPanelsDto[] | null
 
-  @ApiPropertyOptional({ type: [Door2DComponentMeasurementDto], nullable: true })
+  @ApiPropertyOptional({
+    type: [Door2DComponentMeasurementDto],
+    nullable: true,
+    description: 'Số đo, kính và cánh theo từng khoang. Cửa chia đố: dùng cái này để vẽ cánh từng khoang.',
+  })
   componentMeasurements: Door2DComponentMeasurementDto[] | null
 
   @ApiProperty({ example: 1 })
@@ -90,6 +109,20 @@ export class Door2DResponseDto {
 
   @ApiProperty({ example: 2010, description: 'Chiều cao kính lý thuyết (mm)' })
   glassHeightTheory: number
+
+  @ApiProperty({
+    example: 820,
+    description:
+      'Chiều rộng cánh (mm), 0 = vách Fix. Với cửa chia đố đây là cánh của khoang đầu tiên, xem componentMeasurements[].sashWidth',
+  })
+  sashWidth: number
+
+  @ApiProperty({
+    example: 2155,
+    description:
+      'Chiều cao cánh (mm), 0 = vách Fix. Với cửa chia đố đây là cánh của khoang đầu tiên, xem componentMeasurements[].sashHeight',
+  })
+  sashHeight: number
 
   @ApiPropertyOptional({ type: Door2DVariantRuleDto, nullable: true, description: 'null nếu cửa chưa gán variant' })
   variantRule: Door2DVariantRuleDto | null

@@ -1,9 +1,5 @@
-/*
-https://docs.nestjs.com/providers#services
-*/
-
 import { Injectable, NotFoundException } from '@nestjs/common'
-import { Prisma } from '@prisma/client'
+import { DoorType, Prisma } from '@prisma/client'
 import { PrismaService } from 'src/database/prisma.service'
 import {
   Door2DComponentMeasurementDto,
@@ -11,6 +7,7 @@ import {
   Door2DResponseDto,
   Door2DVariantComponentDto,
 } from './dto/door2d.response.dto'
+
 const DOOR_2D_SELECT = {
   id: true,
   projectId: true,
@@ -27,6 +24,8 @@ const DOOR_2D_SELECT = {
   glassType: true,
   glassWidthTheory: true,
   glassHeightTheory: true,
+  sashWidth: true,
+  sashHeight: true,
   variantRule: {
     select: {
       variantKey: true,
@@ -38,9 +37,17 @@ const DOOR_2D_SELECT = {
 } satisfies Prisma.DoorSelect
 
 type DoorRow = Prisma.DoorGetPayload<{ select: typeof DOOR_2D_SELECT }>
+
+const DOOR_TYPES: string[] = Object.values(DoorType)
+
+function toNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
 @Injectable()
 export class Door2dService {
   constructor(private readonly prisma: PrismaService) {}
+
   async getDoor(doorId: string): Promise<Door2DResponseDto> {
     const door = await this.prisma.door.findUnique({
       where: { id: doorId },
@@ -52,9 +59,6 @@ export class Door2dService {
   }
 
   async getProjectDoors(projectId: string): Promise<Door2DResponseDto[]> {
-    const totalDoors = await this.prisma.door.count()
-    const projectDoors = await this.prisma.door.count({ where: { projectId } })
-    console.log({ projectId, totalDoors, projectDoors })
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       select: { id: true },
@@ -69,6 +73,28 @@ export class Door2dService {
     return doors.map((d) => this.toDto(d))
   }
 
+  /**
+   * Chuẩn hóa componentMeasurements từ JSON:
+   * dữ liệu đo cũ (trước khi có sash/glass/doorType) được fallback về 0/null thay vì undefined.
+   */
+  private toMeasurements(value: unknown): Door2DComponentMeasurementDto[] | null {
+    if (!Array.isArray(value)) return null
+
+    return value
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      .map((item) => ({
+        position: typeof item.position === 'string' ? item.position : '',
+        doorType:
+          typeof item.doorType === 'string' && DOOR_TYPES.includes(item.doorType) ? (item.doorType as DoorType) : null,
+        rawWidth: toNumber(item.rawWidth),
+        rawHeight: toNumber(item.rawHeight),
+        glassWidthTheory: toNumber(item.glassWidthTheory),
+        glassHeightTheory: toNumber(item.glassHeightTheory),
+        sashWidth: toNumber(item.sashWidth),
+        sashHeight: toNumber(item.sashHeight),
+      }))
+  }
+
   /** Chuyển Decimal -> number và ép kiểu các cột Json theo DTO */
   private toDto(d: DoorRow): Door2DResponseDto {
     return {
@@ -81,12 +107,14 @@ export class Door2dService {
       rawHeight: Number(d.rawHeight),
       numPanels: d.numPanels,
       componentPanels: d.componentPanels as unknown as Door2DComponentPanelsDto[] | null,
-      componentMeasurements: d.componentMeasurements as unknown as Door2DComponentMeasurementDto[] | null,
+      componentMeasurements: this.toMeasurements(d.componentMeasurements),
       quantity: d.quantity,
       wallNotes: d.wallNotes,
       glassType: d.glassType,
       glassWidthTheory: Number(d.glassWidthTheory),
       glassHeightTheory: Number(d.glassHeightTheory),
+      sashWidth: Number(d.sashWidth),
+      sashHeight: Number(d.sashHeight),
       variantRule: d.variantRule
         ? {
             variantKey: d.variantRule.variantKey,
