@@ -225,6 +225,9 @@ model Door {
   glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
   glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
 
+  sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
+  sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
+
   createdAt DateTime @default(now())
 
   // Relations

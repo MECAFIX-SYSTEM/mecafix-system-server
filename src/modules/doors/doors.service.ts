@@ -77,6 +77,8 @@ export interface DoorComponentMeasurement {
   rawHeight: number
   glassWidthTheory: number
   glassHeightTheory: number
+  sashWidth?: number
+  sashHeight?: number
 }
 
 function readComponentMeasurements(value: unknown): DoorComponentMeasurement[] {
@@ -227,13 +229,14 @@ export class DoorsService {
       throw new ConflictException(`Mã cửa '${dto.code}' đã tồn tại trong công trình này`)
     }
 
-    // 3. Chạy Engine tính toán kích thước phôi và kính
+    // 3. Chạy Engine tính toán kích thước phôi, cánh và kính
     const calc = DoorCalculationEngine.calculate(
       dto.doorType,
       system,
       dto.rawWidth,
       dto.rawHeight,
       dto.numPanels ?? 1,
+
       customDeductions,
     )
 
@@ -284,6 +287,8 @@ export class DoorsService {
           glassType,
           glassWidthTheory: new Decimal(calc.glassWidthTheory),
           glassHeightTheory: new Decimal(calc.glassHeightTheory),
+          sashWidth: new Decimal(calc.sashWidth ?? 0), // cánh ngang (0 nếu là vách Fix)
+          sashHeight: new Decimal(calc.sashHeight ?? 0), // cánh cao (0 nếu là vách Fix)
           doorCutItems: {
             create: calc.cutItems.map((item) => ({
               profileId: profile.id,
@@ -336,6 +341,7 @@ export class DoorsService {
           unitPrice,
           totalPrice: totalDoorPrice,
           glassTheory: `${calc.glassWidthTheory} x ${calc.glassHeightTheory}`,
+          sashSize: `${calc.sashWidth ?? 0} x ${calc.sashHeight ?? 0}`,
         },
       },
     })
@@ -594,16 +600,20 @@ export class DoorsService {
         rawHeight: measurement.rawHeight,
         glassWidthTheory: componentCalc.glassWidthTheory,
         glassHeightTheory: componentCalc.glassHeightTheory,
+        sashWidth: componentCalc.sashWidth,
+        sashHeight: componentCalc.sashHeight,
       }
     })
     const componentMeasurements = componentCalculations.map(
-      ({ position, doorType, rawWidth, rawHeight, glassWidthTheory, glassHeightTheory }) => ({
+      ({ position, doorType, rawWidth, rawHeight, glassWidthTheory, glassHeightTheory, sashWidth, sashHeight }) => ({
         position,
         doorType,
         rawWidth,
         rawHeight,
         glassWidthTheory,
         glassHeightTheory,
+        sashWidth,
+        sashHeight,
       }),
     )
 
@@ -612,6 +622,8 @@ export class DoorsService {
     updatedHeight = envelope.rawHeight
     const glassWidthTheory = componentMeasurements[0].glassWidthTheory
     const glassHeightTheory = componentMeasurements[0].glassHeightTheory
+    const sashWidth = componentMeasurements[0].sashWidth ?? 0
+    const sashHeight = componentMeasurements[0].sashHeight ?? 0
     const calculatedCutItems = componentCalculations.flatMap(({ calculation }) => calculation.cutItems)
 
     if (!usesMultipleComponents && components[0].doorType !== updatedType) {
@@ -628,6 +640,8 @@ export class DoorsService {
         rawHeight: measurement.rawHeight,
         glassWidthTheory: measurement.glassWidthTheory,
         glassHeightTheory: measurement.glassHeightTheory,
+        sashWidth: measurement.sashWidth ?? 0,
+        sashHeight: measurement.sashHeight ?? 0,
       }),
     )
 
@@ -669,6 +683,8 @@ export class DoorsService {
           ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
           glassWidthTheory: new Decimal(glassWidthTheory),
           glassHeightTheory: new Decimal(glassHeightTheory),
+          sashWidth: new Decimal(sashWidth),
+          sashHeight: new Decimal(sashHeight),
           doorCutItems: {
             create: calculatedCutItems.map((item) => ({
               profileId: profile.id,

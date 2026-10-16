@@ -1,3 +1,4 @@
+import { Door2DModule } from './modules/door2D/door2d.module'
 import { DoorVariantsModule } from './modules/door-variants/door-variants.module'
 import { DoorsModule } from './modules/doors/doors.module'
 import { ProjectsModule } from './modules/projects/projects.module'
@@ -9,6 +10,7 @@ import { WarrantyModule } from './modules/warranty/warranty.module'
 
 @Module({
   imports: [
+    Door2DModule,
     DoorVariantsModule,
     DoorsModule,
     ProjectsModule,
