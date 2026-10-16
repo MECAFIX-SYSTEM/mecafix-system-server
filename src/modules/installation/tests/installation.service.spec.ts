@@ -1,9 +1,14 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
+/* eslint-disable @typescript-eslint/no-unsafe-return */
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+
 import { Test, TestingModule } from '@nestjs/testing'
 import { InstallationService } from '../installation.service'
 import { PrismaService } from '../../../database/prisma.service'
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common'
-import { TaskStatus, TaskType, ProjectStatus, ExpenseType } from '@prisma/client'
-import { beforeEach, describe } from 'node:test'
+import { TaskStatus, TaskType, ProjectStatus } from '@prisma/client'
+import { SubmitSiteQcDto } from '../dto/submit-site-qc.dto'
+import { StartInstallationDto } from '../dto/start-installation.dto'
 
 describe('InstallationService', () => {
   let service: InstallationService
@@ -20,16 +25,16 @@ describe('InstallationService', () => {
       findUnique: jest.fn(),
       update: jest.fn(),
     },
-    qcTicket: {
-      create: jest.fn(),
+    door: {
+      findFirst: jest.fn(),
     },
-    projectExpense: {
+    qcTicket: {
       create: jest.fn(),
     },
     auditLog: {
       create: jest.fn(),
     },
-    $transaction: jest.fn((callback) => callback(mockPrisma)),
+    $transaction: jest.fn((callback: (tx: unknown) => unknown) => callback(mockPrisma)),
   }
 
   beforeEach(async () => {
@@ -52,9 +57,12 @@ describe('InstallationService', () => {
     it('nên ném NotFoundException nếu Task không tồn tại', async () => {
       mockPrisma.task.findUnique.mockResolvedValue(null)
 
-      await expect(
-        service.startInstallation('invalid-id', { checkItems: {}, evidenceImages: ['url'] }, 'user-1'),
-      ).rejects.toThrow(NotFoundException)
+      const dto: StartInstallationDto = {
+        checkItems: {},
+        evidenceImages: ['url'],
+      }
+
+      await expect(service.startInstallation('invalid-id', dto, 'user-1')).rejects.toThrow(NotFoundException)
     })
 
     it('nên ném ForbiddenException nếu thợ khác cố tình nhận việc', async () => {
@@ -65,45 +73,53 @@ describe('InstallationService', () => {
         project: { status: ProjectStatus.READY_TO_SHIP },
       })
 
-      await expect(
-        service.startInstallation('task-1', { checkItems: {}, evidenceImages: ['url'] }, 'user-other'),
-      ).rejects.toThrow(ForbiddenException)
+      const dto: StartInstallationDto = {
+        checkItems: {},
+        evidenceImages: ['url'],
+      }
+
+      await expect(service.startInstallation('task-1', dto, 'user-other')).rejects.toThrow(ForbiddenException)
     })
   })
 
   describe('submitSiteQc (QC Blocking)', () => {
+    const mockEvidenceImages = {
+      overallImage: 'overall.jpg',
+      wallJointImage: 'wall-joint.jpg',
+      cornerJointImage: 'corner-joint.jpg',
+      levelNivoImage: 'nivo.jpg',
+    }
+
     it('bắt buộc phải có failReason nếu QC đánh rớt isPassed = false', async () => {
       mockPrisma.project.findUnique.mockResolvedValue({ id: 'prj-1' })
+      mockPrisma.door.findFirst.mockResolvedValue({ id: 'door-1', code: 'D-01', projectId: 'prj-1' })
 
-      await expect(
-        service.submitSiteQc(
-          'prj-1',
-          {
-            isPassed: false,
-            checkItems: { nivo: false },
-            evidenceImages: ['err.jpg'],
-            failReason: '',
-          },
-          'qc-user-1',
-        ),
-      ).rejects.toThrow(BadRequestException)
+      const dto: SubmitSiteQcDto = {
+        doorId: 'door-1',
+        isPassed: false,
+        checkItems: { nivo: false },
+        evidenceImages: mockEvidenceImages,
+        failReason: '',
+      }
+
+      await expect(service.submitSiteQc('prj-1', dto, 'qc-user-1')).rejects.toThrow(BadRequestException)
     })
 
     it('nên phạt Task về REWORK khi QC đánh rớt', async () => {
       mockPrisma.project.findUnique.mockResolvedValue({ id: 'prj-1' })
+      mockPrisma.door.findFirst.mockResolvedValue({ id: 'door-1', code: 'D-01', projectId: 'prj-1' })
       mockPrisma.qcTicket.create.mockResolvedValue({ id: 'qc-ticket-1' })
       mockPrisma.task.findMany.mockResolvedValue([{ id: 'task-site-1' }])
 
-      const result = await service.submitSiteQc(
-        'prj-1',
-        {
-          isPassed: false,
-          checkItems: { nivo: false },
-          evidenceImages: ['err.jpg'],
-          failReason: 'Nivo lệch 10mm, keo hở cạnh',
-        },
-        'qc-user-1',
-      )
+      const dto: SubmitSiteQcDto = {
+        doorId: 'door-1',
+        isPassed: false,
+        checkItems: { nivo: false },
+        evidenceImages: mockEvidenceImages,
+        failReason: 'Nivo lệch 10mm, keo hở cạnh',
+      }
+
+      const result = await service.submitSiteQc('prj-1', dto, 'qc-user-1')
 
       expect(mockPrisma.task.update).toHaveBeenCalledWith(
         expect.objectContaining({

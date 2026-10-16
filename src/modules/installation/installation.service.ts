@@ -4,14 +4,30 @@ import { Injectable, NotFoundException, BadRequestException, ForbiddenException 
 import { PrismaService } from '../../database/prisma.service'
 import { StartInstallationDto } from './dto/start-installation.dto'
 import { UpdateInstallationProgressDto } from './dto/update-installation-progress.dto'
-import { CreateSiteExpenseDto } from './dto/create-site-expense.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
-import { ProjectStatus, TaskStatus, TaskType, QcStage, UserRole, Prisma } from '@prisma/client'
-import { Decimal } from '@prisma/client/runtime/client'
+import { ProjectStatus, TaskStatus, TaskType, QcStage, Prisma } from '@prisma/client'
 
 @Injectable()
 export class InstallationService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Định nghĩa danh sách checklist đồ nghề mẫu tiêu chuẩn của hệ thống
+   */
+  private getStandardToolChecklist() {
+    return [
+      { key: 'doorUnits', label: 'Bộ cửa chính & Cánh cửa theo đơn hàng' },
+      { key: 'glassPanes', label: 'Kính cường lực / Kính hộp các loại' },
+      { key: 'hardwareAccessories', label: 'Bộ phụ kiện đồng bộ (Tay nắm, khóa, thanh chuyển động)' },
+      { key: 'hinges', label: 'Bản lề chịu lực chuyên dụng' },
+      { key: 'fasteningScrews', label: 'Vít nở inox, tắc kê, con kê chèn kính' },
+      { key: 'waterproofSilicone', label: 'Súng bắn keo Silicone & Chai keo chống thấm' },
+      { key: 'foamExpander', label: 'Súng bắn keo bọt nở & Chai bọt Foam' },
+      { key: 'drillingMachine', label: 'Máy khoan cầm tay & Mũi khoan chuyên dụng' },
+      { key: 'nivoMachine', label: 'Máy cân mực laser (Nivo) & Chân máy' },
+      { key: 'rubberHammer', label: 'Búa cao su, hít kính & Dụng cụ đo đạc' },
+    ]
+  }
 
   /**
    * [Bước 1] Thợ xem danh sách Task lắp đặt được giao và checklist mẫu
@@ -48,22 +64,14 @@ export class InstallationService {
       orderBy: { createdAt: 'desc' },
     })
 
-    const standardChecklist = [
-      { key: 'nivoMachine', label: 'Máy cân mực laser (Nivo) & Chân máy' },
-      { key: 'foamGun', label: 'Súng bắn keo bọt nở & Chai bọt Foam' },
-      { key: 'siliconeGun', label: 'Súng bắn keo Silicone & Chai keo chống thấm' },
-      { key: 'hexScrews', label: 'Vít nở inox, tắc kê, con kê chèn kính' },
-      { key: 'rubberHammer', label: 'Búa cao su, hít kính chuyên dụng' },
-    ]
-
     return {
-      standardChecklist,
+      standardChecklist: this.getStandardToolChecklist(),
       tasks,
     }
   }
 
   /**
-   * [Bước 1] Kiểm tra đồ nghề trước xuất xe & Bắt đầu tính giờ thi công
+   * [Bước 1] Kiểm tra đồ nghề trước xuất xe & Bắt đầu tính giờ thi công (Validation đủ checklist động)
    */
   async startInstallation(taskId: string, dto: StartInstallationDto, installerId: string) {
     const task = await this.prisma.task.findUnique({
@@ -85,6 +93,23 @@ export class InstallationService {
 
     if (task.status === TaskStatus.DONE) {
       throw new BadRequestException('Nhiệm vụ này đã được hoàn thành trước đó')
+    }
+
+    // Kiểm tra trạng thái dự án không được phép ở các trạng thái đã hoàn tất bàn giao/quyết toán
+    if (task.project.status === ProjectStatus.HANDED_OVER || task.project.status === ProjectStatus.SETTLED) {
+      throw new BadRequestException('Không thể bắt đầu lắp đặt cho dự án đã được bàn giao hoặc quyết toán')
+    }
+
+    // Kiểm tra động danh sách checklist đồ nghề bắt buộc
+    const standardItems = this.getStandardToolChecklist()
+    const checkItems = (dto.checkItems || {}) as Record<string, boolean>
+
+    for (const item of standardItems) {
+      if (checkItems[item.key] !== true) {
+        throw new BadRequestException(
+          `Vui lòng kiểm tra và xác nhận hoàn tất mục đồ nghề bắt buộc: "${item.label}" trước khi bắt đầu!`,
+        )
+      }
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -134,7 +159,7 @@ export class InstallationService {
       })
 
       return {
-        message: 'Đã hoàn tất kiểm đồ nghề xuất xe và bắt đầu thi công lắp đặt',
+        message: 'Đã hoàn tất kiểm tra đầy đủ đồ nghề xuất xe và bắt đầu thi công lắp đặt',
         task: updatedTask,
         toolCheckTicket,
       }
@@ -142,7 +167,7 @@ export class InstallationService {
   }
 
   /**
-   * [Bước 2] Thợ cập nhật tiến độ thi công & tải ảnh realtime
+   * [Bước 2] Thợ cập nhật tiến độ thi công & tải ảnh chi tiết theo từng giai đoạn
    */
   async updateProgress(taskId: string, dto: UpdateInstallationProgressDto, installerId: string) {
     const task = await this.prisma.task.findUnique({
@@ -161,14 +186,11 @@ export class InstallationService {
       throw new BadRequestException('Bạn cần xác nhận kiểm tra đồ nghề và bắt đầu nhiệm vụ trước')
     }
 
-    const currentImages = Array.isArray(task.progressImages) ? (task.progressImages as string[]) : []
-    const updatedImages = dto.newProgressImages ? [...currentImages, ...dto.newProgressImages] : currentImages
-
     const updatedTask = await this.prisma.task.update({
       where: { id: taskId },
       data: {
         ...(dto.completedQuota !== undefined && { completedQuota: dto.completedQuota }),
-        progressImages: updatedImages as Prisma.InputJsonValue,
+        progressImages: dto.progressImages as unknown as Prisma.InputJsonValue,
       },
     })
 
@@ -179,7 +201,7 @@ export class InstallationService {
   }
 
   /**
-   * [Bước 2] Thợ hoàn thành lắp đặt hiện trường
+   * [Bước 2] Thợ hoàn thành lắp đặt hiện trường (Yêu cầu bắt buộc phải có ảnh tiến độ chi tiết)
    */
   async completeInstallation(taskId: string, installerId: string) {
     const task = await this.prisma.task.findUnique({
@@ -196,6 +218,13 @@ export class InstallationService {
 
     if (task.status === TaskStatus.DONE) {
       throw new BadRequestException('Nhiệm vụ này đã được hoàn thành')
+    }
+
+    // Kiểm tra bắt buộc phải có thông tin ảnh tiến độ chi tiết đã được cập nhật trước đó
+    if (!task.progressImages) {
+      throw new BadRequestException(
+        'Bạn phải cập nhật đầy đủ ảnh tiến độ thi công (Nivo, keo bọt, silicone) trước khi báo cáo hoàn thành!',
+      )
     }
 
     const now = new Date()
@@ -236,68 +265,38 @@ export class InstallationService {
   }
 
   /**
-   * [Bước 3] Thợ ghi nhận chi phí phát sinh thực tế tại công trình
-   */
-  async createSiteExpense(projectId: string, dto: CreateSiteExpenseDto, userId: string) {
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-    })
-
-    if (!project) {
-      throw new NotFoundException('Hồ sơ công trình không tồn tại')
-    }
-
-    const expense = await this.prisma.projectExpense.create({
-      data: {
-        projectId,
-        reportedById: userId,
-        expenseType: dto.expenseType,
-        amount: new Decimal(dto.amount),
-        description: dto.description,
-        receiptImageUrl: dto.receiptImageUrl,
-        isApproved: false, // Chờ Chủ xưởng duyệt khi quyết toán
-      },
-    })
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'CREATE_SITE_EXPENSE',
-        targetEntity: 'ProjectExpense',
-        targetId: expense.id,
-        metaData: {
-          projectId,
-          amount: dto.amount,
-          expenseType: dto.expenseType,
-        },
-      },
-    })
-
-    return {
-      message: 'Đã gửi ghi nhận chi phí phát sinh, đang chờ Chủ xưởng phê duyệt',
-      expense,
-    }
-  }
-
-  /**
-   * [Bước 4] Giám sát kỹ thuật hiện trường (On-site QC Pass / Fail)
-   * Có cơ chế QC Blocking: Đánh rớt sẽ phạt Task về REWORK
+   * [Bước 4] Giám sát kỹ thuật hiện trường (On-site QC Pass / Fail theo từng cửa)
+   * Chỉ chuyển Project lên QC_PASSED khi TOÀN BỘ các bộ cửa trong dự án đều đã có phiếu QC ĐẠT.
    */
   async submitSiteQc(projectId: string, dto: SubmitSiteQcDto, inspectorId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
+      include: { doors: true },
     })
 
     if (!project) {
       throw new NotFoundException('Hồ sơ công trình không tồn tại')
     }
 
+    // 1. Kiểm tra bộ cửa có tồn tại và thuộc dự án này hay không
+    const door = await this.prisma.door.findFirst({
+      where: {
+        id: dto.doorId,
+        projectId,
+      },
+    })
+
+    if (!door) {
+      throw new NotFoundException('Không tìm thấy thông tin bộ cửa này trong công trình')
+    }
+
+    // 2. Kiểm tra lý do khi đánh rớt
     if (!dto.isPassed && !dto.failReason) {
       throw new BadRequestException('Khi đánh rớt kiểm định kỹ thuật (isPassed = false), bắt buộc phải có failReason!')
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Tạo phiếu QC hiện trường
+      // 3. Tạo phiếu QC hiện trường gắn chặt với từng bộ cửa
       const qcTicket = await tx.qcTicket.create({
         data: {
           projectId,
@@ -307,17 +306,17 @@ export class InstallationService {
           isPassed: dto.isPassed,
           failReason: dto.failReason,
           checkItems: dto.checkItems as Prisma.InputJsonValue,
-          evidenceImages: dto.evidenceImages as Prisma.InputJsonValue,
+          evidenceImages: dto.evidenceImages as unknown as Prisma.InputJsonValue,
         },
       })
 
+      // 4. Trường hợp KHÔNG ĐẠT: Phạt task của cửa này về REWORK
       if (!dto.isPassed) {
-        // [CƠ CHẾ QC BLOCKING] Phạt các task liên quan về REWORK
         const targetTasks = await tx.task.findMany({
           where: {
             projectId,
+            doorId: dto.doorId,
             taskType: TaskType.ON_SITE_INSTALLATION,
-            ...(dto.doorId ? { doorId: dto.doorId } : {}),
           },
         })
 
@@ -327,7 +326,7 @@ export class InstallationService {
             data: {
               status: TaskStatus.REWORK,
               reworkCount: { increment: 1 },
-              reworkReason: dto.failReason,
+              reworkReason: `[Cửa ${door.code}] ${dto.failReason}`,
             },
           })
         }
@@ -340,6 +339,8 @@ export class InstallationService {
             targetId: qcTicket.id,
             metaData: {
               projectId,
+              doorId: dto.doorId,
+              doorCode: door.code,
               failReason: dto.failReason,
               reworkedTasksCount: targetTasks.length,
             },
@@ -347,23 +348,31 @@ export class InstallationService {
         })
 
         return {
-          message: 'QC Hiện trường: KHÔNG ĐẠT. Các tác vụ đã bị đẩy về trạng thái sửa chữa (REWORK)!',
+          message: `QC cửa ${door.code}: KHÔNG ĐẠT. Tác vụ lắp đặt đã bị đẩy về REWORK!`,
           qcTicket,
           isPassed: false,
         }
       }
 
-      // [TRƯỜNG HỢP QC PASS] Kiểm tra nếu tất cả task lắp đặt đã xong -> Chuyển Project sang QC_PASSED
-      const incompleteTasksCount = await tx.task.count({
+      // 5. Trường hợp ĐẠT: Kiểm tra xem TẤT CẢ các bộ cửa trong dự án đã có phiếu QC hiện trường đạt hay chưa
+      const totalDoorsCount = project.doors.length
+
+      const passedQcTickets = await tx.qcTicket.findMany({
         where: {
           projectId,
-          taskType: TaskType.ON_SITE_INSTALLATION,
-          status: { not: TaskStatus.DONE },
+          stage: QcStage.ON_SITE_INSPECTION,
+          isPassed: true,
         },
+        select: { doorId: true },
       })
 
+      const passedDoorIds = new Set(passedQcTickets.map((t) => t.doorId))
+      passedDoorIds.add(dto.doorId)
+
+      const allDoorsPassed = project.doors.every((d) => passedDoorIds.has(d.id))
+
       let projectUpdated = false
-      if (incompleteTasksCount === 0) {
+      if (allDoorsPassed && totalDoorsCount > 0) {
         await tx.project.update({
           where: { id: projectId },
           data: { status: ProjectStatus.QC_PASSED },
@@ -379,6 +388,8 @@ export class InstallationService {
           targetId: qcTicket.id,
           metaData: {
             projectId,
+            doorId: dto.doorId,
+            doorCode: door.code,
             projectStatusUpdated: projectUpdated ? ProjectStatus.QC_PASSED : project.status,
           },
         },
@@ -386,8 +397,8 @@ export class InstallationService {
 
       return {
         message: projectUpdated
-          ? 'Nghiệm thu hiện trường ĐẠT CHUẨN! Dự án đã chuyển sang trạng thái QC_PASSED (Sẵn sàng bàn giao).'
-          : 'Nghiệm thu hạng mục thành công!',
+          ? `Nghiệm thu cửa ${door.code} thành công. TẤT CẢ các bộ cửa trong công trình đã đạt chuẩn, chuyển sang trạng thái QC_PASSED!`
+          : `Nghiệm thu cửa ${door.code} ĐẠT CHUẨN! (Vẫn còn các bộ cửa khác đang chờ nghiệm thu)`,
         qcTicket,
         isPassed: true,
       }

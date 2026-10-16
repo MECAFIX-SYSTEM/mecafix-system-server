@@ -3,7 +3,6 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import { InstallationService } from './installation.service'
 import { StartInstallationDto } from './dto/start-installation.dto'
 import { UpdateInstallationProgressDto } from './dto/update-installation-progress.dto'
-import { CreateSiteExpenseDto } from './dto/create-site-expense.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -65,21 +64,6 @@ export class InstallationController {
   @ApiResponse({ status: 200, description: 'Báo cáo hoàn thành thành công' })
   async completeInstallation(@Param('id') taskId: string, @CurrentUser() user: User) {
     return this.installationService.completeInstallation(taskId, user.id)
-  }
-
-  @Post('projects/:projectId/expenses')
-  @Roles(UserRole.ON_SITE_INSTALLER, UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[BƯỚC 3 - THỢ LẮP] Gửi chi phí phát sinh thực tế',
-    description: 'Khai báo chi phí xe ba gác, bốc vác tầng cao, mua thêm ốc vít/keo kèm ảnh hóa đơn.',
-  })
-  @ApiResponse({ status: 201, description: 'Ghi nhận chi phí phát sinh thành công' })
-  async createExpense(
-    @Param('projectId') projectId: string,
-    @Body() dto: CreateSiteExpenseDto,
-    @CurrentUser() user: User,
-  ) {
-    return this.installationService.createSiteExpense(projectId, dto, user.id)
   }
 
   @Post('projects/:projectId/qc')

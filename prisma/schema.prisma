@@ -32,13 +32,21 @@ enum ProjectStatus {
 
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
-  // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
+  SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
   CASEMENT_WINDOW // Cửa sổ mở quay / hất
   FIXED_WINDOW // Vách cố định (Fix)
 }
 
+enum OpeningDirection {
+  LEFT // Mở quay trái
+  RIGHT // Mở quay phải
+  UP // Mở hất lên (cửa sổ)
+  FIXED // Vách cố định không mở
+}
+
 enum AluminumSystem {
   XINGFA_55 // Hệ 55 vát cạnh hoặc tiêu chuẩn
+  XINGFA_65 // Hệ khung bao 65 (Rãnh C / Class A tiêu chuẩn mới)
   XINGFA_93 // Hệ 93 trượt lùa
   SLIM_INTERIOR // Hệ nhôm nội thất siêu mỏng
   OTHER_SYSTEM // Hệ phụ trợ khác
@@ -182,26 +190,27 @@ model Project {
 }
 
 model Door {
-  id             String         @id @default(uuid())
-  projectId      String
-  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  code           String // D1, D2, W1...
-  doorType       DoorType
-  system         AluminumSystem
-  openingDirection  OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
-  rawWidth       Decimal        @db.Decimal(8, 2) // mm phủ bì
-  rawHeight      Decimal        @db.Decimal(8, 2) // mm phủ bì
-  quantity       Int            @default(1)
-  wallNotes      String?        @db.Text
-  hardwareConfig Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
+  id                String            @id @default(uuid())
+  projectId         String
+  project           Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  code              String // D1, D2, W1...
+  doorType          DoorType
+  system            AluminumSystem
+  numberOfLeaves    Int               @default(1) // Số cánh (1 cánh, 2 cánh, 4 cánh) -> Rất quan trọng để áp công thức trừ!
+  openingDirection  OpeningDirection?
+  rawWidth          Decimal           @db.Decimal(8, 2) // mm phủ bì
+  rawHeight         Decimal           @db.Decimal(8, 2) // mm phủ bì
+  quantity          Int               @default(1)
+  wallNotes         String?           @db.Text
+  hardwareConfig    Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
   glassType         GlassType
-  glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
-  glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
-  glassActualW      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  glassActualH      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  isGlassVerified   Boolean   @default(false) // Thợ xưởng chốt
+  glassWidthTheory  Decimal           @db.Decimal(8, 2) // mm lý thuyết
+  glassHeightTheory Decimal           @db.Decimal(8, 2) // mm lý thuyết
+  glassActualW      Decimal?          @db.Decimal(8, 2) // mm thợ đo thực tế
+  glassActualH      Decimal?          @db.Decimal(8, 2) // mm thợ đo thực tế
+  isGlassVerified   Boolean           @default(false) // Thợ xưởng chốt
   glassVerifiedAt   DateTime?
 
   createdAt DateTime @default(now())
@@ -295,6 +304,7 @@ model Task {
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])
+  @@index([doorId])
 }
 
 // =========================================================================
@@ -313,11 +323,12 @@ model QcTicket {
   isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
   failReason     String?  @db.Text
   checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
-  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
+  evidenceImages Json // { "overallImage": "url", "wallJointImage": "url", "hardwareImage": "url" }
   createdAt      DateTime @default(now())
 
   @@index([projectId])
   @@index([inspectorId])
+  @@index([doorId]) // Thêm index để lọc ảnh nghiệm thu của riêng từng cửa cực nhanh
 }
 
 model ProjectExpense {
@@ -349,11 +360,4 @@ model AuditLog {
 
   @@index([userId])
   @@index([targetEntity, targetId])
-}
-
-enum OpeningDirection {
-  LEFT   // Mở quay trái
-  RIGHT  // Mở quay phải
-  UP     // Mở hất lên (cửa sổ)
-  FIXED  // Vách cố định không mở
 }
