@@ -173,7 +173,7 @@ export class DoorsService {
   /**
    * Tạo bộ cửa mới:
    * - Tự động kế thừa hệ nhôm, loại kính, công thức hèm và đơn giá từ công trình (Project)
-   * - Bóc tách danh sách phôi cắt (DoorCutItem) và kính lý thuyết
+   * - Tính kính lý thuyết và thông số cánh
    * - Tự động tính giá: (W/1000) * (H/1000) * unitPricePerM2 * quantity
    * - Tự động cập nhật totalAreaM2, totalQuoted vào Project
    */
@@ -229,7 +229,7 @@ export class DoorsService {
       throw new ConflictException(`Mã cửa '${dto.code}' đã tồn tại trong công trình này`)
     }
 
-    // 3. Chạy Engine tính toán kích thước phôi, cánh và kính
+    // 3. Tính kích thước cánh và kính
     const calc = DoorCalculationEngine.calculate(
       dto.doorType,
       system,
@@ -248,29 +248,7 @@ export class DoorsService {
     const singleDoorPrice = Math.round(areaM2Single * unitPrice)
     const totalDoorPrice = singleDoorPrice * qty
 
-    // 5. Khởi tạo AluminumProfile nếu chưa có
-    let profile = await this.prisma.aluminumProfile.findFirst({
-      where: { system },
-    })
-
-    if (!profile) {
-      profile = await this.prisma.aluminumProfile.create({
-        data: {
-          code: system === AluminumSystem.XINGFA_65 ? 'KB-65-XINGFA' : 'OTHER-CUSTOM-SYSTEM',
-          name:
-            system === AluminumSystem.XINGFA_65
-              ? 'Khung bao 65 Xingfa'
-              : project.customSystemName || 'Hệ nhôm tùy biến',
-          system,
-          standardLengthMm: new Decimal(6000),
-          weightPerMeter: new Decimal(system === AluminumSystem.XINGFA_65 ? 1.25 : 1.55),
-          costPricePerMeter: new Decimal(unitPrice),
-          deductionRules: customDeductions ? (customDeductions as any) : { base: 'KhungBao65' },
-        },
-      })
-    }
-
-    // 6. Transaction: Lưu Door + DoorCutItem + Cập nhật tổng diện tích và tổng tiền dự án
+    // 5. Lưu cửa và cập nhật tổng diện tích, tổng tiền dự án
     const door = await this.prisma.$transaction(async (tx) => {
       const newDoor = await tx.door.create({
         data: {
@@ -289,18 +267,7 @@ export class DoorsService {
           glassHeightTheory: new Decimal(calc.glassHeightTheory),
           sashWidth: new Decimal(calc.sashWidth ?? 0), // cánh ngang (0 nếu là vách Fix)
           sashHeight: new Decimal(calc.sashHeight ?? 0), // cánh cao (0 nếu là vách Fix)
-          doorCutItems: {
-            create: calc.cutItems.map((item) => ({
-              profileId: profile.id,
-              partName: item.partName,
-              cutLengthMm: new Decimal(item.cutLengthMm),
-              cutAngleLeft: item.cutAngleLeft,
-              cutAngleRight: item.cutAngleRight,
-              quantity: item.quantity * qty,
-            })),
-          },
         },
-        include: { doorCutItems: true },
       })
 
       // Lấy toàn bộ danh sách cửa của công trình để tính tổng
@@ -437,9 +404,6 @@ export class DoorsService {
     const door = await this.prisma.door.findUnique({
       where: { id },
       include: {
-        doorCutItems: {
-          include: { profile: true },
-        },
         project: {
           select: {
             id: true,
@@ -507,7 +471,6 @@ export class DoorsService {
 
     const system = door.system
     const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-    const customDeductions = this.getCustomDeductions(system, door.project.customConfig, updatedType)
 
     const ruleComponents = readDoorRuleComponents(door.variantRule?.components)
     const components = ruleComponents.length > 0 ? ruleComponents : [{ position: 'SINGLE', doorType: updatedType }]
@@ -624,8 +587,6 @@ export class DoorsService {
     const glassHeightTheory = componentMeasurements[0].glassHeightTheory
     const sashWidth = componentMeasurements[0].sashWidth ?? 0
     const sashHeight = componentMeasurements[0].sashHeight ?? 0
-    const calculatedCutItems = componentCalculations.flatMap(({ calculation }) => calculation.cutItems)
-
     if (!usesMultipleComponents && components[0].doorType !== updatedType) {
       throw new BadRequestException(
         `Loại cửa ${updatedType} không khớp với component đã cấu hình (${components[0].doorType})`,
@@ -645,30 +606,7 @@ export class DoorsService {
       }),
     )
 
-    let profile = await this.prisma.aluminumProfile.findFirst({
-      where: { system },
-    })
-
-    if (!profile) {
-      profile = await this.prisma.aluminumProfile.create({
-        data: {
-          code: system === AluminumSystem.XINGFA_65 ? 'KB-65-XINGFA' : 'OTHER-CUSTOM-SYSTEM',
-          name:
-            system === AluminumSystem.XINGFA_65
-              ? 'Khung bao 65 Xingfa'
-              : door.project.customSystemName || 'Hệ nhôm tùy biến',
-          system,
-          standardLengthMm: new Decimal(6000),
-          weightPerMeter: new Decimal(system === AluminumSystem.XINGFA_65 ? 1.25 : 1.55),
-          costPricePerMeter: new Decimal(unitPrice),
-          deductionRules: customDeductions ? (customDeductions as any) : { base: 'KhungBao65' },
-        },
-      })
-    }
-
     const updateResult = await this.prisma.$transaction(async (tx) => {
-      await tx.doorCutItem.deleteMany({ where: { doorId: id } })
-
       const result = await tx.door.update({
         where: { id },
         data: {
@@ -685,18 +623,7 @@ export class DoorsService {
           glassHeightTheory: new Decimal(glassHeightTheory),
           sashWidth: new Decimal(sashWidth),
           sashHeight: new Decimal(sashHeight),
-          doorCutItems: {
-            create: calculatedCutItems.map((item) => ({
-              profileId: profile.id,
-              partName: item.partName,
-              cutLengthMm: new Decimal(item.cutLengthMm),
-              cutAngleLeft: item.cutAngleLeft,
-              cutAngleRight: item.cutAngleRight,
-              quantity: item.quantity * updatedQty,
-            })),
-          },
         },
-        include: { doorCutItems: true },
       })
 
       const allDoors = await tx.door.findMany({

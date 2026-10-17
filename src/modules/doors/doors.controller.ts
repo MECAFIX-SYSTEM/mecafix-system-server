@@ -97,7 +97,7 @@ export class DoorsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Xem chi tiết 1 bộ cửa, giá tiền & bảng phôi nhôm cần cắt',
+    summary: 'Xem chi tiết 1 bộ cửa, số đo và giá tiền',
   })
   @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
   async findOne(@Param('id') id: string) {
