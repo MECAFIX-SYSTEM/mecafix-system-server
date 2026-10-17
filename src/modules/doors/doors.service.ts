@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/restrict-template-expressions */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
@@ -13,7 +12,6 @@ import {
 import { PrismaService } from '../../database/prisma.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
-import { VerifyGlassDto } from './dto/verify-glass.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
 import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
@@ -79,8 +77,8 @@ export interface DoorComponentMeasurement {
   rawHeight: number
   glassWidthTheory: number
   glassHeightTheory: number
-  glassActualW?: number
-  glassActualH?: number
+  sashWidth?: number
+  sashHeight?: number
 }
 
 function readComponentMeasurements(value: unknown): DoorComponentMeasurement[] {
@@ -175,7 +173,7 @@ export class DoorsService {
   /**
    * Tạo bộ cửa mới:
    * - Tự động kế thừa hệ nhôm, loại kính, công thức hèm và đơn giá từ công trình (Project)
-   * - Bóc tách danh sách phôi cắt (DoorCutItem) và kính lý thuyết
+   * - Tính kính lý thuyết và thông số cánh
    * - Tự động tính giá: (W/1000) * (H/1000) * unitPricePerM2 * quantity
    * - Tự động cập nhật totalAreaM2, totalQuoted vào Project
    */
@@ -231,13 +229,14 @@ export class DoorsService {
       throw new ConflictException(`Mã cửa '${dto.code}' đã tồn tại trong công trình này`)
     }
 
-    // 3. Chạy Engine tính toán kích thước phôi và kính
+    // 3. Tính kích thước cánh và kính
     const calc = DoorCalculationEngine.calculate(
       dto.doorType,
       system,
       dto.rawWidth,
       dto.rawHeight,
       dto.numPanels ?? 1,
+
       customDeductions,
     )
 
@@ -249,29 +248,7 @@ export class DoorsService {
     const singleDoorPrice = Math.round(areaM2Single * unitPrice)
     const totalDoorPrice = singleDoorPrice * qty
 
-    // 5. Khởi tạo AluminumProfile nếu chưa có
-    let profile = await this.prisma.aluminumProfile.findFirst({
-      where: { system },
-    })
-
-    if (!profile) {
-      profile = await this.prisma.aluminumProfile.create({
-        data: {
-          code: system === AluminumSystem.XINGFA_65 ? 'KB-65-XINGFA' : 'OTHER-CUSTOM-SYSTEM',
-          name:
-            system === AluminumSystem.XINGFA_65
-              ? 'Khung bao 65 Xingfa'
-              : project.customSystemName || 'Hệ nhôm tùy biến',
-          system,
-          standardLengthMm: new Decimal(6000),
-          weightPerMeter: new Decimal(system === AluminumSystem.XINGFA_65 ? 1.25 : 1.55),
-          costPricePerMeter: new Decimal(unitPrice),
-          deductionRules: customDeductions ? (customDeductions as any) : { base: 'KhungBao65' },
-        },
-      })
-    }
-
-    // 6. Transaction: Lưu Door + DoorCutItem + Cập nhật tổng diện tích và tổng tiền dự án
+    // 5. Lưu cửa và cập nhật tổng diện tích, tổng tiền dự án
     const door = await this.prisma.$transaction(async (tx) => {
       const newDoor = await tx.door.create({
         data: {
@@ -288,19 +265,9 @@ export class DoorsService {
           glassType,
           glassWidthTheory: new Decimal(calc.glassWidthTheory),
           glassHeightTheory: new Decimal(calc.glassHeightTheory),
-          isGlassVerified: false,
-          doorCutItems: {
-            create: calc.cutItems.map((item) => ({
-              profileId: profile.id,
-              partName: item.partName,
-              cutLengthMm: new Decimal(item.cutLengthMm),
-              cutAngleLeft: item.cutAngleLeft,
-              cutAngleRight: item.cutAngleRight,
-              quantity: item.quantity * qty,
-            })),
-          },
+          sashWidth: new Decimal(calc.sashWidth ?? 0), // cánh ngang (0 nếu là vách Fix)
+          sashHeight: new Decimal(calc.sashHeight ?? 0), // cánh cao (0 nếu là vách Fix)
         },
-        include: { doorCutItems: true },
       })
 
       // Lấy toàn bộ danh sách cửa của công trình để tính tổng
@@ -341,6 +308,7 @@ export class DoorsService {
           unitPrice,
           totalPrice: totalDoorPrice,
           glassTheory: `${calc.glassWidthTheory} x ${calc.glassHeightTheory}`,
+          sashSize: `${calc.sashWidth ?? 0} x ${calc.sashHeight ?? 0}`,
         },
       },
     })
@@ -436,9 +404,6 @@ export class DoorsService {
     const door = await this.prisma.door.findUnique({
       where: { id },
       include: {
-        doorCutItems: {
-          include: { profile: true },
-        },
         project: {
           select: {
             id: true,
@@ -503,16 +468,9 @@ export class DoorsService {
       dto.numPanels ?? door.numPanels ?? getComponentPanelCount(door.variantRule?.variantKey, 'SINGLE', updatedType)
     const updatedQty = dto.quantity ?? door.quantity
     const updatedDirection = dto.openingDirection ?? door.openingDirection
-    const dimensionsChanged =
-      dto.rawWidth !== undefined ||
-      dto.rawHeight !== undefined ||
-      dto.componentMeasurements !== undefined ||
-      dto.doorType !== undefined ||
-      dto.numPanels !== undefined
 
     const system = door.system
     const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-    const customDeductions = this.getCustomDeductions(system, door.project.customConfig, updatedType)
 
     const ruleComponents = readDoorRuleComponents(door.variantRule?.components)
     const components = ruleComponents.length > 0 ? ruleComponents : [{ position: 'SINGLE', doorType: updatedType }]
@@ -605,16 +563,20 @@ export class DoorsService {
         rawHeight: measurement.rawHeight,
         glassWidthTheory: componentCalc.glassWidthTheory,
         glassHeightTheory: componentCalc.glassHeightTheory,
+        sashWidth: componentCalc.sashWidth,
+        sashHeight: componentCalc.sashHeight,
       }
     })
     const componentMeasurements = componentCalculations.map(
-      ({ position, doorType, rawWidth, rawHeight, glassWidthTheory, glassHeightTheory }) => ({
+      ({ position, doorType, rawWidth, rawHeight, glassWidthTheory, glassHeightTheory, sashWidth, sashHeight }) => ({
         position,
         doorType,
         rawWidth,
         rawHeight,
         glassWidthTheory,
         glassHeightTheory,
+        sashWidth,
+        sashHeight,
       }),
     )
 
@@ -623,8 +585,8 @@ export class DoorsService {
     updatedHeight = envelope.rawHeight
     const glassWidthTheory = componentMeasurements[0].glassWidthTheory
     const glassHeightTheory = componentMeasurements[0].glassHeightTheory
-    const calculatedCutItems = componentCalculations.flatMap(({ calculation }) => calculation.cutItems)
-
+    const sashWidth = componentMeasurements[0].sashWidth ?? 0
+    const sashHeight = componentMeasurements[0].sashHeight ?? 0
     if (!usesMultipleComponents && components[0].doorType !== updatedType) {
       throw new BadRequestException(
         `Loại cửa ${updatedType} không khớp với component đã cấu hình (${components[0].doorType})`,
@@ -639,33 +601,12 @@ export class DoorsService {
         rawHeight: measurement.rawHeight,
         glassWidthTheory: measurement.glassWidthTheory,
         glassHeightTheory: measurement.glassHeightTheory,
+        sashWidth: measurement.sashWidth ?? 0,
+        sashHeight: measurement.sashHeight ?? 0,
       }),
     )
 
-    let profile = await this.prisma.aluminumProfile.findFirst({
-      where: { system },
-    })
-
-    if (!profile) {
-      profile = await this.prisma.aluminumProfile.create({
-        data: {
-          code: system === AluminumSystem.XINGFA_65 ? 'KB-65-XINGFA' : 'OTHER-CUSTOM-SYSTEM',
-          name:
-            system === AluminumSystem.XINGFA_65
-              ? 'Khung bao 65 Xingfa'
-              : door.project.customSystemName || 'Hệ nhôm tùy biến',
-          system,
-          standardLengthMm: new Decimal(6000),
-          weightPerMeter: new Decimal(system === AluminumSystem.XINGFA_65 ? 1.25 : 1.55),
-          costPricePerMeter: new Decimal(unitPrice),
-          deductionRules: customDeductions ? (customDeductions as any) : { base: 'KhungBao65' },
-        },
-      })
-    }
-
     const updateResult = await this.prisma.$transaction(async (tx) => {
-      await tx.doorCutItem.deleteMany({ where: { doorId: id } })
-
       const result = await tx.door.update({
         where: { id },
         data: {
@@ -678,26 +619,11 @@ export class DoorsService {
           quantity: updatedQty,
           ...(dto.wallNotes !== undefined && { wallNotes: dto.wallNotes }),
           ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
-          ...(dimensionsChanged && {
-            glassActualW: null,
-            glassActualH: null,
-            isGlassVerified: false,
-            glassVerifiedAt: null,
-          }),
           glassWidthTheory: new Decimal(glassWidthTheory),
           glassHeightTheory: new Decimal(glassHeightTheory),
-          doorCutItems: {
-            create: calculatedCutItems.map((item) => ({
-              profileId: profile.id,
-              partName: item.partName,
-              cutLengthMm: new Decimal(item.cutLengthMm),
-              cutAngleLeft: item.cutAngleLeft,
-              cutAngleRight: item.cutAngleRight,
-              quantity: item.quantity * updatedQty,
-            })),
-          },
+          sashWidth: new Decimal(sashWidth),
+          sashHeight: new Decimal(sashHeight),
         },
-        include: { doorCutItems: true },
       })
 
       const allDoors = await tx.door.findMany({
@@ -759,162 +685,6 @@ export class DoorsService {
         unitPricePerM2: unitPrice,
         totalDoorPrice: Math.round(exactAreaM2 * unitPrice * updatedQty),
       },
-    }
-  }
-
-  /**
-   * Chốt chặn lọt lòng kính thực tế
-   */
-  async verifyGlass(id: string, dto: VerifyGlassDto, userId: string) {
-    const door = await this.prisma.door.findUnique({
-      where: { id },
-      include: { project: true, variantRule: true },
-    })
-
-    if (!door) {
-      throw new NotFoundException('Không tìm thấy bộ cửa')
-    }
-
-    let warning: string | undefined
-    const componentMeasurements = readComponentMeasurements(door.componentMeasurements)
-    let updated: Awaited<ReturnType<typeof this.prisma.door.update>>
-    const variantComponents = readDoorRuleComponents(door.variantRule?.components)
-    const requiresComponentGlass =
-      (door.variantRule?.requiresMullionDimension ?? false) ||
-      variantComponents.length > 1 ||
-      variantComponents.some((component) => component.position.toUpperCase() === 'GRID')
-
-    if (requiresComponentGlass) {
-      if (componentMeasurements.length === 0) {
-        throw new BadRequestException('Cần nhập và lưu số đo phủ bì từng khoang trước khi xác nhận kính')
-      }
-      if (!dto.componentGlassMeasurements || dto.glassActualW !== undefined || dto.glassActualH !== undefined) {
-        throw new BadRequestException(
-          'Cửa chia đố cần gửi componentGlassMeasurements cho từng khoang, không gửi kích thước kính tổng',
-        )
-      }
-
-      const glassPositions = dto.componentGlassMeasurements.map((item) => item.position.toUpperCase())
-      if (
-        dto.componentGlassMeasurements.length !== componentMeasurements.length ||
-        new Set(glassPositions).size !== glassPositions.length ||
-        componentMeasurements.some((item) => !glassPositions.includes(item.position.toUpperCase()))
-      ) {
-        throw new BadRequestException(
-          `Cần nhập đủ kích thước kính thực tế cho từng khoang: ${componentMeasurements.map((item) => item.position).join(', ')}`,
-        )
-      }
-
-      const updatedMeasurements = componentMeasurements.map((measurement) => {
-        const actual = dto.componentGlassMeasurements!.find(
-          (item) => item.position.toUpperCase() === measurement.position.toUpperCase(),
-        )!
-        return {
-          ...measurement,
-          glassActualW: actual.glassActualW,
-          glassActualH: actual.glassActualH,
-        }
-      })
-      const mismatches = updatedMeasurements.flatMap((measurement) => {
-        const diffW = Math.abs(measurement.glassActualW! - measurement.glassWidthTheory)
-        const diffH = Math.abs(measurement.glassActualH! - measurement.glassHeightTheory)
-        return diffW > 5 || diffH > 5 ? [`${measurement.position}: W lệch ${diffW}mm, H lệch ${diffH}mm`] : []
-      })
-      if (mismatches.length > 0) {
-        warning = `Cảnh báo: Kích thước kính thực tế lệch quá 5mm so với lý thuyết (${mismatches.join('; ')}).`
-      }
-
-      const componentMeasurementsJson: Prisma.InputJsonArray = updatedMeasurements.map(
-        (measurement): Prisma.InputJsonObject => ({
-          position: measurement.position,
-          doorType: measurement.doorType,
-          rawWidth: measurement.rawWidth,
-          rawHeight: measurement.rawHeight,
-          glassWidthTheory: measurement.glassWidthTheory,
-          glassHeightTheory: measurement.glassHeightTheory,
-          glassActualW: measurement.glassActualW!,
-          glassActualH: measurement.glassActualH!,
-        }),
-      )
-      const firstMeasurement = updatedMeasurements[0]
-      updated = await this.prisma.door.update({
-        where: { id },
-        data: {
-          componentMeasurements: componentMeasurementsJson,
-          glassActualW: new Decimal(firstMeasurement.glassActualW!),
-          glassActualH: new Decimal(firstMeasurement.glassActualH!),
-          isGlassVerified: true,
-          glassVerifiedAt: new Date(),
-        },
-      })
-    } else {
-      if (dto.componentGlassMeasurements || dto.glassActualW === undefined || dto.glassActualH === undefined) {
-        throw new BadRequestException('Cửa một khoang cần gửi glassActualW và glassActualH')
-      }
-
-      const diffW = Math.abs(dto.glassActualW - Number(door.glassWidthTheory))
-      const diffH = Math.abs(dto.glassActualH - Number(door.glassHeightTheory))
-      if (diffW > 5 || diffH > 5) {
-        warning = `Cảnh báo: Kích thước đo thực tế lệch W=${diffW}mm, H=${diffH}mm so với lý thuyết (Nguy cơ ép khung bị lệch)!`
-      }
-
-      const singleComponent = componentMeasurements[0]
-      const componentMeasurementsJson = singleComponent
-        ? [
-            {
-              position: singleComponent.position,
-              doorType: singleComponent.doorType,
-              rawWidth: singleComponent.rawWidth,
-              rawHeight: singleComponent.rawHeight,
-              glassWidthTheory: singleComponent.glassWidthTheory,
-              glassHeightTheory: singleComponent.glassHeightTheory,
-              glassActualW: dto.glassActualW,
-              glassActualH: dto.glassActualH,
-            } satisfies Prisma.InputJsonObject,
-          ]
-        : undefined
-      updated = await this.prisma.door.update({
-        where: { id },
-        data: {
-          ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
-          glassActualW: new Decimal(dto.glassActualW),
-          glassActualH: new Decimal(dto.glassActualH),
-          isGlassVerified: true,
-          glassVerifiedAt: new Date(),
-        },
-      })
-    }
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'VERIFY_GLASS_MEASUREMENT',
-        targetEntity: 'Door',
-        targetId: id,
-        metaData: {
-          theory: componentMeasurements.length
-            ? componentMeasurements.map((measurement) => ({
-                position: measurement.position,
-                width: measurement.glassWidthTheory,
-                height: measurement.glassHeightTheory,
-              }))
-            : `${door.glassWidthTheory} x ${door.glassHeightTheory}`,
-          actual: dto.componentGlassMeasurements
-            ? dto.componentGlassMeasurements.map((measurement): Prisma.InputJsonObject => ({
-                position: measurement.position,
-                glassActualW: measurement.glassActualW,
-                glassActualH: measurement.glassActualH,
-              }))
-            : `${dto.glassActualW} x ${dto.glassActualH}`,
-          warning,
-        },
-      },
-    })
-
-    return {
-      message: 'Đã xác nhận số đo lọt lòng kính thực tế thành công',
-      door: updated,
-      warning,
     }
   }
 

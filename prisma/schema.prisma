@@ -32,7 +32,6 @@ enum ProjectStatus {
 
 enum DoorType {
   CASEMENT_DOOR // Cửa đi mở quay
-  // SLIDING_DOOR // Cửa đi/cửa sổ mở lùa
   CASEMENT_WINDOW // Cửa sổ mở quay / hất
   FIXED_WINDOW // Vách cố định (Fix)
 }
@@ -64,13 +63,6 @@ enum TaskStatus {
   IN_PROGRESS // Đang làm (Timer đang chạy)
   DONE // Hoàn thành
   REWORK // Bị QC đánh lỗi, đang sửa lại
-}
-
-enum GlassOrderStatus {
-  WAITING_MEASUREMENT // Chờ thợ ép khung đo thực tế
-  VERIFIED_BY_WORKSHOP // Thợ đã xác nhận 100% khớp số đo lọt lòng
-  APPROVED_BY_OWNER // Chủ xưởng đã duyệt gửi nhà máy
-  DELIVERED // Kính đã về xưởng an toàn
 }
 
 enum QcStage {
@@ -121,23 +113,7 @@ model AluminumProfile {
   costPricePerMeter Decimal        @db.Decimal(12, 2) // Giá vốn nhôm (Bảo mật RBAC)
   deductionRules    Json // { "casement": "H - 45", "angleLeft": 45, "angleRight": 45 }
 
-  // Relations
-  doorCutItems DoorCutItem[]
-  cutListPlans CutListPlan[]
-
   @@index([system])
-}
-
-model HardwareItem {
-  id           String  @id @default(uuid())
-  sku          String  @unique // KINLONG-4D, DRAHO-LOCK...
-  name         String
-  category     String // Bản lề, Khóa, Tay nắm, Ke góc, Gioăng, Keo
-  unit         String // Cái, Bộ, Mét, Chai
-  costPrice    Decimal @db.Decimal(12, 2)
-  sellingPrice Decimal @db.Decimal(12, 2)
-
-  @@index([category])
 }
 
 // =========================================================================
@@ -179,12 +155,10 @@ model Project {
   updatedAt DateTime @updatedAt
 
   // Relations
-  doors        Door[]
-  glassOrder   GlassOrder?
-  cutListPlans CutListPlan[]
-  tasks        Task[]
-  qcTickets    QcTicket[]
-  expenses     ProjectExpense[]
+  doors     Door[]
+  tasks     Task[]
+  qcTickets QcTicket[]
+  expenses  ProjectExpense[]
 
   @@index([status])
   @@index([assignedToId])
@@ -237,73 +211,22 @@ model Door {
   glassType         GlassType
   glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
   glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
-  glassActualW      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  glassActualH      Decimal?  @db.Decimal(8, 2) // mm thợ đo thực tế
-  isGlassVerified   Boolean   @default(false) // Thợ xưởng chốt
-  glassVerifiedAt   DateTime?
+
+  sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
+  sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
 
   createdAt DateTime @default(now())
 
   // Relations
-  doorCutItems DoorCutItem[]
-  tasks        Task[]
-  qcTickets    QcTicket[]
+  tasks     Task[]
+  qcTickets QcTicket[]
 
   @@index([projectId])
   @@index([variantRuleId])
 }
 
-model DoorCutItem {
-  id            String          @id @default(uuid())
-  doorId        String
-  door          Door            @relation(fields: [doorId], references: [id], onDelete: Cascade)
-  profileId     String
-  profile       AluminumProfile @relation(fields: [profileId], references: [id])
-  partName      String // Khung đứng, Khung ngang, Cánh đứng...
-  cutLengthMm   Decimal         @db.Decimal(8, 2)
-  cutAngleLeft  Int             @default(45)
-  cutAngleRight Int             @default(45)
-  quantity      Int // Tổng số đoạn cần cắt
-
-  @@index([doorId])
-  @@index([profileId])
-}
-
 // =========================================================================
-// 4. CUT-LIST & ĐẶT KÍNH (Tối ưu vật tư & Chốt chặn mua hàng)
-// =========================================================================
-
-model CutListPlan {
-  id              String          @id @default(uuid())
-  projectId       String
-  project         Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  profileId       String
-  profile         AluminumProfile @relation(fields: [profileId], references: [id])
-  totalStockBars  Int // Số cây 6m cần xuất
-  wastePercentage Decimal         @db.Decimal(5, 2) // % hao hụt
-  cuttingPatterns Json // [{ "bar": 1, "cuts": [2150, 2150, 1500], "waste": 200 }]
-  createdAt       DateTime        @default(now())
-
-  @@index([projectId])
-  @@index([profileId])
-}
-
-model GlassOrder {
-  id             String           @id @default(uuid())
-  projectId      String           @unique
-  project        Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  status         GlassOrderStatus @default(WAITING_MEASUREMENT)
-  supplierName   String?
-  totalAreaM2    Decimal          @default(0) @db.Decimal(8, 2)
-  totalCost      Decimal          @default(0) @db.Decimal(12, 2)
-  ownerApproved  Boolean          @default(false)
-  approvedAt     DateTime?
-  glassSpecsJson Json // Quy cách chi tiết gửi xưởng kính
-  updatedAt      DateTime         @updatedAt
-}
-
-// =========================================================================
-// 5. KANBAN, ĐO LƯỜNG HIỆU SUẤT & CHỐNG THỢ LƯỜI (Luồng 3 & 6)
+// 4. KANBAN, ĐO LƯỜNG HIỆU SUẤT & CHỐNG THỢ LƯỜI (Luồng 3 & 6)
 // =========================================================================
 
 model Task {
@@ -381,7 +304,7 @@ model AuditLog {
   userId       String
   user         User     @relation("UserAuditLogs", fields: [userId], references: [id])
   action       String // CONFIRM_PRODUCTION, APPROVE_GLASS, BLOCK_QC, SETTLE_PROJECT
-  targetEntity String // Project, Door, GlassOrder...
+  targetEntity String // Project, Door...
   targetId     String
   metaData     Json?
   createdAt    DateTime @default(now())

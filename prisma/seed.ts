@@ -17,7 +17,7 @@ import {
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
-const allVariantRules = require('./allVariantRules-final.json')
+const allVariantRules = require('./allVariantRules-cuoicung.json')
 // Khởi tạo connection pool với DATABASE_URL
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 const adapter = new PrismaPg(pool)
@@ -160,74 +160,6 @@ async function main() {
   console.log('✅ Đã tạo thành công Master Data Profile nhôm Xingfa 65')
 
   // -------------------------------------------------------------------------
-  // 4. MASTER DATA: PHỤ KIỆN & VẬT TƯ TIÊU HAO
-  // -------------------------------------------------------------------------
-  const hardwares = [
-    {
-      sku: 'KINLONG-4D-HINGE',
-      name: 'Bản lề 4D Kinlong cửa đi',
-      category: 'Bản lề',
-      unit: 'Cái',
-      costPrice: 85000,
-      sellingPrice: 130000,
-    },
-    {
-      sku: 'DRAHO-MULTI-LOCK',
-      name: 'Bộ khóa đa điểm Draho cửa đi',
-      category: 'Khóa',
-      unit: 'Bộ',
-      costPrice: 320000,
-      sellingPrice: 550000,
-    },
-    {
-      sku: 'CORNER-KEY-65',
-      name: 'Ke ép góc nhôm Xingfa hệ 65',
-      category: 'Ke góc',
-      unit: 'Cái',
-      costPrice: 4500,
-      sellingPrice: 8000,
-    },
-    {
-      sku: 'EPDM-RUBBER-GASKET',
-      name: 'Gioăng cao su chèn kính EPDM',
-      category: 'Gioăng',
-      unit: 'Mét',
-      costPrice: 3500,
-      sellingPrice: 6000,
-    },
-    {
-      sku: 'APOLLO-SILICONE-A500',
-      name: 'Chai keo silicone Apollo A500',
-      category: 'Keo',
-      unit: 'Chai',
-      costPrice: 48000,
-      sellingPrice: 75000,
-    },
-  ]
-
-  for (const h of hardwares) {
-    await prisma.hardwareItem.upsert({
-      where: { sku: h.sku },
-      update: {
-        name: h.name,
-        category: h.category,
-        unit: h.unit,
-        costPrice: h.costPrice,
-        sellingPrice: h.sellingPrice,
-      },
-      create: {
-        sku: h.sku,
-        name: h.name,
-        category: h.category,
-        unit: h.unit,
-        costPrice: h.costPrice,
-        sellingPrice: h.sellingPrice,
-      },
-    })
-  }
-  console.log('✅ Đã tạo thành công Master Data Phụ kiện & Vật tư')
-
-  // -------------------------------------------------------------------------
   // 5. DỮ LIỆU TEST MẪU DÀNH CHO CÔNG TRÌNH VÀ THI CÔNG
   // -------------------------------------------------------------------------
   const surveyor = await prisma.user.findUnique({
@@ -292,7 +224,6 @@ async function main() {
           glassType: GlassType.TEMPERED_8MM,
           glassWidthTheory: 725,
           glassHeightTheory: 2010,
-          isGlassVerified: true,
           wallNotes: 'Tường trát phẳng, nền đã ốp gạch xong',
         },
       })

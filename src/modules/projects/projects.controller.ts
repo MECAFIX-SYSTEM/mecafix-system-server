@@ -4,8 +4,8 @@ import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
-import { ApproveTechnicalDto } from './dto/approve-technical.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
+import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -139,16 +139,30 @@ export class ProjectsController {
     return this.projectsService.assignSurveyor(id, dto, user.id)
   }
 
-  @Patch(':id/approve-technical')
+  @Patch(':id/unit-price')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / KỸ THUẬT TRƯỞNG] Duyệt hồ sơ kỹ thuật & Phát lệnh sản xuất',
-    description:
-      'Chỉ duyệt khi dự án đã ở QUOTED (mọi bộ cửa đã đo đủ và hệ thống đã tính tổng diện tích/giá). Chủ xưởng kiểm tra hồ sơ rồi bấm duyệt để chuyển sang PRODUCTION_CONFIRMED. Không thể bỏ qua bước khảo sát bằng API cập nhật trạng thái.',
+    summary: '[CHỦ XƯỞNG] Điều chỉnh đơn giá cuối cùng cho dự án đã khảo sát',
+    description: `
+Chỉ dùng sau khi toàn bộ bộ cửa đã được đo và dự án ở trạng thái \`QUOTED\`, trước khi duyệt kỹ thuật/sản xuất.
+
+Đơn giá mới áp dụng riêng cho dự án này. Hệ thống giữ nguyên số đo, tính lại giá của từng cửa theo diện tích phủ bì × \`unitPricePerM2\` × số lượng, rồi cập nhật \`totalAreaM2\` và \`totalQuoted\`. Có thể gọi lại endpoint này khi dự án vẫn ở \`QUOTED\`; mọi lần thay đổi được ghi audit log.
+
+Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá chi tiết mới nhất.
+    `,
   })
-  @ApiResponse({ status: 200, type: ProjectResponseDto })
-  async approveTechnical(@Param('id') id: string, @Body() dto: ApproveTechnicalDto, @CurrentUser() user: User) {
-    return this.projectsService.approveTechnical(id, dto, user.id)
+  @ApiBody({
+    type: UpdateProjectUnitPriceDto,
+    examples: {
+      'Giá ưu đãi riêng cho khách quen': {
+        value: { unitPricePerM2: 2200000 },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã cập nhật đơn giá và tính lại tổng báo giá' })
+  @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
+  async updateUnitPrice(@Param('id') id: string, @Body() dto: UpdateProjectUnitPriceDto, @CurrentUser() user: User) {
+    return this.projectsService.updateUnitPrice(id, dto, user.id)
   }
 
   @Patch(':id/status')

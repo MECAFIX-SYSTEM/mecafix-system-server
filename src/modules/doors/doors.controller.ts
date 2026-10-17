@@ -1,9 +1,8 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common'
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody } from '@nestjs/swagger'
+import { Controller, Get, Post, Patch, Body, Param, UseGuards } from '@nestjs/common'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody, ApiParam } from '@nestjs/swagger'
 import { DoorsService } from './doors.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
-import { VerifyGlassDto } from './dto/verify-glass.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
@@ -98,27 +97,33 @@ export class DoorsController {
 
   @Get(':id')
   @ApiOperation({
-    summary: 'Xem chi tiết 1 bộ cửa, giá tiền & bảng phôi nhôm cần cắt',
+    summary: 'Xem chi tiết 1 bộ cửa, số đo và giá tiền',
   })
   @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
   async findOne(@Param('id') id: string) {
     return this.doorsService.findOne(id)
   }
 
-  @Patch(':id')
+  @Patch(':doorId')
   @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
+  @ApiParam({
+    name: 'doorId',
+    description:
+      'ID của bộ cửa cần nhập số đo. Lấy từ doorsToMeasure[].doorId trong GET /api/v1/doors/survey-task/{projectId} hoặc từ response preset danh sách cửa.',
+    example: 'd6ff18a2-50d5-4176-82d2-64122744ca6f',
+  })
   @ApiOperation({
     summary: '[THỢ ĐO / CHỦ XƯỞNG] Nhập hoặc cập nhật số đo cho cửa đã được khai báo',
     description: `
 ### Quy trình nhập số đo trên Swagger
 1. Bấm **Authorize** và dùng tài khoản thợ đo được giao công trình (role \`SURVEYOR\`) hoặc \`SHOP_OWNER\`.
-2. Gọi \`GET /api/v1/doors/survey-task/{projectId}\`. Tìm cửa trong \`doorsToMeasure\`, lấy \`doorId\` để điền vào path của API này.
+2. Gọi \`GET /api/v1/doors/survey-task/{projectId}\`. Chọn đúng cửa trong \`doorsToMeasure\`, lấy \`doorId\` (hoặc lấy \`id\` trong response preset) rồi điền vào path \`/api/v1/doors/{doorId}\`. Đây là ID của bản ghi Door, không phải \`projectId\`, mã cửa (\`code\`) hay ID của variant.
 3. Đọc \`measurementGuidance.requiresMullionDimension\` và \`measurementGuidance.components\`:
    - Luôn xem từng component có \`position\` và \`doorType\` gì. Server chọn công thức theo \`doorType\` của component.
    - Một component (cửa không chia đố): nhập đúng một cặp \`rawWidth\`/\`rawHeight\` trong \`componentMeasurements\`, dùng đúng \`position\` của component.
    - Nhiều component (cửa chia đố): nhập một cặp W/H phủ bì riêng cho **từng** component, đúng \`position\`; ví dụ TOP và BOTTOM cần 4 số đo.
    - Component \`GRID\` đại diện cho nhiều ô: nhập mỗi ô thành một phần tử riêng, với position duy nhất như \`GRID_1\`, \`GRID_2\`, ... và W/H của chính ô đó.
-4. Bấm **Try it out** → nhập \`doorId\` → chọn ví dụ request phù hợp → **Execute**.
+4. Bấm **Try it out** → điền \`doorId\` vào path → nhập số đo trong request body → **Execute**. Không cần lặp lại ID trong body; path xác định duy nhất bộ cửa được cập nhật.
 
 ### Cách tính
 - Xingfa 65: cửa đi 1 cánh trừ khung bao W/H lần lượt 80/45mm, cửa đi 2 cánh trừ 86/50mm (chiều ngang cánh = W-86, không chia đôi theo công thức đã chốt); phần cánh trừ kính 145mm.
@@ -163,55 +168,8 @@ Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng
     },
   })
   @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
-  async update(@Param('id') id: string, @Body() dto: UpdateDoorDto, @CurrentUser() user: User) {
-    return this.doorsService.update(id, dto, user.id, user.role)
-  }
-
-  @Patch(':id/verify-glass')
-  @Roles(UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[THỢ XƯỞNG / CHỦ XƯỞNG] Chốt chặn lọt lòng kính thực tế',
-    description: `
-### Khi nào dùng?
-Sau khi thợ xưởng đo kính thực tế, dùng API này để so sánh với kích thước kính lý thuyết và xác nhận kính.
-
-### Cách gửi
-- Cửa một khoang: gửi \`glassActualW\` và \`glassActualH\` (mm).
-- Cửa chia đố: gửi \`componentGlassMeasurements\` cho **đủ từng position** đã lưu trong số đo cửa; mỗi phần gồm \`position\`, \`glassActualW\`, \`glassActualH\`.
-- Chênh lệch trên 5mm sẽ được trả về trong \`warning\`; vẫn ghi nhận xác nhận nhưng cần kiểm tra cảnh báo.
-
-Trên Swagger: **Authorize** bằng tài khoản \`WORKSHOP_FABRICATOR\` hoặc \`SHOP_OWNER\` → nhập \`doorId\` → chọn ví dụ → **Execute**.
-    `,
-  })
-  @ApiBody({
-    type: VerifyGlassDto,
-    examples: {
-      'Cửa một khoang': {
-        value: { glassActualW: 675, glassActualH: 2010 },
-      },
-      'Cửa chia hai khoang': {
-        value: {
-          componentGlassMeasurements: [
-            { position: 'TOP', glassActualW: 728, glassActualH: 428 },
-            { position: 'BOTTOM', glassActualW: 1128, glassActualH: 1728 },
-          ],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Xác nhận kích thước kính thành công' })
-  async verifyGlass(@Param('id') id: string, @Body() dto: VerifyGlassDto, @CurrentUser() user: User) {
-    return this.doorsService.verifyGlass(id, dto, user.id)
-  }
-
-  @Delete(':id')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Xóa bộ cửa (Tự động trừ tiền công trình)',
-  })
-  @ApiResponse({ status: 200, description: 'Xóa thành công' })
-  async remove(@Param('id') id: string, @CurrentUser() user: User) {
-    return this.doorsService.remove(id, user.id)
+  async update(@Param('doorId') doorId: string, @Body() dto: UpdateDoorDto, @CurrentUser() user: User) {
+    return this.doorsService.update(doorId, dto, user.id, user.role)
   }
 
   @Post('preset-doors/:projectId')

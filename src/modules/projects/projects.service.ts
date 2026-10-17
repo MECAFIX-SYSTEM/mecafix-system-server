@@ -4,7 +4,7 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
-import { ApproveTechnicalDto } from './dto/approve-technical.dto'
+import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import {
@@ -481,57 +481,95 @@ export class ProjectsService {
       project: updatedProject,
     }
   }
+
   /**
-   * [Chốt chặn Luồng 1] Phê duyệt kỹ thuật & Phát lệnh đưa vào sản xuất
+   * [CHỦ XƯỞNG] Chốt đơn giá riêng cho dự án sau khi khảo sát hoàn tất.
    */
-  async approveTechnical(id: string, dto: ApproveTechnicalDto, userId: string) {
-    const project = await this.prisma.project.findUnique({
-      where: { id },
-      include: { doors: { include: { variantRule: true } } },
-    })
-
-    if (!project) {
-      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-    }
-
-    if (project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Chỉ được duyệt kỹ thuật sau khi khảo sát đủ cửa và hệ thống đã sinh báo giá.')
-    }
-
-    if (project.doors.length === 0) {
-      throw new BadRequestException(
-        'Công trình chưa có bộ cửa nào được bóc tách kỹ thuật. Không thể phát lệnh sản xuất!',
-      )
-    }
-
-    const unmeasuredDoors = project.doors.filter((door) => !isSurveyDoorMeasured(door))
-    if (unmeasuredDoors.length > 0) {
-      throw new BadRequestException(
-        `Còn ${unmeasuredDoors.length} bộ cửa chưa có đủ số đo. Không thể phát lệnh sản xuất.`,
-      )
-    }
-
-    const updated = await this.prisma.project.update({
-      where: { id },
-      data: {
-        status: ProjectStatus.PRODUCTION_CONFIRMED,
-      },
-    })
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'APPROVE_TECHNICAL_AND_START_PRODUCTION',
-        targetEntity: 'Project',
-        targetId: id,
-        metaData: {
-          note: dto.technicalNote || 'Đã duyệt kích thước và phương án kỹ thuật',
-          totalDoors: project.doors.length,
+  async updateUnitPrice(id: string, dto: UpdateProjectUnitPriceDto, shopOwnerId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          status: true,
+          unitPricePerM2: true,
+          doors: {
+            select: {
+              rawWidth: true,
+              rawHeight: true,
+              componentMeasurements: true,
+              quantity: true,
+              variantRule: {
+                select: {
+                  requiresMullionDimension: true,
+                  components: true,
+                },
+              },
+            },
+          },
         },
-      },
-    })
+      })
 
-    return updated
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException(
+          'Chỉ được điều chỉnh đơn giá sau khi toàn bộ bộ cửa đã khảo sát và dự án ở trạng thái QUOTED.',
+        )
+      }
+
+      if (!isSurveyProjectComplete(project.doors)) {
+        throw new BadRequestException('Không thể chốt đơn giá khi còn bộ cửa chưa nhập đủ số đo.')
+      }
+
+      const totalAreaM2 = calculateProjectAreaM2(project.doors)
+      const totalQuoted = calculateProjectQuoted(project.doors, dto.unitPricePerM2)
+      const oldUnitPricePerM2 = Number(project.unitPricePerM2)
+
+      const updatedProject = await tx.project.update({
+        where: { id },
+        data: {
+          unitPricePerM2: new Decimal(dto.unitPricePerM2),
+          totalAreaM2: new Decimal(totalAreaM2),
+          totalQuoted: new Decimal(totalQuoted),
+        },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          unitPricePerM2: true,
+          totalAreaM2: true,
+          totalQuoted: true,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'UPDATE_PROJECT_UNIT_PRICE',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            oldUnitPricePerM2,
+            newUnitPricePerM2: dto.unitPricePerM2,
+            totalAreaM2,
+            totalQuoted,
+          },
+        },
+      })
+
+      return {
+        message: 'Đã cập nhật đơn giá và tính lại báo giá cho dự án',
+        project: {
+          ...updatedProject,
+          unitPricePerM2: Number(updatedProject.unitPricePerM2),
+          totalAreaM2: Number(updatedProject.totalAreaM2),
+          totalQuoted: Number(updatedProject.totalQuoted),
+        },
+      }
+    })
   }
 
   /**
