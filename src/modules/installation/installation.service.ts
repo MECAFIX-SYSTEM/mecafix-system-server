@@ -401,7 +401,7 @@ export class InstallationService {
 
       return {
         message: projectUpdated
-          ? `Nghiệm thu cửa ${door.code} thành công. TẤT CẢ các bộ cửa trong công trình đã đạt chuẩn ở lần kiểm định mới nhất, chuyển sang trạng thái QC_PASSED!`
+          ? `Nghiệm thu cửa ${door.code} THÀNH CÔNG. TẤT CẢ các bộ cửa trong công trình đã đạt chuẩn ở lần kiểm định mới nhất, chuyển sang trạng thái QC_PASSED!`
           : `Nghiệm thu cửa ${door.code} ĐẠT CHUẨN! (Vẫn còn các bộ cửa khác chưa đạt ở lần kiểm định mới nhất)`,
         qcTicket,
         isPassed: true,
