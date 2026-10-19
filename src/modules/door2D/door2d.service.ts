@@ -1,36 +1,23 @@
 import { Injectable, NotFoundException } from '@nestjs/common'
 import { DoorType, Prisma } from '@prisma/client'
 import { PrismaService } from 'src/database/prisma.service'
-import {
-  Door2DComponentMeasurementDto,
-  Door2DComponentPanelsDto,
-  Door2DResponseDto,
-  Door2DVariantComponentDto,
-} from './dto/door2d.response.dto'
+import { Door2DComponentDto, Door2DResponseDto } from './dto/door2d.response.dto'
 
 const DOOR_2D_SELECT = {
   id: true,
-  projectId: true,
   code: true,
   doorType: true,
-  openingDirection: true,
   rawWidth: true,
   rawHeight: true,
-  numPanels: true,
-  componentPanels: true,
-  componentMeasurements: true,
-  quantity: true,
-  wallNotes: true,
-  glassType: true,
-  glassWidthTheory: true,
-  glassHeightTheory: true,
   sashWidth: true,
   sashHeight: true,
+  glassWidthTheory: true, // MỚI
+  glassHeightTheory: true, // MỚI
+  componentMeasurements: true,
   variantRule: {
     select: {
       variantKey: true,
       name: true,
-      requiresMullionDimension: true,
       components: true,
     },
   },
@@ -40,8 +27,25 @@ type DoorRow = Prisma.DoorGetPayload<{ select: typeof DOOR_2D_SELECT }>
 
 const DOOR_TYPES: string[] = Object.values(DoorType)
 
+interface VariantComponent {
+  position: string
+  doorType: DoorType
+}
+
 function toNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isDoorType(value: unknown): value is DoorType {
+  return typeof value === 'string' && DOOR_TYPES.includes(value)
+}
+
+function isVariantComponent(value: unknown): value is VariantComponent {
+  return isRecord(value) && typeof value.position === 'string' && isDoorType(value.doorType)
 }
 
 @Injectable()
@@ -74,55 +78,54 @@ export class Door2dService {
   }
 
   /**
-   * Chuẩn hóa componentMeasurements từ JSON:
-   * dữ liệu đo cũ (trước khi có sash/glass/doorType) được fallback về 0/null thay vì undefined.
+   * Chuẩn hóa componentMeasurements (JSON) -> position, doorType, phủ bì, cánh, kính.
+   * Nếu measurement thiếu doorType thì lấy từ variantRule.components theo position.
    */
-  private toMeasurements(value: unknown): Door2DComponentMeasurementDto[] | null {
-    if (!Array.isArray(value)) return null
+  private toComponents(measurements: unknown, variantComponents: unknown): Door2DComponentDto[] | null {
+    if (!Array.isArray(measurements) || measurements.length === 0) return null
+    const items: unknown[] = measurements
 
-    return value
-      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-      .map((item) => ({
-        position: typeof item.position === 'string' ? item.position : '',
-        doorType:
-          typeof item.doorType === 'string' && DOOR_TYPES.includes(item.doorType) ? (item.doorType as DoorType) : null,
+    const typeByPosition = new Map<string, DoorType>()
+    if (Array.isArray(variantComponents)) {
+      const comps: unknown[] = variantComponents
+      for (const c of comps) {
+        if (isVariantComponent(c)) {
+          typeByPosition.set(c.position, c.doorType)
+        }
+      }
+    }
+
+    return items.filter(isRecord).map((item) => {
+      const position = typeof item.position === 'string' ? item.position : ''
+      const doorType = isDoorType(item.doorType) ? item.doorType : (typeByPosition.get(position) ?? null)
+
+      return {
+        position,
+        doorType,
         rawWidth: toNumber(item.rawWidth),
         rawHeight: toNumber(item.rawHeight),
-        glassWidthTheory: toNumber(item.glassWidthTheory),
-        glassHeightTheory: toNumber(item.glassHeightTheory),
         sashWidth: toNumber(item.sashWidth),
         sashHeight: toNumber(item.sashHeight),
-      }))
+        glassWidth: toNumber(item.glassWidthTheory),
+        glassHeight: toNumber(item.glassHeightTheory),
+      }
+    })
   }
 
-  /** Chuyển Decimal -> number và ép kiểu các cột Json theo DTO */
   private toDto(d: DoorRow): Door2DResponseDto {
     return {
       id: d.id,
-      projectId: d.projectId,
       code: d.code,
+      variantKey: d.variantRule?.variantKey ?? null,
+      variantName: d.variantRule?.name ?? null,
       doorType: d.doorType,
-      openingDirection: d.openingDirection,
       rawWidth: Number(d.rawWidth),
       rawHeight: Number(d.rawHeight),
-      numPanels: d.numPanels,
-      componentPanels: d.componentPanels as unknown as Door2DComponentPanelsDto[] | null,
-      componentMeasurements: this.toMeasurements(d.componentMeasurements),
-      quantity: d.quantity,
-      wallNotes: d.wallNotes,
-      glassType: d.glassType,
-      glassWidthTheory: Number(d.glassWidthTheory),
-      glassHeightTheory: Number(d.glassHeightTheory),
       sashWidth: Number(d.sashWidth),
       sashHeight: Number(d.sashHeight),
-      variantRule: d.variantRule
-        ? {
-            variantKey: d.variantRule.variantKey,
-            name: d.variantRule.name,
-            requiresMullionDimension: d.variantRule.requiresMullionDimension,
-            components: d.variantRule.components as unknown as Door2DVariantComponentDto[] | null,
-          }
-        : null,
+      glassWidth: Number(d.glassWidthTheory),
+      glassHeight: Number(d.glassHeightTheory),
+      components: this.toComponents(d.componentMeasurements, d.variantRule?.components),
     }
   }
 }

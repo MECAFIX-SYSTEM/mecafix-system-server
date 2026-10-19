@@ -72,6 +72,18 @@ export class ProjectResponseDto {
   })
   assignedTo?: AssignedWorkerResponseDto | null
 
+  @ApiPropertyOptional({
+    type: AssignedWorkerResponseDto,
+    description: 'Thợ cắt được phân công trực tiếp cho công trình',
+  })
+  assignedFabricator?: AssignedWorkerResponseDto | null
+
+  @ApiPropertyOptional({
+    type: [AssignedWorkerResponseDto],
+    description: 'Nhóm thợ lắp được phân công trực tiếp cho công trình',
+  })
+  assignedInstallers?: AssignedWorkerResponseDto[]
+
   @ApiPropertyOptional({ type: [AssignedTaskResponseDto] })
   tasks?: AssignedTaskResponseDto[]
 
