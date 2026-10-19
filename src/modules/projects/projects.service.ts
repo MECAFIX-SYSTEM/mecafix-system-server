@@ -5,6 +5,8 @@ import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
+import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
+import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import {
@@ -125,9 +127,16 @@ export class ProjectsService {
   /**
    * [Thợ đo] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
    */
-  async findMyAssignedProjects(userId: string) {
+  async findMyAssignedProjects(userId: string, userRole: UserRole) {
+    const assignmentFilter =
+      userRole === UserRole.SURVEYOR
+        ? { assignedToId: userId }
+        : userRole === UserRole.WORKSHOP_FABRICATOR
+          ? { assignedFabricatorId: userId }
+          : { assignedInstallers: { some: { id: userId } } }
+
     const projects = await this.prisma.project.findMany({
-      where: { assignedToId: userId },
+      where: assignmentFilter,
       include: {
         assignedTo: {
           select: {
@@ -136,6 +145,13 @@ export class ProjectsService {
             phone: true,
             role: true,
           },
+        },
+        assignedFabricator: {
+          select: { id: true, fullName: true, phone: true, role: true },
+        },
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
         },
         doors: {
           select: {
@@ -192,9 +208,12 @@ export class ProjectsService {
           totalDoors: doors.length,
           measuredDoors,
           unmeasuredDoors: doors.length - measuredDoors,
-          canContinueSurvey: project.status === ProjectStatus.SURVEYING,
+          canContinueSurvey: userRole === UserRole.SURVEYOR && project.status === ProjectStatus.SURVEYING,
           readyForTechnicalApproval:
-            project.status === ProjectStatus.QUOTED && doors.length > 0 && measuredDoors === doors.length,
+            userRole === UserRole.SURVEYOR &&
+            project.status === ProjectStatus.QUOTED &&
+            doors.length > 0 &&
+            measuredDoors === doors.length,
         },
       }
     })
@@ -226,6 +245,13 @@ export class ProjectsService {
             phone: true,
             role: true,
           },
+        },
+        assignedFabricator: {
+          select: { id: true, fullName: true, phone: true, role: true },
+        },
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
         },
         doors: {
           select: {
@@ -480,6 +506,136 @@ export class ProjectsService {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
       project: updatedProject,
     }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Giao một dự án cho một thợ cắt.
+   */
+  async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+        throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái PRODUCTION_CONFIRMED.')
+      }
+
+      const fabricator = await tx.user.findFirst({
+        where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
+        select: { id: true, fullName: true, phone: true, role: true },
+      })
+
+      if (!fabricator) {
+        throw new BadRequestException('Thợ cắt không tồn tại, không hoạt động hoặc không có role WORKSHOP_FABRICATOR.')
+      }
+
+      const updatedProject = await tx.project.update({
+        where: { id },
+        data: { assignedFabricatorId: fabricator.id },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          assignedFabricator: {
+            select: { id: true, fullName: true, phone: true, role: true },
+          },
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'ASSIGN_PROJECT_FABRICATOR',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            fabricatorId: fabricator.id,
+            fabricatorName: fabricator.fullName,
+          },
+        },
+      })
+
+      return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject }
+    })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Giao một dự án cho một nhóm thợ lắp.
+   */
+  async assignInstallers(id: string, dto: AssignInstallersDto, shopOwnerId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ được giao thợ lắp khi dự án ở trạng thái MANUFACTURING.')
+      }
+
+      const uniqueInstallerIds = [...new Set(dto.installerIds)]
+      if (uniqueInstallerIds.length !== dto.installerIds.length) {
+        throw new BadRequestException('Danh sách installerIds không được chứa ID trùng lặp.')
+      }
+
+      const installers = await tx.user.findMany({
+        where: {
+          id: { in: uniqueInstallerIds },
+          role: UserRole.ON_SITE_INSTALLER,
+          isActive: true,
+        },
+        select: { id: true, fullName: true, phone: true, role: true },
+      })
+
+      if (installers.length !== uniqueInstallerIds.length) {
+        throw new BadRequestException(
+          'Một hoặc nhiều thợ lắp không tồn tại, không hoạt động hoặc không có role ON_SITE_INSTALLER.',
+        )
+      }
+
+      const updatedProject = await tx.project.update({
+        where: { id },
+        data: {
+          assignedInstallers: {
+            set: uniqueInstallerIds.map((installerId) => ({ id: installerId })),
+          },
+        },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          assignedInstallers: {
+            select: { id: true, fullName: true, phone: true, role: true },
+            orderBy: { fullName: 'asc' },
+          },
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'ASSIGN_PROJECT_INSTALLERS',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            installerIds: uniqueInstallerIds,
+            installerNames: installers.map((installer) => installer.fullName),
+          },
+        },
+      })
+
+      return { message: 'Đã giao dự án cho nhóm thợ lắp', project: updatedProject }
+    })
   }
 
   /**

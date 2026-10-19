@@ -115,11 +115,13 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedProjects Project[]        @relation("AssignedProjects") // <-- THÊM DÒNG NÀY
-  assignedTasks    Task[]           @relation("UserTasks")
-  qcInspections    QcTicket[]       @relation("UserQcTickets")
-  expenses         ProjectExpense[] @relation("UserExpenses")
-  auditLogs        AuditLog[]       @relation("UserAuditLogs")
+  assignedProjects     Project[]        @relation("AssignedProjects")
+  fabricationProjects  Project[]        @relation("AssignedFabricatorProjects")
+  installationProjects Project[]        @relation("AssignedInstallerProjects")
+  assignedTasks        Task[]           @relation("UserTasks")
+  qcInspections        QcTicket[]       @relation("UserQcTickets")
+  expenses             ProjectExpense[] @relation("UserExpenses")
+  auditLogs            AuditLog[]       @relation("UserAuditLogs")
 
   @@index([role])
 }
@@ -151,13 +153,16 @@ model Project {
   status        ProjectStatus @default(SURVEYING)
 
   // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
-  assignedToId     String?
-  assignedTo       User?          @relation("AssignedProjects", fields: [assignedToId], references: [id])
-  system           AluminumSystem @default(XINGFA_65)
-  customSystemName String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
-  glassType        GlassType      @default(TEMPERED_8MM)
-  unitPricePerM2   Decimal        @default(2500000) @db.Decimal(12, 2)
-  customConfig     Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
+  assignedToId         String?
+  assignedTo           User?          @relation("AssignedProjects", fields: [assignedToId], references: [id])
+  assignedFabricatorId String?
+  assignedFabricator   User?          @relation("AssignedFabricatorProjects", fields: [assignedFabricatorId], references: [id])
+  assignedInstallers   User[]         @relation("AssignedInstallerProjects")
+  system               AluminumSystem @default(XINGFA_65)
+  customSystemName     String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
+  glassType            GlassType      @default(TEMPERED_8MM)
+  unitPricePerM2       Decimal        @default(2500000) @db.Decimal(12, 2)
+  customConfig         Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
   // Dòng tiền báo giá (Luồng 1)
   totalAreaM2     Decimal @default(0) @db.Decimal(16, 8)
@@ -183,6 +188,7 @@ model Project {
 
   @@index([status])
   @@index([assignedToId])
+  @@index([assignedFabricatorId])
 }
 
 // =========================================================================
