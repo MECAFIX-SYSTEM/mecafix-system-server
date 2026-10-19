@@ -6,6 +6,8 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
+import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
+import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -44,15 +46,15 @@ export class ProjectsController {
   }
 
   @Get('my-assigned')
-  @Roles(UserRole.SURVEYOR)
+  @Roles(UserRole.SURVEYOR, UserRole.WORKSHOP_FABRICATOR, UserRole.ON_SITE_INSTALLER)
   @ApiOperation({
-    summary: '[THỢ ĐO] Xem danh sách công trình được phân công cho mình',
+    summary: '[NHÂN SỰ] Xem danh sách công trình được phân công cho mình',
     description:
-      'Chỉ tài khoản SURVEYOR được truy cập. Chỉ trả về công trình có assignedToId trùng với tài khoản đang đăng nhập, kèm status, danh sách mã cửa, variant/rule, số đo hiện có và tiến độ từng cửa. Dùng door.id làm doorId khi gọi PATCH /api/v1/doors/{doorId}; gọi GET /api/v1/doors/survey-task/{projectId} để xem hướng dẫn đo chi tiết.',
+      'SURVEYOR nhận dự án được giao qua assignedToId; WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers. Response gồm thông tin project, số đo cửa hiện có, biến thể và nhân sự được giao.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
-    return this.projectsService.findMyAssignedProjects(user.id)
+    return this.projectsService.findMyAssignedProjects(user.id, user.role)
   }
 
   @Get('available-surveyors')
@@ -70,7 +72,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem toàn bộ chi tiết công trình, số đo từng cửa và báo giá',
     description:
-      'Trả thông tin khách hàng, thợ đo được phân công (assignedSurveyor), thời gian tạo/cập nhật project; status; từng cửa gồm số đo phủ bì, kích thước kính, variant và giá; totalAreaM2 là tổng diện tích phủ bì các cửa (đã tính quantity), totalProjectPrice là tổng tiền tất cả cửa.',
+      'Trả thông tin khách hàng, thợ đo, thợ cắt và nhóm thợ lắp được phân công; thời gian tạo/cập nhật project; status; từng cửa gồm số đo phủ bì, kích thước kính, variant và giá; totalAreaM2 là tổng diện tích phủ bì các cửa (đã tính quantity), totalProjectPrice là tổng tiền tất cả cửa.',
   })
   @ApiResponse({
     status: 200,
@@ -137,6 +139,48 @@ export class ProjectsController {
   @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
   async assignSurveyor(@Param('id') id: string, @Body() dto: AssignSurveyorDto, @CurrentUser() user: User) {
     return this.projectsService.assignSurveyor(id, dto, user.id)
+  }
+
+  @Patch(':id/assign-fabricator')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
+    description:
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR. Chỉ cho phép khi project ở PRODUCTION_CONFIRMED (sau khi đã duyệt sản xuất và sẵn sàng cắt). Đây là phân công trực tiếp trên project, không tạo Task.',
+  })
+  @ApiBody({
+    type: AssignFabricatorDto,
+    examples: {
+      'Giao cho một thợ cắt': {
+        value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32' },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ cắt' })
+  async assignFabricator(@Param('id') id: string, @Body() dto: AssignFabricatorDto, @CurrentUser() user: User) {
+    return this.projectsService.assignFabricator(id, dto, user.id)
+  }
+
+  @Patch(':id/assign-installers')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Giao project cho nhiều thợ lắp',
+    description:
+      'Giao project cho danh sách một hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Chỉ cho phép khi project ở MANUFACTURING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó. Đây là phân công trực tiếp trên project, không tạo Task.',
+  })
+  @ApiBody({
+    type: AssignInstallersDto,
+    examples: {
+      'Giao cho nhóm thợ lắp': {
+        value: {
+          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32', '18bb88d4-bbdf-4715-a6f6-0c3f2d56a36a'],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã giao project cho nhóm thợ lắp' })
+  async assignInstallers(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
+    return this.projectsService.assignInstallers(id, dto, user.id)
   }
 
   @Patch(':id/unit-price')
