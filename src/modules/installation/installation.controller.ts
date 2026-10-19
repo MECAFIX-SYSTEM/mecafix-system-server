@@ -34,7 +34,7 @@ export class InstallationController {
   @ApiOperation({
     summary: '[BƯỚC 1 - THỢ LẮP] Kiểm đồ nghề & Bắt đầu tính giờ thi công',
     description:
-      'Gửi checklist đồ nghề, ảnh chụp xe hàng. Hệ thống tạo phiếu QC Tool Check và chuyển dự án sang INSTALLING.',
+      'Gửi checklist đồ nghề và ảnh chụp xe hàng; hệ thống lưu các thông tin này trong lịch sử audit, bắt đầu task và chuyển dự án sang INSTALLING nếu dự án đang READY_TO_SHIP.',
   })
   @ApiResponse({ status: 200, description: 'Bắt đầu thi công thành công' })
   async startInstallation(@Param('id') taskId: string, @Body() dto: StartInstallationDto, @CurrentUser() user: User) {

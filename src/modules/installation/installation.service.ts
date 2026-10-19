@@ -1,12 +1,10 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { StartInstallationDto } from './dto/start-installation.dto'
 import { UpdateInstallationProgressDto } from './dto/update-installation-progress.dto'
 import { CreateSiteExpenseDto } from './dto/create-site-expense.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
-import { ProjectStatus, TaskStatus, TaskType, QcStage, UserRole, Prisma } from '@prisma/client'
+import { ProjectStatus, TaskStatus, TaskType, QcStage } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 
 @Injectable()
@@ -88,20 +86,7 @@ export class InstallationService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Tạo phiếu QC kiểm đồ nghề (TOOL_CHECK)
-      const toolCheckTicket = await tx.qcTicket.create({
-        data: {
-          projectId: task.projectId,
-          doorId: task.doorId,
-          inspectorId: installerId,
-          stage: QcStage.TOOL_CHECK,
-          isPassed: true,
-          checkItems: dto.checkItems as Prisma.InputJsonValue,
-          evidenceImages: dto.evidenceImages as Prisma.InputJsonValue,
-        },
-      })
-
-      // 2. Chuyển Task sang IN_PROGRESS và bắt đầu đếm thời gian
+      // 1. Chuyển Task sang IN_PROGRESS và bắt đầu đếm thời gian
       const updatedTask = await tx.task.update({
         where: { id: taskId },
         data: {
@@ -110,7 +95,7 @@ export class InstallationService {
         },
       })
 
-      // 3. Nếu dự án đang ở READY_TO_SHIP, chuyển sang INSTALLING
+      // 2. Nếu dự án đang ở READY_TO_SHIP, chuyển sang INSTALLING
       if (task.project.status === ProjectStatus.READY_TO_SHIP) {
         await tx.project.update({
           where: { id: task.projectId },
@@ -118,7 +103,7 @@ export class InstallationService {
         })
       }
 
-      // 4. Ghi Audit Log
+      // 3. Lưu checklist và ảnh xuất xe trong lịch sử audit, không tạo phiếu QC.
       await tx.auditLog.create({
         data: {
           userId: installerId,
@@ -127,8 +112,9 @@ export class InstallationService {
           targetId: taskId,
           metaData: {
             projectId: task.projectId,
-            qcTicketId: toolCheckTicket.id,
             note: dto.note,
+            checkItems: dto.checkItems,
+            evidenceImages: dto.evidenceImages,
           },
         },
       })
@@ -136,7 +122,11 @@ export class InstallationService {
       return {
         message: 'Đã hoàn tất kiểm đồ nghề xuất xe và bắt đầu thi công lắp đặt',
         task: updatedTask,
-        toolCheckTicket,
+        checklist: {
+          checkItems: dto.checkItems,
+          evidenceImages: dto.evidenceImages,
+          note: dto.note,
+        },
       }
     })
   }
@@ -168,7 +158,7 @@ export class InstallationService {
       where: { id: taskId },
       data: {
         ...(dto.completedQuota !== undefined && { completedQuota: dto.completedQuota }),
-        progressImages: updatedImages as Prisma.InputJsonValue,
+        progressImages: updatedImages,
       },
     })
 
@@ -306,8 +296,8 @@ export class InstallationService {
           stage: QcStage.ON_SITE_INSPECTION,
           isPassed: dto.isPassed,
           failReason: dto.failReason,
-          checkItems: dto.checkItems as Prisma.InputJsonValue,
-          evidenceImages: dto.evidenceImages as Prisma.InputJsonValue,
+          checkItems: dto.checkItems,
+          evidenceImages: dto.evidenceImages,
         },
       })
 
