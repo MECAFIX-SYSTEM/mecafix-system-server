@@ -73,8 +73,9 @@ enum OpeningDirection {
 }
 
 enum QcStage {
-  TOOL_CHECK // Kiểm đồ nghề trước khi xuất xe
-  SHOP_INSPECTION // Kiểm định xưởng trước khi xuất kho
+  CUTTING_INSPECTION // QC đo kiểm các thanh nhôm sau khi cắt
+  FRAME_INSTALLATION_INSPECTION // QC kiểm tra khung sau khi lắp ráp
+  GLASS_INSPECTION // QC kiểm tra kính giao về xưởng
   ON_SITE_INSPECTION // Kiểm định kỹ thuật lắp đặt hiện trường
   FINAL_HANDOVER // Nghiệm thu bàn giao cùng chủ nhà
 }

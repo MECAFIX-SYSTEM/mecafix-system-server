@@ -7,8 +7,12 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
-import { AluminumSystem, GlassType, ProjectStatus, UserRole } from '@prisma/client'
+import { AluminumSystem, GlassOrderStatus, GlassType, Prisma, ProjectStatus, QcStage, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
+import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
+import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { QcEvidenceCategory } from './dto/qc-evidence-category.enum'
+import { QcEvidenceStorageService } from './qc-evidence-storage.service'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
@@ -20,7 +24,34 @@ import {
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly evidenceStorage: QcEvidenceStorageService,
+  ) {}
+
+  async ensureProjectExists(id: string) {
+    const project = await this.prisma.project.findUnique({ where: { id }, select: { id: true } })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+  }
+
+  async getQcEvidenceUploadProject(id: string, category: QcEvidenceCategory) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const requiredStatus =
+      category === QcEvidenceCategory.CUTTING ? ProjectStatus.PRODUCTION_CONFIRMED : ProjectStatus.MANUFACTURING
+    if (project.status !== requiredStatus) {
+      throw new BadRequestException(`Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${requiredStatus}.`)
+    }
+    return project
+  }
 
   /**
    * [Luồng 1 - Bước 1] Khởi tạo hồ sơ công trình
@@ -729,6 +760,310 @@ export class ProjectsService {
   }
 
   /**
+   * QC kiểm tra kích thước các thanh nhôm sau khi thợ cắt hoàn tất.
+   */
+  async submitCuttingQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+        throw new BadRequestException('Chỉ kiểm tra công đoạn cắt khi project ở trạng thái PRODUCTION_CONFIRMED.')
+      }
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId: id,
+          inspectorId,
+          stage: QcStage.CUTTING_INSPECTION,
+          isPassed: dto.isPassed,
+          failReason: dto.failReason,
+          checkItems: dto.checkItems,
+          evidenceImages: dto.evidenceKeys ?? [],
+        },
+      })
+
+      let projectStatus: ProjectStatus = project.status
+      if (dto.isPassed) {
+        const transition = await tx.project.updateMany({
+          where: { id, status: ProjectStatus.PRODUCTION_CONFIRMED },
+          data: { status: ProjectStatus.MANUFACTURING },
+        })
+        if (transition.count !== 1) {
+          throw new BadRequestException('Trạng thái project đã thay đổi; hãy tải lại và gửi kết quả QC lần nữa.')
+        }
+        projectStatus = ProjectStatus.MANUFACTURING
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_CUTTING_PASSED' : 'QC_CUTTING_REJECTED',
+          targetEntity: 'QcTicket',
+          targetId: ticket.id,
+          metaData: { projectId: id, projectCode: project.code, projectStatus },
+        },
+      })
+
+      return {
+        message: dto.isPassed
+          ? 'QC phần cắt đạt; project đã chuyển sang MANUFACTURING.'
+          : 'QC phần cắt chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, project vẫn ở PRODUCTION_CONFIRMED.',
+        qcTicket: ticket,
+        projectStatus,
+      }
+    })
+  }
+
+  /**
+   * QC lưu kết quả kiểm tra khung sau khi thợ lắp hoàn thành.
+   */
+  async submitFrameQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.FRAME_INSTALLATION, dto.evidenceKeys ?? [])
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ kiểm tra khung sau lắp ráp khi project ở trạng thái MANUFACTURING.')
+      }
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId: id,
+          inspectorId,
+          stage: QcStage.FRAME_INSTALLATION_INSPECTION,
+          isPassed: dto.isPassed,
+          failReason: dto.failReason,
+          checkItems: dto.checkItems,
+          evidenceImages: dto.evidenceKeys ?? [],
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_FRAME_INSTALLATION_PASSED' : 'QC_FRAME_INSTALLATION_REJECTED',
+          targetEntity: 'QcTicket',
+          targetId: ticket.id,
+          metaData: { projectId: id, projectCode: project.code },
+        },
+      })
+
+      return {
+        message: dto.isPassed
+          ? 'QC khung đạt; project đủ điều kiện xét READY_TO_SHIP sau khi kính được kiểm tra đạt.'
+          : 'QC khung chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, cần yêu cầu thợ lắp sửa lại.',
+        qcTicket: ticket,
+        projectStatus: project.status,
+      }
+    })
+  }
+
+  /**
+   * QC kiểm tra từng tấm kính giao về; lỗi giữ đơn ở ORDERED để chờ giao lại.
+   */
+  async submitGlassQc(id: string, dto: SubmitGlassQcDto, inspectorId: string) {
+    const evidenceKeys = dto.items.flatMap((item) => item.evidenceKeys ?? [])
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.GLASS, evidenceKeys)
+
+    return this.prisma.$transaction(async (tx) => {
+      if (!dto.allItemsInspected) {
+        throw new BadRequestException('Phải kiểm tra toàn bộ danh sách kính của project trước khi gửi kết quả QC.')
+      }
+
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      const glassOrder = await tx.glassOrder.findUnique({
+        where: { projectId: id },
+        select: { id: true, status: true },
+      })
+      if (!glassOrder || glassOrder.status === GlassOrderStatus.PENDING) {
+        throw new BadRequestException('Chưa có đơn kính ở trạng thái ORDERED để QC kiểm tra.')
+      }
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ được QC kính khi project đang ở trạng thái MANUFACTURING.')
+      }
+
+      const isPassed = dto.items.every((item) => item.isPassed)
+      const checkItems: Prisma.InputJsonObject = {
+        items: dto.items.map((item): Prisma.InputJsonObject => ({
+          glassRef: item.glassRef,
+          expectedWidthMm: item.expectedWidthMm,
+          expectedHeightMm: item.expectedHeightMm,
+          actualWidthMm: item.actualWidthMm,
+          actualHeightMm: item.actualHeightMm,
+          isPassed: item.isPassed,
+          ...(item.failReason !== undefined ? { failReason: item.failReason } : {}),
+          evidenceKeys: item.evidenceKeys ?? [],
+        })),
+      }
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId: id,
+          inspectorId,
+          stage: QcStage.GLASS_INSPECTION,
+          isPassed,
+          failReason: isPassed
+            ? null
+            : dto.items
+                .filter((item) => !item.isPassed)
+                .map((item) => `${item.glassRef}: ${item.failReason}`)
+                .join('; '),
+          checkItems,
+          evidenceImages: evidenceKeys,
+        },
+      })
+
+      const nextGlassStatus = isPassed ? GlassOrderStatus.DELIVERED : GlassOrderStatus.ORDERED
+      const updatedGlassOrder = await tx.glassOrder.update({
+        where: { id: glassOrder.id },
+        data: { status: nextGlassStatus },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: isPassed ? 'QC_GLASS_ACCEPTED' : 'QC_GLASS_REJECTED',
+          targetEntity: 'QcTicket',
+          targetId: ticket.id,
+          metaData: {
+            projectId: id,
+            projectCode: project.code,
+            glassOrderId: glassOrder.id,
+            glassOrderStatus: nextGlassStatus,
+            failedGlassRefs: dto.items.filter((item) => !item.isPassed).map((item) => item.glassRef),
+          },
+        },
+      })
+
+      return {
+        message: isPassed
+          ? 'Kính đạt QC; đơn kính đã chuyển sang DELIVERED. Cần xác nhận thêm điều kiện QC khung để chuyển project sang READY_TO_SHIP.'
+          : 'Có kính không đạt; thông tin kích thước và ảnh minh chứng đã được lưu để chủ xưởng yêu cầu nhà cung cấp làm lại. Đơn kính vẫn ở ORDERED.',
+        qcTicket: ticket,
+        glassOrder: updatedGlassOrder,
+      }
+    })
+  }
+
+  /**
+   * Chuyển project sang READY_TO_SHIP sau khi QC khung và toàn bộ kính đều đạt.
+   */
+  async markReadyToShip(id: string, inspectorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ chuyển READY_TO_SHIP khi project đang ở trạng thái MANUFACTURING.')
+      }
+
+      const [frameInspection, glassInspection, glassOrder] = await Promise.all([
+        tx.qcTicket.findFirst({
+          where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
+          orderBy: { createdAt: 'desc' },
+          select: { isPassed: true },
+        }),
+        tx.qcTicket.findFirst({
+          where: { projectId: id, stage: QcStage.GLASS_INSPECTION },
+          orderBy: { createdAt: 'desc' },
+          select: { isPassed: true },
+        }),
+        tx.glassOrder.findUnique({
+          where: { projectId: id },
+          select: { status: true },
+        }),
+      ])
+
+      if (!frameInspection?.isPassed) {
+        throw new BadRequestException('Khung chưa có kết quả QC gần nhất là đạt; cần kiểm tra/sửa lại trước.')
+      }
+      if (!glassInspection?.isPassed) {
+        throw new BadRequestException('Kính chưa có kết quả QC gần nhất là đạt.')
+      }
+      if (!glassOrder || glassOrder.status !== GlassOrderStatus.DELIVERED) {
+        throw new BadRequestException('Đơn kính chưa được QC đạt và chuyển sang DELIVERED.')
+      }
+
+      const transition = await tx.project.updateMany({
+        where: { id, status: ProjectStatus.MANUFACTURING },
+        data: { status: ProjectStatus.READY_TO_SHIP },
+      })
+      if (transition.count !== 1) {
+        throw new BadRequestException('Trạng thái project đã thay đổi; hãy tải lại trước khi thử lại.')
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: 'QC_PROJECT_READY_TO_SHIP',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: { projectCode: project.code, status: ProjectStatus.READY_TO_SHIP },
+        },
+      })
+
+      return {
+        message: 'QC khung và kính đều đạt; project đã chuyển sang READY_TO_SHIP.',
+        project: { id, code: project.code, status: ProjectStatus.READY_TO_SHIP },
+      }
+    })
+  }
+
+  async getProductionQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, code: true, status: true },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const [qcTickets, glassOrder] = await Promise.all([
+      this.prisma.qcTicket.findMany({
+        where: {
+          projectId: id,
+          stage: {
+            in: [QcStage.CUTTING_INSPECTION, QcStage.FRAME_INSTALLATION_INSPECTION, QcStage.GLASS_INSPECTION],
+          },
+        },
+        include: {
+          inspector: { select: { id: true, fullName: true, phone: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.glassOrder.findUnique({
+        where: { projectId: id },
+        select: { id: true, status: true, updatedAt: true },
+      }),
+    ])
+
+    return { project, glassOrder, qcTickets }
+  }
+
+  /**
    * Chuyển trạng thái dự án (Có State Machine Validation & Chốt chặn QC)
    */
   async updateStatus(id: string, nextStatus: ProjectStatus, userRole: UserRole, userId: string) {
@@ -760,15 +1095,42 @@ export class ProjectsService {
       )
     }
 
-    // 2. Chốt chặn QC Xưởng: Phải có biên bản QC xưởng ĐẠT trước khi xuất xe
+    if (nextStatus === ProjectStatus.MANUFACTURING) {
+      const latestCuttingInspection = await this.prisma.qcTicket.findFirst({
+        where: { projectId: id, stage: QcStage.CUTTING_INSPECTION },
+        orderBy: { createdAt: 'desc' },
+        select: { isPassed: true },
+      })
+      if (!latestCuttingInspection?.isPassed) {
+        throw new BadRequestException('QC cắt chưa có kết quả kiểm tra gần nhất là đạt.')
+      }
+    }
+
     if (nextStatus === ProjectStatus.READY_TO_SHIP) {
-      const hasShopQcPassed = project.qcTickets.some(
-        (ticket) => ticket.stage === 'SHOP_INSPECTION' && ticket.isPassed === true,
-      )
-      if (!hasShopQcPassed) {
-        throw new BadRequestException(
-          'Chưa có biên bản nghiệm thu QC Xưởng đạt chuẩn. Hệ thống khóa không cho xuất xe!',
-        )
+      const [latestFrameInspection, latestGlassInspection, glassOrder] = await Promise.all([
+        this.prisma.qcTicket.findFirst({
+          where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
+          orderBy: { createdAt: 'desc' },
+          select: { isPassed: true },
+        }),
+        this.prisma.qcTicket.findFirst({
+          where: { projectId: id, stage: QcStage.GLASS_INSPECTION },
+          orderBy: { createdAt: 'desc' },
+          select: { isPassed: true },
+        }),
+        this.prisma.glassOrder.findUnique({
+          where: { projectId: id },
+          select: { status: true },
+        }),
+      ])
+      if (!latestFrameInspection?.isPassed) {
+        throw new BadRequestException('QC khung chưa có kết quả kiểm tra gần nhất là đạt.')
+      }
+      if (!latestGlassInspection?.isPassed) {
+        throw new BadRequestException('QC kính chưa có kết quả kiểm tra gần nhất là đạt.')
+      }
+      if (!glassOrder || glassOrder.status !== GlassOrderStatus.DELIVERED) {
+        throw new BadRequestException('Đơn kính chưa được QC đạt và chuyển sang DELIVERED.')
       }
     }
 

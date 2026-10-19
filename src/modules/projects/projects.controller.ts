@@ -8,6 +8,8 @@ import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
+import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
+import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -183,6 +185,154 @@ export class ProjectsController {
     return this.projectsService.assignInstallers(id, dto, user.id)
   }
 
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Post(':id/qc/cutting')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Ghi nhận kiểm tra kích thước nhôm sau khi cắt',
+    description:
+      'QC đối chiếu thực tế bằng thước với danh sách cut-list của luồng 2. Nếu không đạt, bắt buộc gửi failReason và URL ảnh minh chứng; project giữ PRODUCTION_CONFIRMED để thợ cắt làm lại và QC có thể kiểm tra lại bằng lần gửi mới. Nếu đạt, hệ thống ghi biên bản và tự chuyển project sang MANUFACTURING.',
+  })
+  @ApiBody({
+    type: SubmitWorkshopQcDto,
+    examples: {
+      passed: {
+        summary: 'Cắt đạt',
+        value: {
+          isPassed: true,
+          checkItems: { measurementsMatchCutList: true, allRequiredPiecesChecked: true },
+        },
+      },
+      failed: {
+        summary: 'Cắt chưa đạt',
+        value: {
+          isPassed: false,
+          failReason: 'Thanh nhôm mã D01-KBĐ dài hơn cut-list 5 mm',
+          checkItems: { measurementsMatchCutList: false, allRequiredPiecesChecked: true },
+          evidenceKeys: ['projects/project-uuid/qc/cutting/image-uuid.jpg'],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã lưu biên bản QC; project tự chuyển MANUFACTURING nếu đạt' })
+  @ApiResponse({ status: 400, description: 'Project không ở PRODUCTION_CONFIRMED hoặc dữ liệu QC không hợp lệ' })
+  async submitCuttingQc(@Param('id') id: string, @Body() dto: SubmitWorkshopQcDto, @CurrentUser() user: User) {
+    return this.projectsService.submitCuttingQc(id, dto, user.id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Post(':id/qc/frame-installation')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Ghi nhận kiểm tra khung sau khi thợ lắp hoàn thành',
+    description:
+      'QC kiểm tra thực tế khung đã lắp và đối chiếu bản 2D. API lưu từng lần kiểm tra; lần không đạt bắt buộc có lý do và ảnh minh chứng để chủ xưởng xem lịch sử, thợ lắp sửa lại rồi QC gửi lần kiểm tra mới. Lần đạt mới nhất là điều kiện chuyển READY_TO_SHIP.',
+  })
+  @ApiBody({
+    type: SubmitWorkshopQcDto,
+    examples: {
+      passed: {
+        summary: 'Khung lắp đạt',
+        value: { isPassed: true, checkItems: { matches2d: true, frameJointsChecked: true } },
+      },
+      failed: {
+        summary: 'Khung lắp chưa đạt',
+        value: {
+          isPassed: false,
+          failReason: 'Thanh đứng bên trái lắp sai vị trí so với bản 2D',
+          checkItems: { matches2d: false },
+          evidenceKeys: ['projects/project-uuid/qc/frame-installation/image-uuid.jpg'],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã lưu kết quả QC khung' })
+  @ApiResponse({ status: 400, description: 'Project không ở MANUFACTURING hoặc dữ liệu QC không hợp lệ' })
+  async submitFrameQc(@Param('id') id: string, @Body() dto: SubmitWorkshopQcDto, @CurrentUser() user: User) {
+    return this.projectsService.submitFrameQc(id, dto, user.id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Post(':id/qc/glass')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Kiểm tra kính giao về và cập nhật trạng thái đơn kính',
+    description:
+      'Gửi kết quả kiểm tra cho toàn bộ danh sách kính từ luồng 2 (luồng 2 chịu trách nhiệm cung cấp danh sách). Với kính lỗi, phải ghi mã tấm kính, kích thước đặt/thực tế, lý do và ít nhất một URL ảnh minh chứng; hệ thống lưu biên bản và giữ GlassOrder ở ORDERED để chủ xưởng yêu cầu nhà cung cấp làm lại. Chỉ khi toàn bộ kính đạt, GlassOrder mới chuyển sang DELIVERED. Kiểm tra lại được phép sau khi nhà cung cấp giao bù.',
+  })
+  @ApiBody({
+    type: SubmitGlassQcDto,
+    examples: {
+      passed: {
+        summary: 'Toàn bộ kính đạt',
+        value: {
+          allItemsInspected: true,
+          items: [
+            {
+              glassRef: 'D01-GLASS-01',
+              expectedWidthMm: 780,
+              expectedHeightMm: 1420,
+              actualWidthMm: 780,
+              actualHeightMm: 1420,
+              isPassed: true,
+            },
+          ],
+        },
+      },
+      failed: {
+        summary: 'Có tấm kính sai kích thước',
+        value: {
+          allItemsInspected: true,
+          items: [
+            {
+              glassRef: 'D01-GLASS-01',
+              expectedWidthMm: 780,
+              expectedHeightMm: 1420,
+              actualWidthMm: 788,
+              actualHeightMm: 1420,
+              isPassed: false,
+              failReason: 'Chiều rộng thực tế lớn hơn kích thước đặt 8 mm',
+              evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
+            },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã lưu biên bản kiểm tra kính và cập nhật GlassOrderStatus' })
+  @ApiResponse({ status: 400, description: 'Project chưa tới giai đoạn QC kính hoặc chưa có đơn kính ORDERED' })
+  async submitGlassQc(@Param('id') id: string, @Body() dto: SubmitGlassQcDto, @CurrentUser() user: User) {
+    return this.projectsService.submitGlassQc(id, dto, user.id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Patch(':id/qc/ready-to-ship')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Chuyển project sang READY_TO_SHIP sau khi kiểm tra khung và kính',
+    description:
+      'Chỉ chuyển khi project đang MANUFACTURING, kết quả QC khung mới nhất là đạt và đơn kính đang DELIVERED (tức QC kính đạt). Nếu một trong hai điều kiện chưa thỏa, API trả 400 và không đổi trạng thái.',
+  })
+  @ApiResponse({ status: 200, description: 'Project đã chuyển sang READY_TO_SHIP' })
+  @ApiResponse({ status: 400, description: 'QC khung hoặc QC kính chưa đạt' })
+  async markReadyToShip(@Param('id') id: string, @CurrentUser() user: User) {
+    return this.projectsService.markReadyToShip(id, user.id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Get(':id/qc/production-history')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Xem lịch sử QC sản xuất và kính',
+    description:
+      'Trả các biên bản QC cắt, QC khung, QC kính theo thời gian giảm dần, gồm lý do lỗi, hạng mục kiểm tra, object key ảnh minh chứng và người kiểm tra. Để xem ảnh trong bucket private, gọi GET /projects/{id}/qc/evidence-url?key={objectKey} để nhận URL có thời hạn.',
+  })
+  @ApiResponse({ status: 200, description: 'Lịch sử QC sản xuất và trạng thái đơn kính' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy project' })
+  async getProductionQcHistory(@Param('id') id: string) {
+    return this.projectsService.getProductionQcHistory(id)
+  }
+
   @Patch(':id/unit-price')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
@@ -214,7 +364,7 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @ApiOperation({
     summary: 'Cập nhật trạng thái tiến độ công trình (FSM Engine)',
     description:
-      'Chỉ dùng cho các bước sau khi đã duyệt sản xuất: PRODUCTION_CONFIRMED → MANUFACTURING → READY_TO_SHIP → INSTALLING → QC_PASSED → HANDED_OVER → SETTLED. Trạng thái SURVEYING/QUOTED do luồng khảo sát và API approve-technical quản lý; không thể dùng endpoint này để bỏ qua đo đạc hoặc duyệt kỹ thuật. Tự động kiểm tra chốt chặn QC xưởng và QC hiện trường.',
+      'Chỉ dùng cho các bước tiến độ hợp lệ. Luồng 3 dùng các endpoint QC chuyên biệt: QC cắt đạt mới chuyển MANUFACTURING; READY_TO_SHIP yêu cầu lần QC khung mới nhất đạt, lần QC kính mới nhất đạt và GlassOrder DELIVERED. Endpoint này cũng áp dụng các chốt chặn tương ứng và không thể bỏ qua kết quả QC.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async updateStatus(@Param('id') id: string, @Body() dto: UpdateProjectStatusDto, @CurrentUser() user: User) {
