@@ -7,6 +7,7 @@ import { AuthModule } from './modules/auth/auth.module'
 import { PrismaModule } from './database/prisma.module'
 import { InstallationModule } from './modules/installation/installation.module'
 import { WarrantyModule } from './modules/warranty/warranty.module'
+import { GlassOrderModule } from './modules/glassOrder/glassorder.module'
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { WarrantyModule } from './modules/warranty/warranty.module'
     AuthModule,
     InstallationModule,
     WarrantyModule,
+    GlassOrderModule,
   ],
 })
 export class AppModule {}
