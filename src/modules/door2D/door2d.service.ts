@@ -11,6 +11,8 @@ const DOOR_2D_SELECT = {
   rawHeight: true,
   sashWidth: true,
   sashHeight: true,
+  glassWidthTheory: true, // MỚI
+  glassHeightTheory: true, // MỚI
   componentMeasurements: true,
   variantRule: {
     select: {
@@ -76,7 +78,7 @@ export class Door2dService {
   }
 
   /**
-   * Chuẩn hóa componentMeasurements (JSON) -> chỉ giữ position, doorType, phủ bì, cánh.
+   * Chuẩn hóa componentMeasurements (JSON) -> position, doorType, phủ bì, cánh, kính.
    * Nếu measurement thiếu doorType thì lấy từ variantRule.components theo position.
    */
   private toComponents(measurements: unknown, variantComponents: unknown): Door2DComponentDto[] | null {
@@ -104,6 +106,8 @@ export class Door2dService {
         rawHeight: toNumber(item.rawHeight),
         sashWidth: toNumber(item.sashWidth),
         sashHeight: toNumber(item.sashHeight),
+        glassWidth: toNumber(item.glassWidthTheory),
+        glassHeight: toNumber(item.glassHeightTheory),
       }
     })
   }
@@ -119,6 +123,8 @@ export class Door2dService {
       rawHeight: Number(d.rawHeight),
       sashWidth: Number(d.sashWidth),
       sashHeight: Number(d.sashHeight),
+      glassWidth: Number(d.glassWidthTheory),
+      glassHeight: Number(d.glassHeightTheory),
       components: this.toComponents(d.componentMeasurements, d.variantRule?.components),
     }
   }
