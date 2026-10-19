@@ -65,6 +65,13 @@ enum TaskStatus {
   REWORK // Bị QC đánh lỗi, đang sửa lại
 }
 
+enum OpeningDirection {
+  LEFT // Mở quay trái
+  RIGHT // Mở quay phải
+  UP // Mở hất lên (cửa sổ)
+  FIXED // Vách cố định không mở
+}
+
 enum QcStage {
   TOOL_CHECK // Kiểm đồ nghề trước khi xuất xe
   SHOP_INSPECTION // Kiểm định xưởng trước khi xuất kho
@@ -361,8 +368,41 @@ model GlassOrder {
   @@index([projectId])
 }
 
+model AuditLog {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation("UserAuditLogs", fields: [userId], references: [id])
+  action       String // CONFIRM_PRODUCTION, APPROVE_GLASS, BLOCK_QC, SETTLE_PROJECT
+  targetEntity String // Project, Door...
+  targetId     String
+  metaData     Json?
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([targetEntity, targetId])
+}
+
+model QcTicket {
+  id             String   @id @default(uuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  doorId         String?
+  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
+  inspectorId    String
+  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
+  stage          QcStage
+  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
+  failReason     String?  @db.Text
+  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
+  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
+  createdAt      DateTime @default(now())
+
+  @@index([projectId])
+  @@index([inspectorId])
+}
+
 // =========================================================================
-// 4. KANBAN, ĐO LƯỜNG HIỆU SUẤT & CHỐNG THỢ LƯỜI (Luồng 3 & 6)
+// Luồng 4, 5 của thịnh
 // =========================================================================
 
 model Task {
@@ -399,25 +439,6 @@ model Task {
 // 6. KIỂM ĐỊNH CHẤT LƯỢNG (QC BLOCKING) & CHI PHÍ PHÁT SINH (Luồng 3, 4, 5)
 // =========================================================================
 
-model QcTicket {
-  id             String   @id @default(uuid())
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  doorId         String?
-  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
-  inspectorId    String
-  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
-  stage          QcStage
-  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
-  failReason     String?  @db.Text
-  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
-  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
-  createdAt      DateTime @default(now())
-
-  @@index([projectId])
-  @@index([inspectorId])
-}
-
 model ProjectExpense {
   id              String      @id @default(uuid())
   projectId       String
@@ -433,25 +454,4 @@ model ProjectExpense {
 
   @@index([projectId])
   @@index([reportedById])
-}
-
-model AuditLog {
-  id           String   @id @default(uuid())
-  userId       String
-  user         User     @relation("UserAuditLogs", fields: [userId], references: [id])
-  action       String // CONFIRM_PRODUCTION, APPROVE_GLASS, BLOCK_QC, SETTLE_PROJECT
-  targetEntity String // Project, Door...
-  targetId     String
-  metaData     Json?
-  createdAt    DateTime @default(now())
-
-  @@index([userId])
-  @@index([targetEntity, targetId])
-}
-
-enum OpeningDirection {
-  LEFT // Mở quay trái
-  RIGHT // Mở quay phải
-  UP // Mở hất lên (cửa sổ)
-  FIXED // Vách cố định không mở
 }
