@@ -28,15 +28,21 @@ export class CutListCutDto {
   cutAngleRight: number
 
   @ApiProperty({
-    example: 4.2,
-    description: 'Hao phí lưỡi cưa tính cho thanh này (mm): 3 nếu cắt vuông, 4,2 nếu có đầu cắt 45°',
+    example: 8.4,
+    description:
+      'Hao phí lưỡi cưa của thanh này (mm) = hao đầu trái + hao đầu phải. ' +
+      'Mỗi đầu cắt 90° hao 3mm, mỗi đầu cắt 45° hao 4,2mm (3 + 1,2). ' +
+      'VD: khung bao đứng cửa đi (45°/90°) = 7,2mm; thanh 45°/45° (khung bao cửa sổ, ô fix, cánh...) = 8,4mm',
   })
   lossMm: number
 }
 
 /** 1 cây nhôm nguyên và các thanh cắt ra từ nó */
 export class CutListBarDto {
-  @ApiProperty({ example: 1, description: 'Thứ tự cây (bắt đầu từ 1)' })
+  @ApiProperty({
+    example: 1,
+    description: 'Thứ tự cây (bắt đầu từ 1). Cây 1 là cây được lấp đầy nhất, thợ cắt cây này trước',
+  })
   barIndex: number
 
   @ApiProperty({ example: 5800, description: 'Chiều dài cây nguyên (mm)' })
@@ -45,10 +51,10 @@ export class CutListBarDto {
   @ApiProperty({ example: 0, description: 'Đầu cây bỏ đi vì méo (mm). 0 nếu cây thẳng' })
   trimMm: number
 
-  @ApiProperty({ example: 16.8, description: 'Tổng hao phí lưỡi cưa trên cây này (mm)' })
+  @ApiProperty({ example: 33.6, description: 'Tổng hao phí lưỡi cưa trên cây này (mm), cộng hao 2 đầu của mọi thanh' })
   kerfLossMm: number
 
-  @ApiProperty({ example: 183.2, description: 'Đoạn dư còn lại ở cuối cây sau khi cắt hết (mm), có thể tận dụng' })
+  @ApiProperty({ example: 166.4, description: 'Đoạn dư còn lại ở cuối cây sau khi cắt hết (mm), có thể tận dụng' })
   offcutMm: number
 
   @ApiProperty({
@@ -63,8 +69,21 @@ export class CutListBarDto {
 
 /** Thông tin 1 loại cây, không kèm sơ đồ cắt (dùng cho danh sách) */
 export class CutListPlanSummaryDto {
-  @ApiProperty({ example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' })
-  id: string
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d',
+    description: 'ID bản ghi sơ đồ. null khi là bản xem trước (isPreview = true) vì chưa lưu DB',
+  })
+  id: string | null
+
+  @ApiProperty({
+    example: false,
+    description:
+      'true = BẢN XEM TRƯỚC: dự án còn QUOTED, hệ thống tính tại chỗ để xem số cây cần lấy, chưa lưu DB, ' +
+      'chưa chốt sản xuất. false = sơ đồ chính thức đã lưu khi chốt sản xuất',
+  })
+  isPreview: boolean
 
   @ApiProperty({ example: 'f0e1d2c3-b4a5-6978-8695-a4b3c2d1e0f9', description: 'ID dự án' })
   projectId: string
@@ -75,20 +94,66 @@ export class CutListPlanSummaryDto {
   })
   ruleId: string
 
-  @ApiProperty({ example: 'C3303', description: 'Mã cây nhôm' })
+  @ApiProperty({ example: 'C3303', description: 'Mã cây nhôm cần lấy ra khỏi kho' })
   profileCode: string
 
   @ApiProperty({ example: 'Cánh cửa đi mở trong', description: 'Tên loại cây nhôm' })
   profileName: string
 
-  @ApiProperty({ example: 2, description: 'Tổng số cây nguyên cần xuất kho của loại cây này' })
+  @ApiProperty({
+    enum: ['CASEMENT_DOOR', 'CASEMENT_WINDOW', 'FIXED_WINDOW'],
+    nullable: true,
+    example: 'CASEMENT_DOOR',
+    description:
+      'Loại cửa dùng cây này: CASEMENT_DOOR = cửa đi, CASEMENT_WINDOW = cửa sổ, FIXED_WINDOW = ô fix. ' +
+      'null nếu loại cây đã bị xóa khỏi danh mục',
+  })
+  doorType: string | null
+
+  @ApiProperty({
+    enum: ['FRAME', 'SASH'],
+    nullable: true,
+    example: 'SASH',
+    description:
+      'Vai trò cây: FRAME = khung bao, SASH = cánh. Ô fix (FIXED_WINDOW) chỉ có FRAME, không bao giờ có SASH. ' +
+      'null nếu loại cây đã bị xóa khỏi danh mục',
+  })
+  role: string | null
+
+  @ApiProperty({
+    enum: ['IN', 'OUT', 'NONE'],
+    nullable: true,
+    example: 'IN',
+    description: 'Hướng mở: IN = mở trong, OUT = mở ngoài, NONE = dùng chung (khung bao, ô fix)',
+  })
+  supportedSwing: string | null
+
+  @ApiProperty({
+    example: 6,
+    description: 'Tổng số THANH cần cắt của loại cây này trong dự án (đã cộng quantity của từng chi tiết)',
+  })
+  totalPieces: number
+
+  @ApiProperty({
+    example: 2,
+    description:
+      'Thứ tự cắt của loại cây này trong cả dự án, bắt đầu từ 1. ' +
+      'Quy ước: cửa đi -> cửa sổ -> ô fix; trong mỗi loại cửa thì khung bao trước, cánh sau; cuối cùng theo mã cây',
+  })
+  cutSequence: number
+
+  @ApiProperty({ example: 2, description: 'Tổng số CÂY nguyên (5800mm) cần xuất kho của loại cây này' })
   totalStockBars: number
 
   // Cột Decimal trong DB, nhưng TransformResponseInterceptor đã đổi thành số nên khai báo type: Number
   @ApiProperty({ type: Number, example: 24.14, description: '% hao hụt trên tổng chiều dài các cây xuất kho' })
   wastePercentage: number
 
-  @ApiProperty({ type: Number, example: 3, description: 'Bề dày lưỡi cưa đã dùng để tính (mm)' })
+  @ApiProperty({
+    type: Number,
+    example: 3,
+    description: 'Bề dày lưỡi cưa đã dùng để tính (mm). Đầu cắt 90° hao 3mm, đầu cắt 45° hao 4,2mm (3 + 1,2)',
+  })
   kerfMm: number
 
   @ApiProperty({
@@ -98,17 +163,20 @@ export class CutListPlanSummaryDto {
   })
   trimMm: number
 
-  @ApiProperty({ type: String, format: 'date-time', example: '2026-10-20T08:30:00.000Z' })
-  updatedAt: Date
+  @ApiProperty({ type: String, format: 'date-time', nullable: true, example: '2026-10-20T08:30:00.000Z' })
+  updatedAt: Date | null
 }
 
 /** Chi tiết 1 loại cây: gồm cả sơ đồ cắt từng cây */
 export class CutListPlanResponseDto extends CutListPlanSummaryDto {
-  @ApiProperty({ type: [CutListBarDto], description: 'Sơ đồ cắt từng cây, thợ đứng máy cắt theo đây' })
+  @ApiProperty({
+    type: [CutListBarDto],
+    description: 'Sơ đồ cắt từng cây, thợ đứng máy cắt theo đây (theo thứ tự barIndex)',
+  })
   cuttingPatterns: CutListBarDto[]
 
-  @ApiProperty({ type: String, format: 'date-time', example: '2026-10-20T08:30:00.000Z' })
-  createdAt: Date
+  @ApiProperty({ type: String, format: 'date-time', nullable: true, example: '2026-10-20T08:30:00.000Z' })
+  createdAt: Date | null
 }
 
 /** Response bọc ngoài bởi TransformResponseInterceptor: { success, data } cho danh sách */
@@ -118,7 +186,9 @@ export class CutListPlanListEnvelopeDto {
 
   @ApiProperty({
     type: [CutListPlanSummaryDto],
-    description: 'Mỗi phần tử là 1 loại cây nhôm. Mảng rỗng [] nếu dự án chưa chốt sản xuất',
+    description:
+      'Mỗi phần tử là 1 loại cây nhôm, ĐÃ SẮP theo thứ tự cắt (cutSequence tăng dần). ' +
+      'Dự án QUOTED chưa chốt: trả bản xem trước (isPreview = true). Mảng rỗng [] nếu chưa có chi tiết cắt nhôm',
   })
   data: CutListPlanSummaryDto[]
 }

@@ -1,0 +1,8 @@
+# Tự động chuẩn hóa ký tự xuống dòng về LF cho toàn bộ text files
+* text=auto eol=lf
+
+# Khóa binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
