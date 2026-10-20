@@ -1,0 +1,42 @@
+version: 2
+updates:
+  # Tự động quét và nâng cấp các package trong package.json
+  - package-ecosystem: 'npm'
+    directory: '/'
+    schedule:
+      interval: 'weekly' # Tần suất kiểm tra: hàng tuần
+      day: 'monday' # Chạy vào sáng thứ Hai
+      time: '07:00' # Khung giờ chạy
+      timezone: 'Asia/Ho_Chi_Minh'
+    open-pull-requests-limit: 5 # Giới hạn tối đa 5 PR mở cùng lúc để không bị ngợp repo
+    commit-message:
+      prefix: 'chore'
+      prefix-development: 'chore'
+      include: 'scope' # Định dạng commit message chuẩn: chore(deps): bump ...
+
+    # Gom các bản nâng cấp minor và patch vào 1 Pull Request duy nhất
+    groups:
+      npm-dependencies:
+        patterns:
+          - '*'
+        update-types:
+          - 'minor'
+          - 'patch'
+
+    # Chặn tự động nhảy phiên bản lớn (major) của NestJS và Prisma để tránh vỡ dự án
+    ignore:
+      - dependency-name: '@nestjs/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@prisma/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'prisma'
+        update-types: ['version-update:semver-major']
+
+  # Tự động cập nhật version các GitHub Actions trong .github/workflows/
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    commit-message:
+      prefix: 'ci'
+      include: 'scope'
