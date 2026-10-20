@@ -70,6 +70,68 @@ export class ProjectsController {
     return this.projectsService.findAvailableSurveyors()
   }
 
+  @Get('available-fabricators')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Danh sách thợ cắt và tình trạng rảnh/bận',
+    description:
+      'Trả các tài khoản WORKSHOP_FABRICATOR đang hoạt động, trạng thái isAvailable và các project đang ở PRODUCTION_CONFIRMED được giao cho từng thợ. Thợ được xem là bận cắt khi còn project ở PRODUCTION_CONFIRMED; sau khi QC cắt đạt và project chuyển MANUFACTURING thì không còn tính là đang bận cắt.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Danh sách thợ cắt cùng trạng thái khả dụng và project đang xử lý',
+    schema: {
+      example: [
+        {
+          id: 'worker-uuid',
+          fullName: 'Nguyễn Văn A',
+          phone: '0900000000',
+          role: 'WORKSHOP_FABRICATOR',
+          isAvailable: false,
+          activeProjects: [
+            {
+              id: 'project-uuid',
+              code: 'PRJ-2026-001',
+              name: 'Công trình nhà phố',
+              clientName: 'Trần Văn B',
+              status: 'PRODUCTION_CONFIRMED',
+            },
+          ],
+        },
+      ],
+    },
+  })
+  async getAvailableFabricators() {
+    return this.projectsService.findAvailableFabricators()
+  }
+
+  @Get('available-installers')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Danh sách thợ lắp và tình trạng rảnh/bận',
+    description:
+      'Trả các tài khoản ON_SITE_INSTALLER đang hoạt động, trạng thái isAvailable và các project đang ở MANUFACTURING được giao cho từng thợ. Thợ được xem là bận lắp khi còn project ở MANUFACTURING; khi project rời giai đoạn này, thợ được xem là khả dụng cho phân công mới.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Danh sách thợ lắp cùng trạng thái khả dụng và project đang xử lý',
+    schema: {
+      example: [
+        {
+          id: 'worker-uuid',
+          fullName: 'Nguyễn Văn C',
+          phone: '0911111111',
+          role: 'ON_SITE_INSTALLER',
+          isAvailable: true,
+          activeProjects: [],
+        },
+      ],
+    },
+  })
+  async getAvailableInstallers() {
+    return this.projectsService.findAvailableInstallers()
+  }
+
   @Get(':id')
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem toàn bộ chi tiết công trình, số đo từng cửa và báo giá',
