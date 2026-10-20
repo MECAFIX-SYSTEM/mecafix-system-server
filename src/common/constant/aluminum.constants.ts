@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common'
-import { AluminumSystem } from '@prisma/client'
+import { AluminumSystem, DoorType, ProfileRole } from '@prisma/client'
 
 /**
  * Chiều dài cây nhôm nguyên (mm) mặc định theo hệ nhôm.
@@ -17,4 +17,17 @@ export function resolveStandardLengthMm(system: AluminumSystem, provided?: numbe
     )
   }
   return length
+}
+
+/**
+ * Số thanh đứng / ngang cho 1 bộ, tự suy ra từ loại cửa + vai trò.
+ * - Khung bao cửa đi (CASEMENT_DOOR + FRAME): 2 đứng, 1 ngang (không có ngưỡng dưới)
+ * - Còn lại: 2 đứng, 2 ngang
+ */
+export function resolveProfileQuantities(
+  doorType: DoorType,
+  role: ProfileRole,
+): { verticalQty: number; horizontalQty: number } {
+  const isDoorFrame = doorType === DoorType.CASEMENT_DOOR && role === ProfileRole.FRAME
+  return { verticalQty: 2, horizontalQty: isDoorFrame ? 1 : 2 }
 }

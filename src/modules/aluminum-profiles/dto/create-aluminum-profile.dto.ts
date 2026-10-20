@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { Type } from 'class-transformer'
-import { IsEnum, IsInt, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, Max, Min } from 'class-validator'
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString } from 'class-validator'
 import { AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 
 export class CreateAluminumProfileDto {
@@ -52,20 +52,4 @@ export class CreateAluminumProfileDto {
   })
   @IsEnum(SupportedSwing, { message: 'supportedSwing không hợp lệ' })
   supportedSwing: SupportedSwing
-
-  @ApiPropertyOptional({ example: 2, default: 2, description: 'Số thanh đứng cho 1 bộ' })
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  @Max(20)
-  @IsOptional()
-  verticalQty?: number
-
-  @ApiPropertyOptional({ example: 2, default: 2, description: 'Số thanh ngang cho 1 bộ (khung bao cửa đi = 1)' })
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  @Max(20)
-  @IsOptional()
-  horizontalQty?: number
 }

@@ -5,7 +5,7 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateAluminumProfileDto } from './dto/create-aluminum-profile.dto'
 import { UpdateAluminumProfileDto } from './dto/update-aluminum-profile.dto'
 import { FilterAluminumProfileDto } from './dto/filter-aluminum-profile.dto'
-import { resolveStandardLengthMm } from 'src/common/constant/aluminum.constants'
+import { resolveProfileQuantities, resolveStandardLengthMm } from 'src/common/constant/aluminum.constants'
 
 @Injectable()
 export class AluminumProfilesService {
@@ -38,6 +38,9 @@ export class AluminumProfilesService {
       throw new ConflictException(`Mã cây nhôm '${profileCode}' đã tồn tại trong hệ thống!`)
     }
 
+    // Số thanh tự suy ra: khung bao cửa đi = 2 đứng + 1 ngang, còn lại = 2 đứng + 2 ngang
+    const { verticalQty, horizontalQty } = resolveProfileQuantities(dto.doorType, dto.role)
+
     const created = await this.prisma.profileProductionRule.create({
       data: {
         profileCode,
@@ -48,8 +51,8 @@ export class AluminumProfilesService {
         doorType: dto.doorType,
         role: dto.role,
         supportedSwing: dto.supportedSwing,
-        verticalQty: dto.verticalQty ?? 2,
-        horizontalQty: dto.horizontalQty ?? 2,
+        verticalQty,
+        horizontalQty,
       },
     })
 
@@ -59,7 +62,15 @@ export class AluminumProfilesService {
         action: 'CREATE_ALUMINUM_PROFILE',
         targetEntity: 'ProfileProductionRule',
         targetId: created.id,
-        metaData: { profileCode, system, doorType: dto.doorType, role: dto.role, supportedSwing: dto.supportedSwing },
+        metaData: {
+          profileCode,
+          system,
+          doorType: dto.doorType,
+          role: dto.role,
+          supportedSwing: dto.supportedSwing,
+          verticalQty,
+          horizontalQty,
+        },
       },
     })
 
@@ -104,6 +115,9 @@ export class AluminumProfilesService {
 
     this.validateCombination(system, customSystemName, doorType, role)
 
+    // Tính lại số thanh theo doorType + role sau khi merge
+    const { verticalQty, horizontalQty } = resolveProfileQuantities(doorType, role)
+
     let profileCode: string | undefined
     if (dto.profileCode !== undefined) {
       profileCode = dto.profileCode.trim().toUpperCase()
@@ -124,8 +138,8 @@ export class AluminumProfilesService {
         doorType,
         role,
         ...(dto.supportedSwing && { supportedSwing: dto.supportedSwing }),
-        ...(dto.verticalQty !== undefined && { verticalQty: dto.verticalQty }),
-        ...(dto.horizontalQty !== undefined && { horizontalQty: dto.horizontalQty }),
+        verticalQty,
+        horizontalQty,
       },
     })
 
@@ -135,7 +149,7 @@ export class AluminumProfilesService {
         action: 'UPDATE_ALUMINUM_PROFILE',
         targetEntity: 'ProfileProductionRule',
         targetId: id,
-        metaData: { ...dto },
+        metaData: { ...dto, verticalQty, horizontalQty },
       },
     })
 
