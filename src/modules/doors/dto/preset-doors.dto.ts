@@ -79,7 +79,7 @@ export class PresetDoorItemDto {
   componentPanels?: PresetDoorComponentPanelsDto[]
 
   @ApiProperty({
-    example: 'DOOR_TRANSOM_FIX_2P', // <--- Cập nhật key chuẩn mới theo allVariantRules-final.json
+    example: 'DOOR_2P_IN_TRANSOM_FIX', // key chuẩn trong allVariantRules-cuoicung.json
     description: 'Mã biến thể quy tắc đo (Variant Key) gán riêng cho bộ cửa này',
   })
   @IsString()

@@ -1,0 +1,45 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common'
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger'
+import { User, UserRole } from '@prisma/client'
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
+import { RolesGuard } from '../../common/guards/roles.guard'
+import { Roles } from '../../common/decorators/roles.decorator'
+import { CurrentUser } from '../../common/decorators/current-user.decorator'
+import { GlassService } from './glassorder.service'
+import { UpdateDoorGlassQuantityDto } from './dto/update-quantity-glass.dto'
+
+@ApiTags('Luồng 2: Đặt kính')
+@Controller('glass-orders')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiBearerAuth('JWT-auth')
+export class GlassController {
+  constructor(private readonly glassService: GlassService) {}
+
+  @Get('projects/:projectId')
+  @Roles(UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: 'Số đo & số lượng kính của tất cả bộ cửa trong dự án, kèm trạng thái đặt từng bộ',
+    description:
+      'Mỗi bộ cửa có `isOrdered` / `glassStatus` (ORDERED khi mọi tấm kính của bộ đã có số lượng >= 1, ngược lại PENDING) và `glasses[]` gồm id, mã tem, vị trí, loại kính, rộng/cao (mm), số lượng. `quantity = 0` nghĩa là chưa nhập. Dùng để FE xuất Excel.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh sách kính thành công' })
+  getProjectGlass(@Param('projectId', ParseUUIDPipe) projectId: string) {
+    return this.glassService.getProjectGlass(projectId)
+  }
+
+  @Patch('doors/:doorId/quantities')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Cập nhật số lượng kính cho 1 bộ cửa',
+    description:
+      'Gửi `glasses: [{ glassItemId, quantity }]` cho các tấm kính của bộ cửa. Khi mọi tấm kính của bộ có số lượng >= 1 thì bộ cửa chuyển sang đã đặt. Khi tất cả bộ cửa của dự án đã đặt, đơn kính của dự án tự chuyển PENDING -> ORDERED và bị khóa.',
+  })
+  @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
+  updateDoorQuantities(
+    @Param('doorId', ParseUUIDPipe) doorId: string,
+    @Body() dto: UpdateDoorGlassQuantityDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.glassService.updateDoorQuantities(doorId, dto, user.id)
+  }
+}

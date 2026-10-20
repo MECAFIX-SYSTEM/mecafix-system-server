@@ -184,7 +184,7 @@ Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng
 - Cửa không chia đố loại \`CASEMENT_DOOR\`/\`CASEMENT_WINDOW\`: bắt buộc truyền \`numPanels: 1\` hoặc \`2\`.
 - Cửa chia đố: truyền \`componentPanels\` gồm số cánh riêng cho mỗi component mở (ví dụ TOP/BOTTOM); component \`FIXED_WINDOW\` không khai báo số cánh.
 - Nếu tất cả component là \`FIXED_WINDOW\`, không truyền \`numPanels\` hoặc \`componentPanels\`.
-- Ví dụ \`DOOR_TRANSOM_FIX_2P\`: TOP là \`FIXED_WINDOW\`, BOTTOM là \`CASEMENT_DOOR\`; chỉ gửi \`componentPanels: [{ "position": "BOTTOM", "numPanels": 2 }]\`. Khi nhập số đo vẫn gửi phủ bì cho cả TOP và BOTTOM.
+- Ví dụ \`DOOR_2P_IN_TRANSOM_FIX\`: TOP là \`FIXED_WINDOW\`, BOTTOM là \`CASEMENT_DOOR\`; chỉ gửi \`componentPanels: [{ "position": "BOTTOM", "numPanels": 2 }]\`. Khi nhập số đo vẫn gửi phủ bì cho cả TOP và BOTTOM.
     `,
   })
   @ApiBody({
@@ -197,23 +197,23 @@ Response trả cửa đã lưu, số đo/phủ bì và kính lý thuyết từng
             {
               code: 'D1',
               doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_TRANSOM_FIX_2P',
+              variantKey: 'DOOR_2P_IN_TRANSOM_FIX',
               componentPanels: [{ position: 'BOTTOM', numPanels: 2 }],
-              wallNotes: 'TOP là FIX (không có cánh); BOTTOM là cửa đi 2 cánh',
+              wallNotes: 'TOP là FIX (không có cánh); BOTTOM là cửa đi 2 cánh mở vào trong',
             },
             {
               code: 'D2',
               doorType: DoorType.CASEMENT_DOOR,
-              variantKey: 'DOOR_1P', // Key mới
+              variantKey: 'DOOR_1P_IN-LEFT',
               numPanels: 1,
-              wallNotes: 'Cửa thông phòng ngủ 1',
+              wallNotes: 'Cửa thông phòng ngủ 1, mở vào trong bên trái',
             },
             {
               code: 'W1',
               doorType: DoorType.CASEMENT_WINDOW,
-              variantKey: 'WIN_2P_SWING', // Key mới
+              variantKey: 'WIN_2P_IN',
               numPanels: 2,
-              wallNotes: 'Cửa sổ ban công trước',
+              wallNotes: 'Cửa sổ ban công trước, 2 cánh mở vào trong',
             },
           ],
         },
