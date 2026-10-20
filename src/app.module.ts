@@ -1,3 +1,4 @@
+import { CutListModule } from './modules/doorCutItem/cutlist.module'
 import { Module } from '@nestjs/common'
 import { PrismaModule } from './database/prisma.module'
 import { AuthModule } from './modules/auth/auth.module'
@@ -12,6 +13,7 @@ import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-pro
 
 @Module({
   imports: [
+    CutListModule,
     Door2DModule,
     DoorVariantsModule,
     DoorsModule,
