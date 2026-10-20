@@ -28,8 +28,11 @@ export class CutListCutDto {
   cutAngleRight: number
 
   @ApiProperty({
-    example: 4.2,
-    description: 'Hao phí lưỡi cưa tính cho thanh này (mm): 3 nếu cắt vuông, 4,2 nếu có đầu cắt 45°',
+    example: 8.4,
+    description:
+      'Hao phí lưỡi cưa của thanh này (mm) = hao đầu trái + hao đầu phải. ' +
+      'Mỗi đầu cắt 90° hao 3mm, mỗi đầu cắt 45° hao 4,2mm (3 + 1,2). ' +
+      'VD: khung bao đứng cửa đi (45°/90°) = 7,2mm; thanh 45°/45° (khung bao cửa sổ, ô fix, cánh...) = 8,4mm',
   })
   lossMm: number
 }
@@ -48,10 +51,10 @@ export class CutListBarDto {
   @ApiProperty({ example: 0, description: 'Đầu cây bỏ đi vì méo (mm). 0 nếu cây thẳng' })
   trimMm: number
 
-  @ApiProperty({ example: 16.8, description: 'Tổng hao phí lưỡi cưa trên cây này (mm)' })
+  @ApiProperty({ example: 33.6, description: 'Tổng hao phí lưỡi cưa trên cây này (mm), cộng hao 2 đầu của mọi thanh' })
   kerfLossMm: number
 
-  @ApiProperty({ example: 183.2, description: 'Đoạn dư còn lại ở cuối cây sau khi cắt hết (mm), có thể tận dụng' })
+  @ApiProperty({ example: 166.4, description: 'Đoạn dư còn lại ở cuối cây sau khi cắt hết (mm), có thể tận dụng' })
   offcutMm: number
 
   @ApiProperty({
@@ -146,7 +149,11 @@ export class CutListPlanSummaryDto {
   @ApiProperty({ type: Number, example: 24.14, description: '% hao hụt trên tổng chiều dài các cây xuất kho' })
   wastePercentage: number
 
-  @ApiProperty({ type: Number, example: 3, description: 'Bề dày lưỡi cưa đã dùng để tính (mm)' })
+  @ApiProperty({
+    type: Number,
+    example: 3,
+    description: 'Bề dày lưỡi cưa đã dùng để tính (mm). Đầu cắt 90° hao 3mm, đầu cắt 45° hao 4,2mm (3 + 1,2)',
+  })
   kerfMm: number
 
   @ApiProperty({
