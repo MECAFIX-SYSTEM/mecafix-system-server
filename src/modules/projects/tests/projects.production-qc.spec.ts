@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common'
-import { GlassOrderStatus, ProjectStatus, QcStage } from '@prisma/client'
+import { GlassOrderStatus, ProjectStatus, QcStage, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
@@ -24,6 +24,9 @@ describe('ProjectsService production QC flow', () => {
     },
     auditLog: {
       create: mockAsync(),
+    },
+    user: {
+      findMany: mockAsync(),
     },
   }
 
@@ -204,5 +207,68 @@ describe('ProjectsService production QC flow', () => {
       data: { status: ProjectStatus.READY_TO_SHIP },
     })
     expect(result.project.status).toBe(ProjectStatus.READY_TO_SHIP)
+  })
+
+  it('returns active fabricators with availability based on projects still awaiting cutting QC', async () => {
+    prisma.user.findMany.mockResolvedValue([
+      {
+        id: 'fabricator-1',
+        fullName: 'Fabricator One',
+        phone: '0900000000',
+        role: UserRole.WORKSHOP_FABRICATOR,
+        fabricationProjects: [
+          {
+            id: 'project-1',
+            code: 'PRJ-001',
+            name: 'Project One',
+            clientName: 'Client One',
+            status: ProjectStatus.PRODUCTION_CONFIRMED,
+          },
+        ],
+      },
+      {
+        id: 'fabricator-2',
+        fullName: 'Fabricator Two',
+        phone: '0900000001',
+        role: UserRole.WORKSHOP_FABRICATOR,
+        fabricationProjects: [],
+      },
+    ])
+
+    const result = await service.findAvailableFabricators()
+
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
+      }),
+    )
+    expect(result.map((worker) => worker.isAvailable)).toEqual([false, true])
+  })
+
+  it('returns active installers with availability based on projects in MANUFACTURING', async () => {
+    prisma.user.findMany.mockResolvedValue([
+      {
+        id: 'installer-1',
+        fullName: 'Installer One',
+        phone: '0910000000',
+        role: UserRole.ON_SITE_INSTALLER,
+        installationProjects: [],
+      },
+    ])
+
+    const result = await service.findAvailableInstallers()
+
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
+      }),
+    )
+    expect(result).toEqual([
+      expect.objectContaining({
+        id: 'installer-1',
+        isAvailable: true,
+        activeProjects: [],
+      }),
+    ])
   })
 })

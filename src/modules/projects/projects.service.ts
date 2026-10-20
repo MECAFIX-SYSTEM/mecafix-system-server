@@ -1259,4 +1259,76 @@ export class ProjectsService {
       orderBy: { fullName: 'asc' },
     })
   }
+
+  /**
+   * Chủ xưởng xem tình trạng phân công của các thợ cắt đang hoạt động.
+   */
+  async findAvailableFabricators() {
+    const fabricators = await this.prisma.user.findMany({
+      where: {
+        role: UserRole.WORKSHOP_FABRICATOR,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        fabricationProjects: {
+          where: { status: ProjectStatus.PRODUCTION_CONFIRMED },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            status: true,
+            clientName: true,
+          },
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
+      orderBy: { fullName: 'asc' },
+    })
+
+    return fabricators.map(({ fabricationProjects, ...fabricator }) => ({
+      ...fabricator,
+      isAvailable: fabricationProjects.length === 0,
+      activeProjects: fabricationProjects,
+    }))
+  }
+
+  /**
+   * Chủ xưởng xem tình trạng phân công của các thợ lắp đang hoạt động.
+   */
+  async findAvailableInstallers() {
+    const installers = await this.prisma.user.findMany({
+      where: {
+        role: UserRole.ON_SITE_INSTALLER,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        installationProjects: {
+          where: { status: ProjectStatus.MANUFACTURING },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            status: true,
+            clientName: true,
+          },
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
+      orderBy: { fullName: 'asc' },
+    })
+
+    return installers.map(({ installationProjects, ...installer }) => ({
+      ...installer,
+      isAvailable: installationProjects.length === 0,
+      activeProjects: installationProjects,
+    }))
+  }
 }
