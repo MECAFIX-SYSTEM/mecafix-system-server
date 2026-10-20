@@ -24,15 +24,16 @@ export class VariantComponentItemDto {
 
 export class CreateDoorVariantDto {
   @ApiProperty({
-    example: 'WIN_TRANSOM_1P_SWING',
-    description: 'Mã định danh duy nhất (Unique Key) của biến thể cửa',
+    example: 'WIN_1P_IN-LEFT_TRANSOM_FIX',
+    description:
+      'Mã định danh duy nhất (Unique Key). Quy ước: [DOOR|WIN|FIX]_[1P|2P]_[IN|OUT|AWN][-LEFT|-RIGHT][_TRANSOM_...]',
   })
   @IsString()
   @IsNotEmpty({ message: 'variantKey không được để trống' })
   variantKey: string
 
   @ApiProperty({
-    example: 'Cửa sổ trên Fix dưới 1 cánh mở quay',
+    example: 'Cửa sổ 1 cánh mở vào trong bên trái, phía trên chia ô Fix',
     description: 'Tên quy cách hiển thị',
   })
   @IsString()
