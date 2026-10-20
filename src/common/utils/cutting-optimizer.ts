@@ -8,9 +8,12 @@
  *
  * CÁC BƯỚC (hàm này lo từ bước 2 đến bước 5, bước 1 và 3 do service làm):
  *   1. [service] Gom toàn bộ chi tiết cắt của dự án.
- *   2. Cộng hao phí lưỡi cưa vào từng thanh:
- *        - Cắt vuông góc (90°): hao = kerf = 3mm.
- *        - Cắt góc 45°: lưỡi cưa ăn nghiêng nên hao = kerf / sin(45°) = 3 / 0,7071 = 4,24 -> 4,2mm.
+ *   2. Cộng hao phí lưỡi cưa vào từng thanh. Mỗi thanh có 2 đầu cắt, hao phí của thanh = hao đầu trái + hao đầu phải:
+ *        - Đầu cắt vuông góc (90°): hao = kerf = 3mm.
+ *        - Đầu cắt góc 45°: hao = kerf + 1,2mm = 4,2mm.
+ *      Ví dụ:
+ *        - Khung bao đứng cửa đi (1 đầu 45°, 1 đầu 90°): 4,2 + 3 = 7,2mm.
+ *        - Thanh có 2 đầu 45° (khung bao cửa sổ, ô fix, cánh, khung bao ngang cửa đi): 4,2 + 4,2 = 8,4mm.
  *   3. [service] Phân loại theo từng loại cây (khung bao, cánh...), mỗi loại gọi hàm này 1 lần.
  *   4. Tìm tổ hợp thanh lấp đầy 1 cây nhất (knapsack 0/1 bằng quy hoạch động), cắt xong
  *      bỏ các thanh đó đi, lặp cho đến hết thanh. KHÔNG sắp xếp.
@@ -30,9 +33,12 @@ import { BadRequestException } from '@nestjs/common'
 /** Bề dày lưỡi cưa mặc định (mm) */
 export const DEFAULT_KERF_MM = 3
 
+/** Hao phí cộng thêm cho 1 đầu cắt vát 45° (mm): đầu 45° hao = kerf + 1,2 = 4,2mm */
+export const MITER_EXTRA_MM = 1.2
+
 /**
  * Đơn vị tính nội bộ = 0,1mm (UNIT = 10).
- * Quy hoạch động cần số NGUYÊN để làm chỉ số mảng, mà hao lưỡi cưa góc 45° là 4,2mm (số lẻ).
+ * Quy hoạch động cần số NGUYÊN để làm chỉ số mảng, mà hao lưỡi cưa có số lẻ (4,2mm; 7,2mm; 8,4mm).
  * Đổi sang 0,1mm thì 4,2mm = 42 đơn vị, vẫn là số nguyên và không làm tròn mất độ chính xác.
  */
 const UNIT = 10
@@ -66,7 +72,7 @@ export interface CuttingCut {
   pieceLabel: string
   cutAngleLeft: number
   cutAngleRight: number
-  /** Hao phí lưỡi cưa tính cho thanh này (mm): 3 nếu cắt vuông, 4,2 nếu có đầu cắt 45° */
+  /** Hao phí lưỡi cưa của thanh này (mm) = hao đầu trái + hao đầu phải (đầu 90° = 3, đầu 45° = 4,2) */
   lossMm: number
 }
 
@@ -107,17 +113,16 @@ export interface CuttingOptions {
 }
 
 /**
- * Hao phí lưỡi cưa của 1 nhát cắt theo góc.
- * Lưỡi cưa dày kerf, cắt nghiêng góc θ (tính từ mặt cắt vuông = 90°) thì đường cắt dọc
- * theo thanh dài ra: kerf / sin(θ).
- *   θ = 90° -> 3 / 1      = 3mm
- *   θ = 45° -> 3 / 0,7071 = 4,24mm -> làm tròn 4,2mm
+ * Hao phí lưỡi cưa của 1 ĐẦU cắt theo góc.
+ *   - Cắt vuông (90°): hao = kerf = 3mm.
+ *   - Cắt vát (45°):   hao = kerf + 1,2 = 4,2mm.
+ * Hao phí của cả thanh = hao đầu trái + hao đầu phải (xem optimizeCutting).
  */
 export function cutLossMm(kerfMm: number, angleDeg: number): number {
   if (!(angleDeg > 0 && angleDeg <= 90)) {
     throw new BadRequestException(`Góc cắt ${angleDeg}° không hợp lệ (phải trong khoảng 1 đến 90 độ)`)
   }
-  return round1(kerfMm / Math.sin((angleDeg * Math.PI) / 180))
+  return round1(angleDeg === 90 ? kerfMm : kerfMm + MITER_EXTRA_MM)
 }
 
 /**
@@ -134,7 +139,7 @@ export function cutLossMm(kerfMm: number, angleDeg: number): number {
  *
  * Độ phức tạp: O(n * capacity) thời gian và bộ nhớ (capacity tính theo đơn vị 0,1mm).
  *
- * @param weights   Trọng lượng từng thanh (đơn vị 0,1mm) = chiều dài + hao lưỡi cưa
+ * @param weights   Trọng lượng từng thanh (đơn vị 0,1mm) = chiều dài + hao lưỡi cưa 2 đầu
  * @param capacity  Sức chứa của 1 cây (đơn vị 0,1mm) = chiều dài cây - đầu cây bỏ đi
  * @returns Chỉ số (index) các thanh được chọn, theo thứ tự xuất hiện trong mảng
  */
@@ -204,8 +209,9 @@ export function optimizeCutting(
     }
     const angleLeft = p.cutAngleLeft ?? 90
     const angleRight = p.cutAngleRight ?? 90
-    // Thanh có 2 đầu cắt: lấy đầu hao nhiều hơn (đầu cắt 45° thì tính 4,2mm cho cả thanh)
-    const lossMm = Math.max(cutLossMm(kerf, angleLeft), cutLossMm(kerf, angleRight))
+    // Thanh có 2 đầu cắt: hao phí của thanh = hao đầu trái + hao đầu phải
+    // (45°/45° = 8,4mm; 45°/90° = 7,2mm; 90°/90° = 6mm)
+    const lossMm = round1(cutLossMm(kerf, angleLeft) + cutLossMm(kerf, angleRight))
     const weight = ceilUnits(p.length + lossMm)
 
     if (weight > capacity) {

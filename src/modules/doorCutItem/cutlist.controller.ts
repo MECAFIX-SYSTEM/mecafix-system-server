@@ -42,15 +42,15 @@ const SAMPLE_TIME = '2026-10-20T08:30:00.000Z'
 const BASE_PATH = `/api/v1/projects/${SAMPLE_PROJECT_ID}/cut-list`
 
 /**
- * Ví dụ lấy từ kết quả chạy thật: cây 5800mm, 6 thanh (2200, 2200, 1400, 1400, 1000, 600), góc cắt 45°
- * (hao lưỡi cưa 4,2mm/thanh), không méo. Ra 2 cây, hao hụt 2800/11600 = 24,14%.
+ * Ví dụ lấy từ kết quả chạy thật: cây 5800mm, 6 thanh (2200, 2200, 1400, 1400, 1000, 600), góc cắt 45° hai đầu
+ * (mỗi đầu 45° hao 4,2mm nên mỗi thanh hao 8,4mm), không méo. Ra 2 cây, hao hụt 2800/11600 = 24,14%.
  */
 const cut = (length: number, pieceLabel: string) => ({
   length,
   pieceLabel,
   cutAngleLeft: 45,
   cutAngleRight: 45,
-  lossMm: 4.2,
+  lossMm: 8.4,
 })
 
 /** Dựng 1 phần tử danh sách mẫu, các field chung giữ nguyên cho gọn */
@@ -149,8 +149,8 @@ const SAMPLE_PLAN = {
       barIndex: 1,
       stockLength: 5800,
       trimMm: 0,
-      kerfLossMm: 16.8,
-      offcutMm: 183.2,
+      kerfLossMm: 33.6,
+      offcutMm: 166.4,
       waste: 200,
       cuts: [cut(2200, 'D01-CĐ'), cut(1400, 'D01-CN'), cut(1400, 'D02-CN'), cut(600, 'D03-CĐ')],
     },
@@ -158,8 +158,8 @@ const SAMPLE_PLAN = {
       barIndex: 2,
       stockLength: 5800,
       trimMm: 0,
-      kerfLossMm: 8.4,
-      offcutMm: 2591.6,
+      kerfLossMm: 16.8,
+      offcutMm: 2583.2,
       waste: 2600,
       cuts: [cut(2200, 'D02-CĐ'), cut(1000, 'D03-CN')],
     },
@@ -205,6 +205,11 @@ Bước chốt đơn của chủ xưởng. Hệ thống làm **3 việc trong 1 
 1. Gom chi tiết cắt (\`DoorCutItem\`) của dự án, chạy thuật toán tối ưu **riêng cho từng loại cây** và lưu sơ đồ cắt.
 2. Đổi trạng thái dự án \`QUOTED\` → \`PRODUCTION_CONFIRMED\`.
 3. Ghi \`AuditLog\` (\`CONFIRM_PRODUCTION\`).
+
+### Hao phí lưỡi cưa
+Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90° hao **3mm**, đầu cắt 45° hao **4,2mm** (3 + 1,2).
+- Khung bao đứng cửa đi (1 đầu 45°, 1 đầu 90°): **7,2mm**.
+- Khung bao cửa sổ, ô fix, cánh và khung bao ngang cửa đi (2 đầu 45°): **8,4mm**.
 
 ### Điều kiện
 - Dự án đang ở \`QUOTED\`. Dự án ở trạng thái khác trả 400.
@@ -343,7 +348,7 @@ Muốn gom nhóm hiển thị (VD tiêu đề "Cửa đi", "Cửa sổ", "Ô fix
 - \`supportedSwing\`: \`IN\` (mở trong) | \`OUT\` (mở ngoài) | \`NONE\` (dùng chung).
 - \`totalPieces\`: tổng số **thanh** cần cắt của loại cây này.
 - \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho. \`wastePercentage\`: % hao hụt.
-- \`kerfMm\`: bề dày lưỡi cưa đã dùng. \`trimMm\`: phần méo thợ cắt đã nhập (0 nếu chưa nhập).
+- \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm). \`trimMm\`: phần méo thợ cắt đã nhập (0 nếu chưa nhập).
 - \`doorType\`, \`role\`, \`supportedSwing\` có thể là \`null\` nếu loại cây đã bị xóa khỏi danh mục (hiếm gặp), FE nên hiện "Không xác định".
 
 ### Dự án chưa chốt sản xuất (QUOTED) → BẢN XEM TRƯỚC
@@ -400,10 +405,15 @@ Dự án còn \`QUOTED\` thì trả bản xem trước (\`isPreview = true\`, \`
 Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \`barIndex\` = 1 trở đi:
 - \`barIndex\`: thứ tự cây. Cây 1 được lấp đầy nhất nên cắt trước.
 - \`stockLength\`: chiều dài cây nguyên (mm). \`trimMm\`: đầu cây bỏ đi vì méo.
-- \`kerfLossMm\`: hao lưỡi cưa. \`offcutMm\`: đoạn dư cuối cây (có thể tận dụng).
+- \`kerfLossMm\`: hao lưỡi cưa của cả cây (cộng hao 2 đầu của mọi thanh). \`offcutMm\`: đoạn dư cuối cây (có thể tận dụng).
 - \`waste\` = \`trimMm\` + \`kerfLossMm\` + \`offcutMm\`.
 - \`cuts[]\`: các thanh cắt từ cây này, gồm \`length\`, \`pieceLabel\` (mã viết bút lông),
   \`cutAngleLeft\`, \`cutAngleRight\` (45 = cắt vát, 90 = cắt vuông), \`lossMm\`.
+
+### Cách tính \`lossMm\` (hao lưỡi cưa của 1 thanh = hao đầu trái + hao đầu phải)
+- Đầu cắt 90°: **3mm**. Đầu cắt 45°: **4,2mm** (3 + 1,2).
+- Khung bao đứng cửa đi (45° + 90°): **7,2mm**.
+- Khung bao cửa sổ, ô fix, cánh, khung bao ngang cửa đi (45° + 45°): **8,4mm**.
 
 > Thứ tự trong \`cuts[]\` là thứ tự thanh xuất hiện trong dữ liệu, không sắp theo độ dài.
     `,
