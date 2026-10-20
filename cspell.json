@@ -1,0 +1,31 @@
+{
+  "version": "0.2",
+  "language": "en,vi",
+  "import": ["@cspell/dict-vi-vn/cspell-ext.json"],
+  "ignorePaths": [
+    "node_modules/**",
+    "dist/**",
+    ".git/**",
+    ".husky/**",
+    "package-lock.json",
+    "prisma/migrations/**",
+    "*.svg",
+    "*.png",
+    "*.ico"
+  ],
+  "words": [
+    "mecafix",
+    "nestjs",
+    "prisma",
+    "commitlint",
+    "lintstaged",
+    "dotenv",
+    "fastify",
+    "backblaze",
+    "backblazeb",
+    "postgre",
+    "postgresql",
+    "sepay",
+    "uploaderid"
+  ]
+}
