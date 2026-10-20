@@ -1,10 +1,8 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
-/* eslint-disable @typescript-eslint/no-unsafe-member-access */
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { CreateWarrantyTicketDto } from './dto/create-warranty-ticket.dto'
 import { ResolveWarrantyTicketDto } from './dto/resolve-warranty-ticket.dto'
-import { ProjectStatus, TaskStatus, TaskType, UserRole, Prisma } from '@prisma/client'
+import { ProjectStatus, TaskStatus, TaskType, Prisma } from '@prisma/client'
 
 @Injectable()
 export class WarrantyService {
@@ -162,7 +160,7 @@ export class WarrantyService {
         status: TaskStatus.DONE,
         completedAt: new Date(),
         completedQuota: task.targetQuota,
-        progressImages: updatedImages as Prisma.InputJsonValue,
+        progressImages: updatedImages,
       },
     })
 
