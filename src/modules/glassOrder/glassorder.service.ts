@@ -11,6 +11,7 @@ const DOOR_SELECT = {
   glassWidthTheory: true,
   glassHeightTheory: true,
   componentMeasurements: true,
+  glassStatus: true,
 } satisfies Prisma.DoorSelect
 
 type DoorRow = Prisma.DoorGetPayload<{ select: typeof DOOR_SELECT }>
@@ -66,9 +67,11 @@ export class GlassService {
     const project = await this.assertProjectReady(projectId)
 
     const order = await this.prisma.glassOrder.findUnique({ where: { projectId } })
-    // Đơn đã ORDERED/DELIVERED thì dữ liệu đã chốt, không đồng bộ lại
+    // Đơn đã chốt thì không đồng bộ lại kính, chỉ bổ sung trạng thái bộ cửa cho dữ liệu cũ.
     if (!order || order.status === GlassOrderStatus.PENDING) {
       await this.prisma.$transaction((tx) => this.syncItems(tx, projectId))
+    } else {
+      await this.prisma.$transaction((tx) => this.syncOrderedDoorStatuses(tx, projectId, order.status))
     }
 
     return this.buildView(project)
@@ -105,6 +108,19 @@ export class GlassService {
     const project = await this.assertProjectReady(projectId)
 
     const outcome = await this.prisma.$transaction(async (tx) => {
+      const door = await tx.door.findUnique({
+        where: { id: doorId },
+        select: { id: true, code: true, projectId: true, glassStatus: true },
+      })
+      if (!door || door.projectId !== projectId) {
+        throw new NotFoundException('Không tìm thấy bộ cửa trong dự án')
+      }
+      if (door.glassStatus !== GlassOrderStatus.PENDING) {
+        throw new ConflictException(
+          `Bộ cửa ${door.code} đã ở trạng thái ${door.glassStatus}, không thể thay đổi số lượng kính nữa`,
+        )
+      }
+
       const order = await tx.glassOrder.findUnique({ where: { projectId } })
       if (order && order.status !== GlassOrderStatus.PENDING) {
         throw new ConflictException(`Đơn kính đã ở trạng thái ${order.status}, không thể thay đổi số lượng kính nữa`)
@@ -123,6 +139,15 @@ export class GlassService {
 
       for (const u of updates) {
         await tx.doorGlassItem.update({ where: { id: u.glassItemId }, data: { quantity: u.quantity } })
+      }
+
+      const doorItems = await tx.doorGlassItem.findMany({ where: { projectId, doorId } })
+      const doorIsComplete = doorItems.length > 0 && doorItems.every((item) => item.quantity > 0)
+      if (doorIsComplete) {
+        await tx.door.updateMany({
+          where: { id: doorId, glassStatus: GlassOrderStatus.PENDING },
+          data: { glassStatus: GlassOrderStatus.ORDERED },
+        })
       }
 
       const items = await tx.doorGlassItem.findMany({
@@ -259,6 +284,37 @@ export class GlassService {
     return { doors, unmeasuredDoorCount }
   }
 
+  private async syncOrderedDoorStatuses(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    orderStatus: GlassOrderStatus,
+  ) {
+    const doors = await tx.door.findMany({ where: { projectId }, select: { id: true, glassStatus: true } })
+    const items = await tx.doorGlassItem.findMany({
+      where: { projectId },
+      select: { doorId: true, quantity: true },
+    })
+    const itemsByDoor = new Map<string, typeof items>()
+    for (const item of items) {
+      const list = itemsByDoor.get(item.doorId) ?? []
+      list.push(item)
+      itemsByDoor.set(item.doorId, list)
+    }
+
+    for (const door of doors) {
+      const doorItems = itemsByDoor.get(door.id) ?? []
+      const isOrdered = doorItems.length > 0 && doorItems.every((item) => item.quantity > 0)
+      if (!isOrdered || door.glassStatus === GlassOrderStatus.DELIVERED) continue
+      await tx.door.updateMany({
+        where: { id: door.id, projectId, glassStatus: GlassOrderStatus.PENDING },
+        data: {
+          glassStatus:
+            orderStatus === GlassOrderStatus.DELIVERED ? GlassOrderStatus.DELIVERED : GlassOrderStatus.ORDERED,
+        },
+      })
+    }
+  }
+
   private buildExpected(doors: DoorRow[]): ExpectedGlass[] {
     const result: ExpectedGlass[] = []
 
@@ -300,11 +356,10 @@ export class GlassService {
 
   private async buildView(project: { id: string; code: string }) {
     const projectId = project.id
-    const [order, doors, items] = await Promise.all([
-      this.prisma.glassOrder.findUnique({ where: { projectId } }),
+    const [doors, items] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId },
-        select: { id: true, code: true, doorType: true, quantity: true },
+        select: { id: true, code: true, doorType: true, quantity: true, glassStatus: true },
         orderBy: { code: 'asc' },
       }),
       this.prisma.doorGlassItem.findMany({
@@ -326,19 +381,12 @@ export class GlassService {
     )
     const missingQuantityCount = items.filter((i) => i.quantity <= 0).length
     const unmeasuredDoors = doors.filter((d) => !itemsByDoor.has(d.id)).map((d) => d.code)
-    const isDoorOrdered = (id: string) => {
-      const list = itemsByDoor.get(id) ?? []
-      return list.length > 0 && list.every((i) => i.quantity > 0)
-    }
-
     return {
       projectId,
       projectCode: project.code,
-      glassOrderStatus: order?.status ?? GlassOrderStatus.PENDING,
-      supplierName: order?.supplierName ?? null,
       summary: {
         totalDoors: doors.length,
-        orderedDoors: doors.filter((d) => isDoorOrdered(d.id)).length,
+        orderedDoors: doors.filter((door) => door.glassStatus !== GlassOrderStatus.PENDING).length,
         totalGlassPieces: items.length,
         totalQuantity: items.reduce((sum, i) => sum + i.quantity, 0),
         totalAreaM2: round2(totalAreaM2),
@@ -350,8 +398,7 @@ export class GlassService {
         doorId: door.id,
         doorCode: door.code,
         doorType: door.doorType,
-        isOrdered: isDoorOrdered(door.id),
-        glassStatus: isDoorOrdered(door.id) ? 'ORDERED' : 'PENDING',
+        glassStatus: door.glassStatus,
         glasses: (itemsByDoor.get(door.id) ?? []).map((i) => ({
           id: i.id,
           glassLabel: i.glassLabel,

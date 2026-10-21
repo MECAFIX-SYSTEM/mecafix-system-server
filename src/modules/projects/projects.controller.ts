@@ -320,48 +320,62 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[QC] Kiểm tra kính giao về và cập nhật trạng thái đơn kính',
     description:
-      'Gửi kết quả kiểm tra cho toàn bộ danh sách kính từ luồng 2 (luồng 2 chịu trách nhiệm cung cấp danh sách). Với kính lỗi, phải ghi mã tấm kính, kích thước đặt/thực tế, lý do và ít nhất một URL ảnh minh chứng; hệ thống lưu biên bản và giữ GlassOrder ở ORDERED để chủ xưởng yêu cầu nhà cung cấp làm lại. Chỉ khi toàn bộ kính đạt, GlassOrder mới chuyển sang DELIVERED. Kiểm tra lại được phép sau khi nhà cung cấp giao bù.',
+      'QC có thể gửi một phần project trong mỗi lần gọi, chỉ gồm các bộ cửa đang ORDERED cần kiểm tra ở lần đó; các bộ cửa không gửi không thay đổi trạng thái. Backend xác minh project đang MANUFACTURING, đơn kính ORDERED, từng doorId đang ORDERED và mỗi bộ cửa được gửi có đủ chính xác toàn bộ glassItemId của bộ đó từ GET /api/v1/glass-orders/projects/{projectId}. Kích thước chuẩn được lấy từ database, không nhận từ client. Bộ cửa chuyển glassStatus ORDERED → DELIVERED khi mọi tấm kính trong bộ đạt. Nếu có tấm lỗi, cả bộ cửa giữ ORDERED; backend lưu số đo thực tế, lý do và object key ảnh B2 vào biên bản để SHOP_OWNER xem. Có thể QC lại các bộ ORDERED sau khi nhà cung cấp giao bù. GlassOrder toàn project chỉ chuyển DELIVERED khi mọi bộ cửa đều DELIVERED.',
   })
   @ApiBody({
     type: SubmitGlassQcDto,
     examples: {
       passed: {
-        summary: 'Toàn bộ kính đạt',
+        summary: 'Một bộ cửa đạt kiểm tra kính',
         value: {
-          allItemsInspected: true,
-          items: [
+          doors: [
             {
-              glassRef: 'D01-GLASS-01',
-              expectedWidthMm: 780,
-              expectedHeightMm: 1420,
-              actualWidthMm: 780,
-              actualHeightMm: 1420,
-              isPassed: true,
+              doorId: 'e957e094-5eaf-416c-a986-d17ac193939d',
+              glasses: [
+                {
+                  glassItemId: 'aa10c5fd-42db-4a12-b110-a9af887c1006',
+                  actualWidthMm: 715,
+                  actualHeightMm: 2010,
+                  isPassed: true,
+                },
+                {
+                  glassItemId: 'd00bb826-2404-43c0-9bc0-165dc4226aba',
+                  actualWidthMm: 328,
+                  actualHeightMm: 1288,
+                  isPassed: true,
+                },
+              ],
             },
           ],
         },
       },
       failed: {
-        summary: 'Có tấm kính sai kích thước',
+        summary: 'Một bộ cửa chưa đạt; bộ đó tiếp tục ORDERED',
         value: {
-          allItemsInspected: true,
-          items: [
+          doors: [
             {
-              glassRef: 'D01-GLASS-01',
-              expectedWidthMm: 780,
-              expectedHeightMm: 1420,
-              actualWidthMm: 788,
-              actualHeightMm: 1420,
-              isPassed: false,
-              failReason: 'Chiều rộng thực tế lớn hơn kích thước đặt 8 mm',
-              evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
+              doorId: '2e7c539e-f43f-478c-b6b7-789045604c08',
+              glasses: [
+                {
+                  glassItemId: '39701da8-013c-4dc7-bc63-cd8de8ab4375',
+                  actualWidthMm: 723,
+                  actualHeightMm: 2010,
+                  isPassed: false,
+                  failReason: 'Chiều rộng lớn hơn kích thước đặt 8 mm',
+                  evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
+                },
+              ],
             },
           ],
         },
       },
     },
   })
-  @ApiResponse({ status: 200, description: 'Đã lưu biên bản kiểm tra kính và cập nhật GlassOrderStatus' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Đã lưu QC từng bộ cửa; response cho biết glassStatus DELIVERED/ORDERED của từng bộ và trạng thái GlassOrder toàn project',
+  })
   @ApiResponse({ status: 400, description: 'Project chưa tới giai đoạn QC kính hoặc chưa có đơn kính ORDERED' })
   async submitGlassQc(@Param('id') id: string, @Body() dto: SubmitGlassQcDto, @CurrentUser() user: User) {
     return this.projectsService.submitGlassQc(id, dto, user.id)
@@ -373,7 +387,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[QC] Chuyển project sang READY_TO_SHIP sau khi kiểm tra khung và kính',
     description:
-      'Chỉ chuyển khi project đang MANUFACTURING, kết quả QC khung mới nhất là đạt và đơn kính đang DELIVERED (tức QC kính đạt). Nếu một trong hai điều kiện chưa thỏa, API trả 400 và không đổi trạng thái.',
+      'Chỉ chuyển khi project đang MANUFACTURING, kết quả QC khung mới nhất là đạt, mọi Door.glassStatus đều DELIVERED và GlassOrder toàn project đã DELIVERED. Nếu một trong các điều kiện chưa thỏa, API trả 400 và không đổi trạng thái.',
   })
   @ApiResponse({ status: 200, description: 'Project đã chuyển sang READY_TO_SHIP' })
   @ApiResponse({ status: 400, description: 'QC khung hoặc QC kính chưa đạt' })

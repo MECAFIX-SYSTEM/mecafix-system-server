@@ -8,46 +8,36 @@ import {
   IsNotEmpty,
   IsNumber,
   IsString,
+  IsUUID,
   Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator'
 
-export class GlassQcItemDto {
+export class GlassQcPaneDto {
   @ApiProperty({
-    example: 'GLASS-01',
-    description: 'Mã/tên tấm kính theo danh sách kính của luồng 2 để xác định tấm đang kiểm tra',
+    example: 'aa10c5fd-42db-4a12-b110-a9af887c1006',
+    description: 'ID tấm kính từ GET /api/v1/glass-orders/projects/{projectId}; backend dùng để xác minh đủ danh sách',
   })
-  @IsString()
-  @IsNotEmpty()
-  glassRef: string
+  @IsUUID()
+  glassItemId: string
 
-  @ApiProperty({ example: 780, minimum: 0, description: 'Chiều rộng kính theo đơn đặt/kết quả luồng 2 (mm)' })
-  @IsNumber()
-  @Min(0)
-  expectedWidthMm: number
-
-  @ApiProperty({ example: 1420, minimum: 0, description: 'Chiều cao kính theo đơn đặt/kết quả luồng 2 (mm)' })
-  @IsNumber()
-  @Min(0)
-  expectedHeightMm: number
-
-  @ApiProperty({ example: 780, minimum: 0, description: 'Chiều rộng đo thực tế (mm)' })
+  @ApiProperty({ example: 715, minimum: 0, description: 'Chiều rộng đo thực tế của tấm kính (mm)' })
   @IsNumber()
   @Min(0)
   actualWidthMm: number
 
-  @ApiProperty({ example: 1420, minimum: 0, description: 'Chiều cao đo thực tế (mm)' })
+  @ApiProperty({ example: 2010, minimum: 0, description: 'Chiều cao đo thực tế của tấm kính (mm)' })
   @IsNumber()
   @Min(0)
   actualHeightMm: number
 
-  @ApiProperty({ example: true, description: 'Kết luận kiểm tra tấm kính này' })
+  @ApiProperty({ example: true, description: 'Kết luận QC của tấm kính sau khi đo và kiểm tra thực tế' })
   @IsBoolean()
   isPassed: boolean
 
-  @ApiPropertyOptional({ example: 'Chiều cao kính lớn hơn kích thước đặt 8 mm; bắt buộc nếu không đạt' })
-  @ValidateIf((item: GlassQcItemDto) => !item.isPassed)
+  @ApiPropertyOptional({ example: 'Rộng hơn kích thước đặt 8 mm; bắt buộc nếu tấm kính không đạt' })
+  @ValidateIf((pane: GlassQcPaneDto) => !pane.isPassed)
   @IsString()
   @IsNotEmpty()
   failReason?: string
@@ -55,9 +45,9 @@ export class GlassQcItemDto {
   @ApiPropertyOptional({
     type: [String],
     example: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
-    description: 'Object key do API upload ảnh trả về; bắt buộc có ít nhất một key nếu tấm kính không đạt',
+    description: 'Object key trả về từ API upload B2; bắt buộc có ít nhất một key nếu tấm kính không đạt',
   })
-  @ValidateIf((item: GlassQcItemDto) => !item.isPassed)
+  @ValidateIf((pane: GlassQcPaneDto) => !pane.isPassed)
   @IsArray()
   @ArrayMinSize(1)
   @IsNotEmpty({ each: true })
@@ -65,23 +55,36 @@ export class GlassQcItemDto {
   evidenceKeys?: string[]
 }
 
-export class SubmitGlassQcDto {
+export class GlassQcDoorDto {
   @ApiProperty({
-    example: true,
-    description: 'QC xác nhận đã kiểm tra toàn bộ danh sách kính của project trong kết quả luồng 2',
+    example: 'e957e094-5eaf-416c-a986-d17ac193939d',
+    description: 'ID bộ cửa trong project',
   })
-  @IsBoolean()
-  allItemsInspected: boolean
+  @IsUUID()
+  doorId: string
 
   @ApiProperty({
-    type: [GlassQcItemDto],
-    description:
-      'Các tấm kính đã kiểm tra. Nếu có bất kỳ tấm nào không đạt, toàn bộ đơn kính vẫn ở ORDERED để chờ nhà cung cấp giao lại và QC kiểm tra lại.',
+    type: [GlassQcPaneDto],
+    description: 'Kết quả QC của toàn bộ tấm kính thuộc bộ cửa này; backend đối chiếu đủ ID với danh sách luồng 2',
   })
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayUnique((item: GlassQcItemDto) => item.glassRef)
+  @ArrayUnique((pane: GlassQcPaneDto) => pane.glassItemId)
   @ValidateNested({ each: true })
-  @Type(() => GlassQcItemDto)
-  items: GlassQcItemDto[]
+  @Type(() => GlassQcPaneDto)
+  glasses: GlassQcPaneDto[]
+}
+
+export class SubmitGlassQcDto {
+  @ApiProperty({
+    type: [GlassQcDoorDto],
+    description:
+      'Có thể gửi một phần danh sách project, chỉ gồm các bộ cửa muốn QC ở lần gọi này. Với mỗi bộ cửa được gửi phải gửi đủ toàn bộ tấm kính của bộ đó. Bộ chỉ chuyển DELIVERED khi tất cả kính đạt; bộ không gửi hoặc có kính lỗi vẫn giữ ORDERED.',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayUnique((door: GlassQcDoorDto) => door.doorId)
+  @ValidateNested({ each: true })
+  @Type(() => GlassQcDoorDto)
+  doors: GlassQcDoorDto[]
 }

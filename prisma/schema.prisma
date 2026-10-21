@@ -243,13 +243,15 @@ model Door {
   sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
   sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
 
-  createdAt DateTime @default(now())
+  createdAt   DateTime         @default(now())
+  glassStatus GlassOrderStatus @default(PENDING)
 
   // Relations
   tasks     Task[]
   qcTickets QcTicket[]
 
   @@index([projectId])
+  @@index([projectId, glassStatus])
   @@index([variantRuleId])
 }
 
