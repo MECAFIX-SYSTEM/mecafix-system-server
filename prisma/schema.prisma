@@ -245,13 +245,14 @@ model Door {
 
   createdAt   DateTime         @default(now())
   glassStatus GlassOrderStatus @default(PENDING)
+
   // Relations
-  tasks       Task[]
-  qcTickets   QcTicket[]
+  tasks     Task[]
+  qcTickets QcTicket[]
 
   @@index([projectId])
-  @@index([variantRuleId])
   @@index([projectId, glassStatus])
+  @@index([variantRuleId])
 }
 
 // luồng 2 đặt kính tối ưu vật liệu
