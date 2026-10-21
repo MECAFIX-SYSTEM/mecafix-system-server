@@ -400,6 +400,8 @@ export class ProjectsService {
       clientAddress: project.clientAddress,
       status,
       assignedSurveyor: project.assignedTo,
+      assignedFabricator: project.assignedFabricator,
+      assignedInstallers: project.assignedInstallers,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       doors,

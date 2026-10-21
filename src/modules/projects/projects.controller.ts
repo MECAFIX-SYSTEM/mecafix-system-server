@@ -141,7 +141,7 @@ export class ProjectsController {
   @ApiResponse({
     status: 200,
     description:
-      'Lấy chi tiết thành công với thông tin project, số đo/giá từng cửa, tổng diện tích và tổng giá project.',
+      'Lấy chi tiết thành công. Response có assignedFabricator (thợ cắt hoặc null) và assignedInstallers (danh sách thợ lắp, có thể rỗng), mỗi nhân sự gồm id, fullName, phone, role; ngoài ra có thông tin project, thợ đo, số đo/giá từng cửa, tổng diện tích và tổng giá project.',
   })
   async findOne(@Param('id') id: string) {
     return this.projectsService.findOne(id)
