@@ -300,8 +300,7 @@ export class GlassService {
 
   private async buildView(project: { id: string; code: string }) {
     const projectId = project.id
-    const [order, doors, items] = await Promise.all([
-      this.prisma.glassOrder.findUnique({ where: { projectId } }),
+    const [doors, items] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId },
         select: { id: true, code: true, doorType: true, quantity: true },
@@ -334,8 +333,6 @@ export class GlassService {
     return {
       projectId,
       projectCode: project.code,
-      glassOrderStatus: order?.status ?? GlassOrderStatus.PENDING,
-      supplierName: order?.supplierName ?? null,
       summary: {
         totalDoors: doors.length,
         orderedDoors: doors.filter((d) => isDoorOrdered(d.id)).length,
@@ -350,7 +347,6 @@ export class GlassService {
         doorId: door.id,
         doorCode: door.code,
         doorType: door.doorType,
-        isOrdered: isDoorOrdered(door.id),
         glassStatus: isDoorOrdered(door.id) ? 'ORDERED' : 'PENDING',
         glasses: (itemsByDoor.get(door.id) ?? []).map((i) => ({
           id: i.id,
