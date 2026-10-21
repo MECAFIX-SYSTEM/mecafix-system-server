@@ -13,6 +13,14 @@ describe('ProjectsService production QC flow', () => {
       findUnique: mockAsync(),
       updateMany: mockAsync(),
     },
+    door: {
+      findMany: mockAsync(),
+      count: mockAsync(),
+      updateMany: mockAsync(),
+    },
+    doorGlassItem: {
+      findMany: mockAsync(),
+    },
     qcTicket: {
       create: mockAsync(),
       findFirst: mockAsync(),
@@ -50,6 +58,7 @@ describe('ProjectsService production QC flow', () => {
       status: ProjectStatus.PRODUCTION_CONFIRMED,
     })
     tx.project.updateMany.mockResolvedValue({ count: 1 })
+    tx.door.count.mockResolvedValue(0)
     tx.qcTicket.create.mockResolvedValue({ id: 'qc-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
   })
@@ -92,64 +101,166 @@ describe('ProjectsService production QC flow', () => {
     )
   })
 
-  it('rejects READY_TO_SHIP unless the latest frame and glass inspections passed', async () => {
+  it('rejects READY_TO_SHIP while any door glass remains undelivered', async () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
       status: ProjectStatus.MANUFACTURING,
     })
-    tx.qcTicket.findFirst.mockResolvedValueOnce({ isPassed: true }).mockResolvedValueOnce({ isPassed: false })
+    tx.qcTicket.findFirst.mockResolvedValueOnce({ isPassed: true })
+    tx.door.count.mockResolvedValue(1)
     tx.glassOrder.findUnique.mockResolvedValue({ status: GlassOrderStatus.DELIVERED })
 
     await expect(service.markReadyToShip('project-1', 'qc-user-1')).rejects.toThrow(BadRequestException)
     expect(tx.project.updateMany).not.toHaveBeenCalled()
   })
 
-  it('keeps a failed glass order in ORDERED and stores the failed pane measurements', async () => {
+  it('delivers each passed door while keeping a failed door ORDERED with evidence', async () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
       status: ProjectStatus.MANUFACTURING,
     })
-    tx.glassOrder.findUnique.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.DELIVERED })
-    tx.glassOrder.update.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.ORDERED })
+    tx.glassOrder.findUnique.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.ORDERED })
+    tx.door.findMany.mockResolvedValue([
+      { id: 'door-1', code: 'D1', glassStatus: GlassOrderStatus.ORDERED },
+      { id: 'door-2', code: 'D2', glassStatus: GlassOrderStatus.ORDERED },
+    ])
+    tx.doorGlassItem.findMany.mockResolvedValue([
+      {
+        id: 'glass-1',
+        doorId: 'door-1',
+        glassLabel: 'K-D1',
+        componentPosition: 'SINGLE',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+      {
+        id: 'glass-2',
+        doorId: 'door-2',
+        glassLabel: 'K-D2',
+        componentPosition: 'SINGLE',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+    ])
+    tx.door.updateMany.mockResolvedValue({ count: 1 })
 
-    await service.submitGlassQc(
+    const result = await service.submitGlassQc(
       'project-1',
       {
-        allItemsInspected: true,
-        items: [
+        doors: [
           {
-            glassRef: 'D01-GLASS-01',
-            expectedWidthMm: 780,
-            expectedHeightMm: 1420,
-            actualWidthMm: 788,
-            actualHeightMm: 1420,
-            isPassed: false,
-            failReason: 'Width over by 8 mm',
-            evidenceKeys: ['projects/project-1/qc/glass/glass-failure.jpg'],
+            doorId: 'door-1',
+            glasses: [
+              {
+                glassItemId: 'glass-1',
+                actualWidthMm: 780,
+                actualHeightMm: 1420,
+                isPassed: true,
+              },
+            ],
+          },
+          {
+            doorId: 'door-2',
+            glasses: [
+              {
+                glassItemId: 'glass-2',
+                actualWidthMm: 788,
+                actualHeightMm: 1420,
+                isPassed: false,
+                failReason: 'Width over by 8 mm',
+                evidenceKeys: ['projects/project-1/qc/glass/glass-failure.jpg'],
+              },
+            ],
           },
         ],
       },
       'qc-user-1',
     )
 
-    expect(tx.glassOrder.update).toHaveBeenCalledWith({
-      where: { id: 'glass-order-1' },
-      data: { status: GlassOrderStatus.ORDERED },
+    expect(tx.door.updateMany).toHaveBeenCalledTimes(1)
+    expect(tx.door.updateMany).toHaveBeenCalledWith({
+      where: { id: 'door-1', projectId: 'project-1', glassStatus: GlassOrderStatus.ORDERED },
+      data: { glassStatus: GlassOrderStatus.DELIVERED },
     })
-    expect(tx.qcTicket.create).toHaveBeenCalledWith(
+    expect(tx.glassOrder.update).not.toHaveBeenCalled()
+    expect(result.doors).toEqual([
+      expect.objectContaining({ doorId: 'door-1', glassStatus: GlassOrderStatus.DELIVERED, isPassed: true }),
+      expect.objectContaining({ doorId: 'door-2', glassStatus: GlassOrderStatus.ORDERED, isPassed: false }),
+    ])
+    expect(tx.qcTicket.create).toHaveBeenCalledTimes(2)
+    expect(tx.qcTicket.create).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          doorId: 'door-2',
           stage: QcStage.GLASS_INSPECTION,
           isPassed: false,
-          failReason: 'D01-GLASS-01: Width over by 8 mm',
+          failReason: 'K-D2: Width over by 8 mm',
+          evidenceImages: ['projects/project-1/qc/glass/glass-failure.jpg'],
         }),
       }),
     )
   })
 
-  it('changes an order to DELIVERED only when every submitted glass item passes', async () => {
+  it('allows QC to submit only selected doors and leaves omitted doors ORDERED', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.MANUFACTURING,
+    })
+    tx.glassOrder.findUnique.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.ORDERED })
+    tx.door.findMany.mockResolvedValue([
+      { id: 'door-1', code: 'D1', glassStatus: GlassOrderStatus.ORDERED },
+      { id: 'door-2', code: 'D2', glassStatus: GlassOrderStatus.ORDERED },
+    ])
+    tx.doorGlassItem.findMany.mockResolvedValue([
+      {
+        id: 'glass-1',
+        doorId: 'door-1',
+        glassLabel: 'K-D1',
+        componentPosition: 'SINGLE',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+    ])
+    tx.door.updateMany.mockResolvedValue({ count: 1 })
+
+    const result = await service.submitGlassQc(
+      'project-1',
+      {
+        doors: [
+          {
+            doorId: 'door-1',
+            glasses: [
+              {
+                glassItemId: 'glass-1',
+                actualWidthMm: 780,
+                actualHeightMm: 1420,
+                isPassed: true,
+              },
+            ],
+          },
+        ],
+      },
+      'qc-user-1',
+    )
+
+    expect(result.doors).toEqual([
+      expect.objectContaining({ doorId: 'door-1', glassStatus: GlassOrderStatus.DELIVERED, isPassed: true }),
+    ])
+    expect(tx.door.updateMany).toHaveBeenCalledTimes(1)
+    expect(tx.glassOrder.update).not.toHaveBeenCalled()
+    expect(result.glassOrder.status).toBe(GlassOrderStatus.ORDERED)
+  })
+
+  it('changes a door and the project glass order to DELIVERED after all doors pass', async () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
@@ -157,37 +268,98 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.glassOrder.findUnique.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.ORDERED })
     tx.glassOrder.update.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.DELIVERED })
+    tx.door.findMany.mockResolvedValue([{ id: 'door-1', code: 'D1', glassStatus: GlassOrderStatus.ORDERED }])
+    tx.doorGlassItem.findMany.mockResolvedValue([
+      {
+        id: 'glass-1',
+        doorId: 'door-1',
+        glassLabel: 'K-D1',
+        componentPosition: 'SINGLE',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+    ])
+    tx.door.updateMany.mockResolvedValue({ count: 1 })
 
     await service.submitGlassQc(
       'project-1',
       {
-        allItemsInspected: true,
-        items: [
+        doors: [
           {
-            glassRef: 'D01-GLASS-01',
-            expectedWidthMm: 780,
-            expectedHeightMm: 1420,
-            actualWidthMm: 780,
-            actualHeightMm: 1420,
-            isPassed: true,
+            doorId: 'door-1',
+            glasses: [
+              {
+                glassItemId: 'glass-1',
+                actualWidthMm: 780,
+                actualHeightMm: 1420,
+                isPassed: true,
+              },
+            ],
           },
         ],
       },
       'qc-user-1',
     )
 
+    expect(tx.door.updateMany).toHaveBeenCalledWith({
+      where: { id: 'door-1', projectId: 'project-1', glassStatus: GlassOrderStatus.ORDERED },
+      data: { glassStatus: GlassOrderStatus.DELIVERED },
+    })
     expect(tx.glassOrder.update).toHaveBeenCalledWith({
-      where: { id: 'glass-order-1' },
+      where: { id: 'glass-order-1', status: GlassOrderStatus.ORDERED },
       data: { status: GlassOrderStatus.DELIVERED },
     })
   })
 
-  it('requires QC to affirm all glass items were inspected before accepting delivery', async () => {
+  it('rejects glass QC payloads that omit any expected pane', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.MANUFACTURING,
+    })
+    tx.glassOrder.findUnique.mockResolvedValue({ id: 'glass-order-1', status: GlassOrderStatus.ORDERED })
+    tx.door.findMany.mockResolvedValue([{ id: 'door-1', code: 'D1', glassStatus: GlassOrderStatus.ORDERED }])
+    tx.doorGlassItem.findMany.mockResolvedValue([
+      {
+        id: 'glass-1',
+        doorId: 'door-1',
+        glassLabel: 'K-D1-A',
+        componentPosition: 'TOP',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+      {
+        id: 'glass-2',
+        doorId: 'door-1',
+        glassLabel: 'K-D1-B',
+        componentPosition: 'BOTTOM',
+        glassType: 'TEMPERED_8MM',
+        widthMm: 780,
+        heightMm: 1420,
+        quantity: 1,
+      },
+    ])
+
     await expect(
-      service.submitGlassQc('project-1', { allItemsInspected: false, items: [] }, 'qc-user-1'),
+      service.submitGlassQc(
+        'project-1',
+        {
+          doors: [
+            {
+              doorId: 'door-1',
+              glasses: [{ glassItemId: 'glass-1', actualWidthMm: 780, actualHeightMm: 1420, isPassed: true }],
+            },
+          ],
+        },
+        'qc-user-1',
+      ),
     ).rejects.toThrow(BadRequestException)
 
-    expect(tx.project.findUnique).not.toHaveBeenCalled()
+    expect(tx.door.updateMany).not.toHaveBeenCalled()
     expect(tx.qcTicket.create).not.toHaveBeenCalled()
   })
 
@@ -198,6 +370,7 @@ describe('ProjectsService production QC flow', () => {
       status: ProjectStatus.MANUFACTURING,
     })
     tx.qcTicket.findFirst.mockResolvedValueOnce({ isPassed: true }).mockResolvedValueOnce({ isPassed: true })
+    tx.door.count.mockResolvedValue(0)
     tx.glassOrder.findUnique.mockResolvedValue({ status: GlassOrderStatus.DELIVERED })
 
     const result = await service.markReadyToShip('project-1', 'qc-user-1')
