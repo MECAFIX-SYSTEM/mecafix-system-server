@@ -200,35 +200,33 @@ export class DoorVariantsService {
   }
 
   /**
-   * Xóa quy tắc biến thể (Nếu đã có bộ cửa liên kết thì chỉ chuyển isActive = false)
+   * Xóa quy tắc biến thể nếu không có bộ cửa nào đang sử dụng.
    */
   async remove(id: string) {
-    const rule = await this.prisma.doorVariantRule.findUnique({
-      where: { id },
-      include: {
-        _count: { select: { doors: true } },
+    const deleteResult = await this.prisma.doorVariantRule.deleteMany({
+      where: {
+        id,
+        doors: { none: {} },
       },
     })
 
+    if (deleteResult.count === 1) {
+      return { message: 'Đã xóa hoàn toàn quy tắc biến thể' }
+    }
+
+    const rule = await this.prisma.doorVariantRule.findUnique({
+      where: { id },
+      select: {
+        name: true,
+        _count: { select: { doors: true } },
+      },
+    })
     if (!rule) {
       throw new NotFoundException('Không tìm thấy quy tắc biến thể để xóa')
     }
 
-    if (rule._count.doors > 0) {
-      // Đã có dữ liệu cửa dùng biến thể này -> Soft delete bằng cách tắt active
-      await this.prisma.doorVariantRule.update({
-        where: { id },
-        data: { isActive: false },
-      })
-      return {
-        message: `Quy tắc này đang được áp dụng cho ${rule._count.doors} bộ cửa, hệ thống đã tự động chuyển sang trạng thái Vô hiệu hóa (isActive: false) thay vì xóa cứng.`,
-      }
-    }
-
-    await this.prisma.doorVariantRule.delete({
-      where: { id },
-    })
-
-    return { message: `Đã xóa hoàn toàn quy tắc biến thể '${rule.name}'` }
+    throw new ConflictException(
+      `Không thể xóa quy tắc biến thể '${rule.name}' vì đang được gán cho ${rule._count.doors} bộ cửa trong project.`,
+    )
   }
 }
