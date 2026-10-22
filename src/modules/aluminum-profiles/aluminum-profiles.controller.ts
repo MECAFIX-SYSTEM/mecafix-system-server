@@ -58,7 +58,7 @@ const SAMPLE_SASH = {
   supportedSwing: 'IN',
   verticalQty: 2,
   horizontalQty: 2,
-  pieceAllowanceMm: 2,
+  pieceAllowanceMm: 700,
   createdAt: SAMPLE_TIME,
   updatedAt: SAMPLE_TIME,
 }
@@ -94,7 +94,7 @@ const SAMPLE_OTHER_SYSTEM = {
   supportedSwing: 'OUT',
   verticalQty: 2,
   horizontalQty: 2,
-  pieceAllowanceMm: 1.5,
+  pieceAllowanceMm: 400,
   createdAt: SAMPLE_TIME,
   updatedAt: SAMPLE_TIME,
 }
@@ -148,7 +148,7 @@ Mỗi bản ghi cho biết: với **hệ nhôm + loại cửa + vai trò (khung/
 | \`doorType\` | Có | \`CASEMENT_DOOR\` / \`CASEMENT_WINDOW\` / \`FIXED_WINDOW\` |
 | \`role\` | Có | \`FRAME\` (khung bao) / \`SASH\` (cánh). \`FIXED_WINDOW\` không được \`SASH\` |
 | \`supportedSwing\` | Có | \`IN\` / \`OUT\` / \`NONE\` (dùng chung) |
-| \`pieceAllowanceMm\` | Không | Lượng dư chừa thêm cho mỗi thanh (mm), từ 0 đến 50, mặc định **0** |
+| \`pieceAllowanceMm\` | Không | Số dư chừa lại cho mỗi cây nhôm (mm), từ 0 đến 1000, mặc định **0** |
 
 Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi **400**.
 
@@ -171,7 +171,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
           doorType: 'CASEMENT_DOOR',
           role: 'SASH',
           supportedSwing: 'IN',
-          pieceAllowanceMm: 2,
+          pieceAllowanceMm: 700,
         },
       },
       'Khung bao cửa đi (tự ra 2 đứng + 1 ngang)': {
@@ -194,7 +194,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
           doorType: 'CASEMENT_DOOR',
           role: 'SASH',
           supportedSwing: 'OUT',
-          pieceAllowanceMm: 1.5,
+          pieceAllowanceMm: 400,
         },
       },
     },
@@ -207,7 +207,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ. `message` là **chuỗi** (lỗi nghiệp vụ) hoặc **mảng chuỗi** (lỗi validate từng field). Các trường hợp: thiếu customSystemName khi OTHER_SYSTEM; OTHER_SYSTEM thiếu standardLengthMm; FIXED_WINDOW + SASH; pieceAllowanceMm ngoài 0-50; enum sai; gửi field lạ như verticalQty.',
+      'Dữ liệu không hợp lệ. `message` là **chuỗi** (lỗi nghiệp vụ) hoặc **mảng chuỗi** (lỗi validate từng field). Các trường hợp: thiếu customSystemName khi OTHER_SYSTEM; OTHER_SYSTEM thiếu standardLengthMm; FIXED_WINDOW + SASH; pieceAllowanceMm ngoài 0-1000; enum sai; gửi field lạ như verticalQty.',
     schema: errorSchema(400, 'Khi system là OTHER_SYSTEM, bắt buộc phải truyền customSystemName!', BASE_PATH),
   })
   @ApiForbiddenResponse({
@@ -307,7 +307,7 @@ Chỉ gửi các field cần đổi. Ràng buộc được kiểm tra lại trê
 - Đổi \`system\` sang \`XINGFA_65\` thì \`customSystemName\` tự về \`null\`. Đổi sang \`OTHER_SYSTEM\` thì phải có \`customSystemName\` (gửi kèm hoặc đã có sẵn).
 - **Số thanh tự tính lại:** \`verticalQty\` / \`horizontalQty\` không nhận từ client. Khi đổi \`doorType\` hoặc \`role\`, server tính lại (khung bao cửa đi = 2 đứng + 1 ngang, còn lại = 2 đứng + 2 ngang). FE dùng giá trị trong response để cập nhật giao diện.
 - Đổi \`profileCode\` sẽ tự trim + viết hoa và kiểm tra trùng với cây khác.
-- Đổi \`pieceAllowanceMm\` (0 đến 50) **không tự đổi** sơ đồ cắt của dự án đã chốt (giữ giá trị đã lưu). Muốn áp dụng thì gọi \`POST /projects/{projectId}/cut-list/rebuild\`. Dự án còn \`QUOTED\` thì bản xem trước dùng giá trị mới ngay.
+- Đổi \`pieceAllowanceMm\` (0 đến 1000) **không tự đổi** sơ đồ cắt của dự án đã chốt (giữ giá trị đã lưu). Muốn áp dụng thì gọi \`POST /projects/{projectId}/cut-list/rebuild\`. Dự án còn \`QUOTED\` thì bản xem trước dùng giá trị mới ngay.
 
 ### Response 200
 Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
@@ -320,8 +320,8 @@ Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
       'Đổi tên cây': {
         value: { profileName: 'Cánh cửa đi mở trong hệ 65' },
       },
-      'Đổi lượng dư mỗi thanh': {
-        value: { pieceAllowanceMm: 2.5 },
+      'Đổi số dư mỗi cây': {
+        value: { pieceAllowanceMm: 500 },
       },
       'Đổi thành khung bao (số thanh tự tính lại 2 đứng + 1 ngang)': {
         value: { role: 'FRAME', supportedSwing: 'NONE' },
@@ -339,7 +339,7 @@ Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ: ID sai định dạng UUID, enum sai, field lạ, pieceAllowanceMm ngoài 0-50, hoặc vi phạm ràng buộc nghiệp vụ sau khi gộp (OTHER_SYSTEM thiếu customSystemName, FIXED_WINDOW + SASH).',
+      'Dữ liệu không hợp lệ: ID sai định dạng UUID, enum sai, field lạ, pieceAllowanceMm ngoài 0-1000, hoặc vi phạm ràng buộc nghiệp vụ sau khi gộp (OTHER_SYSTEM thiếu customSystemName, FIXED_WINDOW + SASH).',
     schema: errorSchema(
       400,
       'Vách FIXED_WINDOW không có cánh, không thể khai báo role = SASH!',
