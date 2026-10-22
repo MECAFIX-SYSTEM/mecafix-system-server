@@ -23,11 +23,13 @@
  *   - Hao lưỡi cưa mỗi đầu       = kerfMm (cắt 90°), kerfMm + 1,2mm (cắt 45°)
  *   - waste (của 1 cây)          = trimMm + kerfLossMm + offcutMm
  *
- * TỈ LỆ HAO PHÍ (wastePercentage): chỉ tính trên các cây có đoạn dư BÉ HƠN số mong muốn (isReusableOffcut = false),
- * tức các cây cắt kín ở bước 1 mà không ghép được với số dư mong muốn.
- *   tỉ lệ = tổng waste của các cây đó / (số cây đó x chiều dài cây nguyên) x 100
- * Cây có dư bằng hoặc hơn mong muốn (isReusableOffcut = true) là đầu mẩu chủ xưởng giữ lại, bị loại khỏi cả tử số
- * lẫn mẫu số. allowanceMm = 0 thì mọi cây đều được tính.
+ * TỈ LỆ HAO PHÍ (wastePercentage):
+ *   tử số  = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn (isReusableOffcut = false)
+ *   mẫu số = TỔNG SỐ CÂY lấy ra x chiều dài cây nguyên
+ *   tỉ lệ  = tử số / mẫu số x 100
+ * Cây có dư bằng hoặc hơn mong muốn (isReusableOffcut = true) là đầu mẩu chủ xưởng giữ lại: waste của chúng
+ * KHÔNG vào tử số, nhưng cây đó vẫn là 1 cây đã lấy ra kho nên vẫn nằm trong mẫu số.
+ * allowanceMm = 0 thì mọi cây đều vào tử số.
  *
  * Thứ tự cây trong kết quả: cây lấp đầy nhất lên đầu (barIndex = 1).
  */
@@ -431,10 +433,11 @@ export function optimizeCutting(
     }
   })
 
-  // Chỉ tính các cây có dư bé hơn mong muốn; cây dư đạt mong muốn (đầu mẩu giữ lại) loại khỏi cả tử số lẫn mẫu số
-  const countedBars = cuttingPatterns.filter((bar) => !bar.isReusableOffcut)
-  const totalWaste = countedBars.reduce((sum, bar) => sum + bar.waste, 0)
-  const totalStock = countedBars.length * stockLength
+  // Tử số: waste của các cây có dư bé hơn mong muốn (cây dư đạt mong muốn là đầu mẩu giữ lại, không tính hao hụt)
+  // Mẫu số: tổng số cây đã lấy ra khỏi kho
+  const wastedBars = cuttingPatterns.filter((bar) => !bar.isReusableOffcut)
+  const totalWaste = wastedBars.reduce((sum, bar) => sum + bar.waste, 0)
+  const totalStock = cuttingPatterns.length * stockLength
 
   return {
     totalStockBars: cuttingPatterns.length,
