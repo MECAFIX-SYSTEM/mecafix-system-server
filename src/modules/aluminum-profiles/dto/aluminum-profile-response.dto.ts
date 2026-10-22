@@ -73,6 +73,13 @@ export class AluminumProfileResponseDto {
   horizontalQty: number
 
   @ApiProperty({
+    type: Number,
+    example: 2,
+    description: 'Lượng dư chừa thêm cho mỗi thanh (mm), trả về dạng SỐ. Mặc định 0',
+  })
+  pieceAllowanceMm: number
+
+  @ApiProperty({
     type: String,
     format: 'date-time',
     example: '2026-10-20T08:30:00.000Z',
