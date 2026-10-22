@@ -116,13 +116,12 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedProjects     Project[]        @relation("AssignedProjects")
-  fabricationProjects  Project[]        @relation("AssignedFabricatorProjects")
-  installationProjects Project[]        @relation("AssignedInstallerProjects")
-  assignedTasks        Task[]           @relation("UserTasks")
-  qcInspections        QcTicket[]       @relation("UserQcTickets")
-  expenses             ProjectExpense[] @relation("UserExpenses")
-  auditLogs            AuditLog[]       @relation("UserAuditLogs")
+  assignedProjects     Project[]  @relation("AssignedProjects")
+  fabricationProjects  Project[]  @relation("AssignedFabricatorProjects")
+  installationProjects Project[]  @relation("AssignedInstallerProjects")
+  assignedTasks        Task[]     @relation("UserTasks")
+  qcInspections        QcTicket[] @relation("UserQcTickets")
+  auditLogs            AuditLog[] @relation("UserAuditLogs")
 
   @@index([role])
 }
@@ -185,7 +184,6 @@ model Project {
   doors     Door[]
   tasks     Task[]
   qcTickets QcTicket[]
-  expenses  ProjectExpense[]
 
   @@index([status])
   @@index([assignedToId])
@@ -253,6 +251,25 @@ model Door {
   @@index([projectId])
   @@index([projectId, glassStatus])
   @@index([variantRuleId])
+}
+
+model QcTicket {
+  id             String   @id @default(uuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  doorId         String?
+  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
+  inspectorId    String
+  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
+  stage          QcStage
+  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
+  failReason     String?  @db.Text
+  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
+  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
+  createdAt      DateTime @default(now())
+
+  @@index([projectId])
+  @@index([inspectorId])
 }
 
 // luồng 2 đặt kính tối ưu vật liệu
@@ -395,25 +412,6 @@ model AuditLog {
   @@index([targetEntity, targetId])
 }
 
-model QcTicket {
-  id             String   @id @default(uuid())
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  doorId         String?
-  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
-  inspectorId    String
-  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
-  stage          QcStage
-  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
-  failReason     String?  @db.Text
-  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
-  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
-  createdAt      DateTime @default(now())
-
-  @@index([projectId])
-  @@index([inspectorId])
-}
-
 // =========================================================================
 // Luồng 4, 5 của thịnh
 // =========================================================================
@@ -446,25 +444,4 @@ model Task {
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])
-}
-
-// =========================================================================
-// 6. KIỂM ĐỊNH CHẤT LƯỢNG (QC BLOCKING) & CHI PHÍ PHÁT SINH (Luồng 3, 4, 5)
-// =========================================================================
-
-model ProjectExpense {
-  id              String      @id @default(uuid())
-  projectId       String
-  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  reportedById    String
-  reportedBy      User        @relation("UserExpenses", fields: [reportedById], references: [id])
-  expenseType     ExpenseType
-  amount          Decimal     @db.Decimal(12, 2)
-  description     String      @db.Text
-  receiptImageUrl String?
-  isApproved      Boolean     @default(false)
-  createdAt       DateTime    @default(now())
-
-  @@index([projectId])
-  @@index([reportedById])
 }
