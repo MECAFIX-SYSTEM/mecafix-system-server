@@ -1,275 +1,447 @@
 /**
- * ============================================================================
- * cutting-optimizer.ts - THUẬT TOÁN TỐI ƯU CẮT NHÔM (QUY HOẠCH ĐỘNG)
- * ============================================================================
- * Bài toán: xưởng có nhiều thanh nhôm cần cắt (VD 2200mm, 1400mm...), nhưng nhôm
- * mua về là cây nguyên (VD 5800mm). Cần xếp các thanh vào cây sao cho dùng ÍT CÂY
- * NHẤT và HAO HỤT ÍT NHẤT. Đây là bài toán "cutting stock" 1 chiều.
+ * cutting-optimizer.ts - THUẬT TOÁN TỐI ƯU CẮT NHÔM (hàm thuần, không đụng DB)
  *
- * CÁC BƯỚC (hàm này lo từ bước 2 đến bước 5, bước 1 và 3 do service làm):
- *   1. [service] Gom toàn bộ chi tiết cắt của dự án.
- *   2. Cộng hao phí lưỡi cưa vào từng thanh. Mỗi thanh có 2 đầu cắt, hao phí của thanh = hao đầu trái + hao đầu phải:
- *        - Đầu cắt vuông góc (90°): hao = kerf = 3mm.
- *        - Đầu cắt góc 45°: hao = kerf + 1,2mm = 4,2mm.
- *      Ví dụ:
- *        - Khung bao đứng cửa đi (1 đầu 45°, 1 đầu 90°): 4,2 + 3 = 7,2mm.
- *        - Thanh có 2 đầu 45° (khung bao cửa sổ, ô fix, cánh, khung bao ngang cửa đi): 4,2 + 4,2 = 8,4mm.
- *   3. [service] Phân loại theo từng loại cây (khung bao, cánh...), mỗi loại gọi hàm này 1 lần.
- *   4. Tìm tổ hợp thanh lấp đầy 1 cây nhất (knapsack 0/1 bằng quy hoạch động), cắt xong
- *      bỏ các thanh đó đi, lặp cho đến hết thanh. KHÔNG sắp xếp.
- *   5. Cây bị méo: thợ nhập `trimMm` (số mm cắt bỏ ở đầu cây). Phần này bị TRỪ khỏi chiều
- *      dài khả dụng của mọi cây (VD cây 5800, cắt bỏ 50 thì chỉ còn xếp được 5750).
+ * Gom TẤT CẢ thanh cần cắt của 1 loại cây nhôm. Trước hết CỘNG HAO LƯỠI CƯA vào từng thanh
+ * (chiếm chỗ = length + hao 2 đầu), sau đó mới tính tổ hợp trên cây nguyên (VD 5800mm).
+ * Đoạn dư của 1 cây = chiều dài khả dụng - tổng chiếm chỗ các thanh trên cây đó.
  *
- * Tại sao tách thành hàm thuần (không dính NestJS/Prisma)?
- *   - Dễ viết unit test: đưa mảng vào, nhận kết quả ra.
- *   - Sửa thuật toán không đụng DB và ngược lại.
+ * THỨ TỰ ƯU TIÊN:
  *
- * Giới hạn: đây là heuristic (mỗi cây tối ưu cục bộ). Kết quả rất tốt trong thực tế
- * nhưng không đảm bảo ít cây nhất toàn cục vì bài toán này là NP-hard.
- * ============================================================================
+ *   BƯỚC 1 - HAO PHÍ THẤP NHẤT: tìm cách cắt dùng ÍT CÂY NGUYÊN NHẤT, mỗi cây lấp càng kín càng tốt
+ *     (dư càng ít càng tốt). Số cây tối thiểu này được chốt, các bước sau KHÔNG ĐƯỢC làm tăng số cây.
+ *
+ *   BƯỚC 2 - SỐ DƯ MONG MUỐN CỦA CHỦ XƯỞNG (allowanceMm = pieceAllowanceMm của loại cây, VD 700mm):
+ *     Trong các cách cắt vẫn dùng đúng số cây ở bước 1, ưu tiên cách có NHIỀU CÂY DƯ ĐÚNG BẰNG số mong muốn nhất.
+ *     Tìm tổ hợp thanh cho dư bằng mong muốn, nhận khi phần thanh còn lại vẫn xếp được trong số cây đã chốt.
+ *     "Bằng" so sánh ở mức 1mm: dư 699,5 đến 700,5 đều là 700 (xem EQUAL_TOLERANCE_MM).
+ *     Cây nào không có tổ hợp bằng mong muốn thì giữ cắt kín như bước 1.
+ *
+ * allowanceMm = 0 thì chỉ có bước 1.
+ *
+ * Quy ước kích thước:
+ *   - Chiều dài khả dụng 1 cây   = stockLength - trimMm (phần méo đã bỏ)
+ *   - Hao lưỡi cưa mỗi đầu       = kerfMm (cắt 90°), kerfMm + 1,2mm (cắt 45°)
+ *   - waste (của 1 cây)          = trimMm + kerfLossMm + offcutMm
+ *
+ * TỈ LỆ HAO PHÍ (wastePercentage):
+ *   tử số  = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn (isReusableOffcut = false)
+ *   mẫu số = TỔNG SỐ CÂY lấy ra x chiều dài cây nguyên
+ *   tỉ lệ  = tử số / mẫu số x 100
+ * Cây có dư bằng hoặc hơn mong muốn (isReusableOffcut = true) là đầu mẩu chủ xưởng giữ lại: waste của chúng
+ * KHÔNG vào tử số, nhưng cây đó vẫn là 1 cây đã lấy ra kho nên vẫn nằm trong mẫu số.
+ * allowanceMm = 0 thì mọi cây đều vào tử số.
+ *
+ * Thứ tự cây trong kết quả: cây lấp đầy nhất lên đầu (barIndex = 1).
  */
 import { BadRequestException } from '@nestjs/common'
 
 /** Bề dày lưỡi cưa mặc định (mm) */
 export const DEFAULT_KERF_MM = 3
-
-/** Hao phí cộng thêm cho 1 đầu cắt vát 45° (mm): đầu 45° hao = kerf + 1,2 = 4,2mm */
-export const MITER_EXTRA_MM = 1.2
-
+/** Hao thêm cho mỗi đầu cắt vát 45° (mm): đầu 45° hao kerf + 1,2 */
+export const ANGLE_45_EXTRA_LOSS_MM = 1.2
 /**
- * Đơn vị tính nội bộ = 0,1mm (UNIT = 10).
- * Quy hoạch động cần số NGUYÊN để làm chỉ số mảng, mà hao lưỡi cưa có số lẻ (4,2mm; 7,2mm; 8,4mm).
- * Đổi sang 0,1mm thì 4,2mm = 42 đơn vị, vẫn là số nguyên và không làm tròn mất độ chính xác.
+ * Sai số khi so "dư BẰNG mong muốn" (mm). 0,5 nghĩa là làm tròn đến 1mm: dư 699,5 đến 700,5 đều coi là 700.
+ * Cần khoảng này vì hao lưỡi cưa có số lẻ (đầu 45° hao 4,2mm) nên tổng hiếm khi ra đúng 700,000.
  */
-const UNIT = 10
-/** Sai số số học dấu phẩy động (VD 2200 + 4,2 = 2204,2000000000004) */
+export const EQUAL_TOLERANCE_MM = 0.5
+
 const EPS = 1e-6
-/** Làm tròn LÊN (an toàn: không bao giờ tính thanh ngắn hơn thực tế) */
-const ceilUnits = (mm: number) => Math.ceil(mm * UNIT - EPS)
-/** Làm tròn XUỐNG (an toàn: không bao giờ tính cây dài hơn thực tế) */
-const floorUnits = (mm: number) => Math.floor(mm * UNIT + EPS)
-/** Làm tròn 1 chữ số thập phân để hiển thị */
-const round1 = (n: number) => Math.round(n * 10) / 10
+/** Số lần tối đa thử tổ hợp "bằng mong muốn" bị loại vì làm tăng số cây */
+const MAX_EXACT_FAILURES = 10
+const MAX_IMPROVE_PASSES = 500
 
-/** Giới hạn số ô bảng quy hoạch động (n * sức chứa) để tránh tràn bộ nhớ */
-const MAX_DP_CELLS = 150_000_000
-
-/** 1 thanh nhôm cần cắt (đã bung quantity thành từng thanh riêng) */
 export interface CutPieceInput {
-  /** Chiều dài thanh cần cắt (mm), có thể lẻ */
   length: number
-  /** Mã viết bút lông lên thanh, VD "D01-KBĐ" */
   pieceLabel: string
-  /** Góc cắt đầu trái (độ). 90 = cắt vuông, 45 = cắt vát. Mặc định 90 */
   cutAngleLeft?: number
-  /** Góc cắt đầu phải (độ). Mặc định 90 */
   cutAngleRight?: number
 }
 
-/** 1 thanh đã được xếp vào cây */
+export interface OptimizeOptions {
+  /** Bề dày lưỡi cưa (mm). Mặc định DEFAULT_KERF_MM */
+  kerfMm?: number
+  /** Phần méo bỏ ở đầu cây (mm). Mặc định 0 */
+  trimMm?: number
+  /** Số dư cuối cây chủ xưởng mong muốn (mm), lấy từ pieceAllowanceMm. Mặc định 0 */
+  allowanceMm?: number
+  /** Sai số khi so "bằng" (mm). Mặc định EQUAL_TOLERANCE_MM */
+  toleranceMm?: number
+}
+
 export interface CuttingCut {
   length: number
   pieceLabel: string
   cutAngleLeft: number
   cutAngleRight: number
-  /** Hao phí lưỡi cưa của thanh này (mm) = hao đầu trái + hao đầu phải (đầu 90° = 3, đầu 45° = 4,2) */
   lossMm: number
 }
 
-/** 1 cây nhôm nguyên và các thanh cắt ra từ nó. Khớp với 1 phần tử của CutListPlan.cuttingPatterns */
 export interface CuttingBar {
-  /** Thứ tự cây, bắt đầu từ 1 */
   barIndex: number
-  /** Chiều dài cây nguyên (mm) */
   stockLength: number
-  /** Đầu cây bỏ đi vì méo (mm) */
   trimMm: number
-  /** Tổng hao phí lưỡi cưa trên cây này (mm) */
   kerfLossMm: number
-  /** Đoạn dư còn lại ở cuối cây sau khi cắt hết (mm), có thể tận dụng làm việc khác */
   offcutMm: number
-  /** Tổng hao hụt = chiều dài cây - tổng chiều dài các thanh = trimMm + kerfLossMm + offcutMm */
   waste: number
-  /** Các thanh cắt từ cây này, theo thứ tự trong dữ liệu đầu vào */
+  /** true = đoạn dư đạt mong muốn của chủ xưởng (>= allowanceMm): đầu mẩu giữ lại dùng, không tính vào hao hụt */
+  isReusableOffcut: boolean
   cuts: CuttingCut[]
 }
 
-/** Kết quả tối ưu cho 1 loại cây nhôm. Khớp với các cột của bảng CutListPlan */
-export interface CuttingResult {
-  /** Tổng số cây nguyên cần xuất kho */
+export interface OptimizeResult {
   totalStockBars: number
-  /** % hao hụt trên tổng chiều dài các cây xuất kho (làm tròn 2 số lẻ) */
   wastePercentage: number
-  /** Sơ đồ cắt từng cây */
   cuttingPatterns: CuttingBar[]
 }
 
-/** Tùy chọn mô phỏng thực tế khi cắt */
-export interface CuttingOptions {
-  /** Bề dày lưỡi cưa (mm). Mặc định 3 */
-  kerfMm?: number
-  /** Cây bị méo: số mm thợ cắt bỏ ở đầu cây. Trừ khỏi chiều dài khả dụng. Mặc định 0 */
-  trimMm?: number
+interface Item {
+  piece: CutPieceInput
+  length: number
+  lossMm: number
+  /** Chiếm chỗ trên cây = length + lossMm (đã cộng hao lưỡi cưa) */
+  size: number
+  angleLeft: number
+  angleRight: number
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+function endLoss(angle: number, kerfMm: number): number {
+  return kerfMm + (angle === 90 ? 0 : ANGLE_45_EXTRA_LOSS_MM)
+}
+
+const sumSize = (bar: Item[]) => bar.reduce((sum, item) => sum + item.size, 0)
+
+// ===========================================================================
+// Quy hoạch động tổng tập con
+// ===========================================================================
+
 /**
- * Hao phí lưỡi cưa của 1 ĐẦU cắt theo góc.
- *   - Cắt vuông (90°): hao = kerf = 3mm.
- *   - Cắt vát (45°):   hao = kerf + 1,2 = 4,2mm.
- * Hao phí của cả thanh = hao đầu trái + hao đầu phải (xem optimizeCutting).
+ * Bảng tổng tập con theo đơn vị 1/scale mm (làm tròn LÊN nên không bao giờ vượt thực tế).
+ * reach[s] = chỉ số thanh cuối cùng dùng để đạt tổng s (-1: không đạt được, -2: gốc s = 0).
+ * Thanh xử lý theo thứ tự đưa vào (đã sắp giảm dần) nên khi nhiều tổ hợp cùng tổng sẽ ưu tiên thanh dài trước.
  */
-export function cutLossMm(kerfMm: number, angleDeg: number): number {
-  if (!(angleDeg > 0 && angleDeg <= 90)) {
-    throw new BadRequestException(`Góc cắt ${angleDeg}° không hợp lệ (phải trong khoảng 1 đến 90 độ)`)
+function buildReach(items: Item[], maxSum: number, scale: number) {
+  const maxS = Math.max(0, Math.floor(maxSum * scale + EPS))
+  const sizes = items.map((item) => Math.ceil(item.size * scale - EPS))
+  const reach = new Int32Array(maxS + 1).fill(-1)
+  reach[0] = -2
+  for (let i = 0; i < sizes.length; i++) {
+    const w = sizes[i]
+    if (w > maxS) continue
+    for (let s = maxS; s >= w; s--) {
+      if (reach[s] === -1 && reach[s - w] !== -1) reach[s] = i
+    }
   }
-  return round1(angleDeg === 90 ? kerfMm : kerfMm + MITER_EXTRA_MM)
+  return { reach, sizes, maxS }
+}
+
+function reconstruct(reach: Int32Array, sizes: number[], sum: number): number[] {
+  const chosen: number[] = []
+  for (let s = sum; s > 0;) {
+    const i = reach[s]
+    chosen.push(i)
+    s -= sizes[i]
+  }
+  return chosen
+}
+
+/** Tổ hợp có tổng chiếm chỗ LỚN NHẤT mà không vượt `maxSum` (cắt kín cây nhất, dư ít nhất). Độ phân giải 1mm. */
+function findFullestSubset(items: Item[], maxSum: number): number[] | null {
+  const { reach, sizes, maxS } = buildReach(items, maxSum, 1)
+  for (let s = maxS; s >= 1; s--) {
+    if (reach[s] !== -1) return reconstruct(reach, sizes, s)
+  }
+  return null
+}
+
+/** Tổ hợp có tổng chiếm chỗ BẰNG `target` (sai số `tolerance`), chọn tổng sát target nhất. Độ phân giải 0,1mm. */
+function findExactSubset(items: Item[], target: number, tolerance: number): number[] | null {
+  if (target <= 0 || items.length === 0) return null
+  const scale = 10
+  const { reach, sizes, maxS } = buildReach(items, target + tolerance, scale)
+  const t = Math.round(target * scale)
+  const maxDelta = Math.ceil(tolerance * scale - EPS)
+  for (let d = 0; d <= maxDelta; d++) {
+    for (const s of d === 0 ? [t] : [t - d, t + d]) {
+      if (s >= 1 && s <= maxS && reach[s] !== -1) return reconstruct(reach, sizes, s)
+    }
+  }
+  return null
+}
+
+/** Lấy các thanh theo chỉ số ra khỏi danh sách còn lại, trả về danh sách thanh đã lấy */
+function takeItems(remaining: Item[], indexes: number[]): Item[] {
+  const set = new Set(indexes)
+  const taken = remaining.filter((_, i) => set.has(i))
+  for (let i = remaining.length - 1; i >= 0; i--) if (set.has(i)) remaining.splice(i, 1)
+  return taken
+}
+
+// ===========================================================================
+// Bước 1: ít cây nhất, mỗi cây lấp kín nhất
+// ===========================================================================
+
+/** Best Fit Decreasing: mỗi thanh vào cây còn trống ít nhất mà vẫn chứa được */
+function bestFitPack(sortedDesc: Item[], capacity: number): Item[][] {
+  const bins: { items: Item[]; used: number }[] = []
+  for (const item of sortedDesc) {
+    let target: (typeof bins)[number] | undefined
+    for (const bin of bins) {
+      if (bin.used + item.size <= capacity + EPS && (!target || bin.used > target.used)) target = bin
+    }
+    if (target) {
+      target.items.push(item)
+      target.used += item.size
+    } else {
+      bins.push({ items: [item], used: item.size })
+    }
+  }
+  return bins.map((bin) => bin.items)
 }
 
 /**
- * Chọn tập con các thanh để LẤP ĐẦY 1 cây nhất có thể (knapsack 0/1).
- *
- * Ý tưởng quy hoạch động:
- *   dp[c] = tổng trọng lượng lớn nhất có thể xếp vào sức chứa c (c từ 0 đến capacity)
- *   Xét lần lượt từng thanh i (trọng lượng w):
- *     dp[c] = max( dp[c],  dp[c - w] + w )   // không lấy thanh i  hoặc  lấy thanh i
- *   Duyệt c GIẢM DẦN để mỗi thanh chỉ được lấy tối đa 1 lần (0/1 knapsack).
- *
- * Truy vết: mảng `take` đánh dấu "ở thanh i, sức chứa c, có lấy thanh i không"
- * để sau khi tính xong có thể lần ngược ra đúng các thanh đã chọn.
- *
- * Độ phức tạp: O(n * capacity) thời gian và bộ nhớ (capacity tính theo đơn vị 0,1mm).
- *
- * @param weights   Trọng lượng từng thanh (đơn vị 0,1mm) = chiều dài + hao lưỡi cưa 2 đầu
- * @param capacity  Sức chứa của 1 cây (đơn vị 0,1mm) = chiều dài cây - đầu cây bỏ đi
- * @returns Chỉ số (index) các thanh được chọn, theo thứ tự xuất hiện trong mảng
+ * Cắt hao phí thấp nhất: lấy cách ít cây hơn trong 2 cách
+ *   - mỗi cây chọn tổ hợp lấp kín nhất (quy hoạch động)
+ *   - Best Fit Decreasing
+ * Bằng số cây thì ưu tiên cách lấp kín từng cây.
  */
-function pickBestSubset(weights: number[], capacity: number): number[] {
-  const n = weights.length
-  const width = capacity + 1
+function packMinimumWaste(sortedDesc: Item[], capacity: number): Item[][] {
+  if (sortedDesc.length === 0) return []
+  const rest = [...sortedDesc]
+  const filled: Item[][] = []
+  while (rest.length > 0) {
+    const chosen = findFullestSubset(rest, capacity)
+    // Không bao giờ null vì mọi thanh đều vừa 1 cây, phòng hờ để không lặp vô hạn
+    filled.push(takeItems(rest, chosen ?? [0]))
+  }
+  const baseline = bestFitPack(sortedDesc, capacity)
+  return baseline.length < filled.length ? baseline : filled
+}
 
-  // dp[c]: tổng lớn nhất xếp được vào sức chứa c. Khởi tạo 0 = chưa xếp gì
-  const dp = new Int32Array(width)
-  // take[i * width + c] = 1 nếu thanh i làm dp[c] tốt hơn (dùng để truy vết)
-  const take = new Uint8Array(n * width)
+// ===========================================================================
+// Bước 2: dồn số dư mong muốn, không tăng số cây
+// ===========================================================================
 
-  for (let i = 0; i < n; i++) {
-    const w = weights[i]
-    if (w > capacity) continue // thanh quá dài, bỏ qua (đã chặn từ trước, đây là phòng thủ)
+/** Điểm của 1 cây: exact = dư bằng mong muốn (1/0), sq dùng để dồn dư về các cây cuối */
+function binScore(used: number, capacity: number, allowance: number, tolerance: number) {
+  const offcut = Math.max(0, capacity - used)
+  const exact = allowance > 0 && Math.abs(offcut - allowance) <= tolerance + EPS ? 1 : 0
+  return { exact, sq: offcut * offcut }
+}
 
-    const row = i * width
-    // Duyệt giảm dần: dp[c - w] vẫn là giá trị TRƯỚC khi xét thanh i, nên thanh i không bị dùng 2 lần
-    for (let c = capacity; c >= w; c--) {
-      const candidate = dp[c - w] + w
-      if (candidate > dp[c]) {
-        dp[c] = candidate
-        take[row + c] = 1
+/**
+ * Cải thiện cục bộ giữa 2 cây (chuyển thanh hoặc đổi chỗ 2 thanh), chỉ nhận khi tốt hơn thật sự:
+ * giảm được 1 cây, hoặc có thêm cây dư bằng mong muốn, hoặc cùng số cây bằng nhau nhưng dồn dư tốt hơn.
+ * Mỗi bước nhận đều làm kết quả tốt lên nên chắc chắn dừng, và không bao giờ làm tăng số cây.
+ */
+function improve(initial: Item[][], capacity: number, allowance: number, tolerance: number): Item[][] {
+  let bins = initial.map((items) => ({ items: [...items], used: sumSize(items) }))
+
+  const pairScore = (usedX: number, usedY: number) => {
+    const x = binScore(usedX, capacity, allowance, tolerance)
+    const y = binScore(usedY, capacity, allowance, tolerance)
+    return { exact: x.exact + y.exact, sq: x.sq + y.sq }
+  }
+  const isBetter = (before: { exact: number; sq: number }, after: { exact: number; sq: number }) =>
+    after.exact > before.exact || (after.exact === before.exact && after.sq > before.sq + EPS)
+
+  type Bin = (typeof bins)[number]
+  const tryPair = (x: Bin, y: Bin): boolean => {
+    const before = pairScore(x.used, y.used)
+
+    for (const [from, to] of [
+      [x, y],
+      [y, x],
+    ] as [Bin, Bin][]) {
+      for (let i = 0; i < from.items.length; i++) {
+        const item = from.items[i]
+        if (to.used + item.size > capacity + EPS) continue
+        const emptiesSource = from.items.length === 1
+        if (emptiesSource || isBetter(before, pairScore(from.used - item.size, to.used + item.size))) {
+          from.items.splice(i, 1)
+          from.used -= item.size
+          to.items.push(item)
+          to.used += item.size
+          return true
+        }
       }
     }
+
+    for (let i = 0; i < x.items.length; i++) {
+      for (let j = 0; j < y.items.length; j++) {
+        const a = x.items[i]
+        const b = y.items[j]
+        if (Math.abs(a.size - b.size) <= EPS) continue
+        const newX = x.used - a.size + b.size
+        const newY = y.used - b.size + a.size
+        if (newX > capacity + EPS || newY > capacity + EPS) continue
+        if (isBetter(before, pairScore(newX, newY))) {
+          x.items[i] = b
+          y.items[j] = a
+          x.used = newX
+          y.used = newY
+          return true
+        }
+      }
+    }
+    return false
   }
 
-  // Truy vết ngược từ thanh cuối về thanh đầu để lấy ra các thanh đã chọn
-  const picked: number[] = []
-  let c = capacity
-  for (let i = n - 1; i >= 0; i--) {
-    if (take[i * width + c] === 1) {
-      picked.push(i)
-      c -= weights[i]
+  for (let pass = 0; pass < MAX_IMPROVE_PASSES; pass++) {
+    let changed = false
+    let removedBin = false
+    outer: for (let a = 0; a < bins.length; a++) {
+      for (let b = a + 1; b < bins.length; b++) {
+        if (tryPair(bins[a], bins[b])) {
+          changed = true
+          if (bins.some((bin) => bin.items.length === 0)) {
+            removedBin = true
+            break outer
+          }
+        }
+      }
     }
+    if (removedBin) bins = bins.filter((bin) => bin.items.length > 0)
+    if (!changed) break
   }
-  return picked.reverse() // đảo lại để giữ thứ tự ban đầu (không sắp xếp theo độ dài)
+  return bins.map((bin) => bin.items)
 }
 
 /**
- * Tối ưu cắt cho 1 loại cây nhôm.
- *
- * @param pieces         Danh sách thanh cần cắt (mỗi thanh 1 phần tử, đã bung quantity)
- * @param stockLengthMm  Chiều dài cây nguyên (mm), VD 5800
- * @param options        Hao lưỡi cưa + đầu cây bỏ đi (cây méo)
+ * Dồn số dư mong muốn mà KHÔNG làm tăng số cây `maxBars`:
+ * lặp tìm tổ hợp cho dư bằng mong muốn, chỉ nhận khi các thanh còn lại vẫn xếp được trong số cây còn lại.
+ */
+function packWithAllowance(
+  sortedDesc: Item[],
+  capacity: number,
+  allowance: number,
+  tolerance: number,
+  maxBars: number,
+): Item[][] | null {
+  const exactBars: Item[][] = []
+  let remaining = [...sortedDesc]
+  let restBars: Item[][] = []
+  const skipped = new Set<Item>()
+  let failures = 0
+
+  while (remaining.length > 0 && failures < MAX_EXACT_FAILURES) {
+    const pool = remaining.filter((item) => !skipped.has(item))
+    const found = findExactSubset(pool, capacity - allowance, tolerance)
+    if (!found) break
+
+    const chosen = found.map((i) => pool[i])
+    const chosenSet = new Set(chosen)
+    const rest = remaining.filter((item) => !chosenSet.has(item))
+    const restPacked = packMinimumWaste(rest, capacity)
+
+    if (exactBars.length + 1 + restPacked.length <= maxBars) {
+      exactBars.push(chosen)
+      remaining = rest
+      restBars = restPacked
+      skipped.clear()
+    } else {
+      // Tổ hợp này làm tăng số cây: bỏ thanh dài nhất của nó ra khỏi lần tìm kế để thử tổ hợp khác
+      skipped.add(chosen.reduce((max, item) => (item.size > max.size ? item : max), chosen[0]))
+      failures++
+    }
+  }
+
+  if (exactBars.length === 0) return null
+  const all = [...exactBars, ...(remaining.length > 0 ? restBars : [])]
+  return all.length <= maxBars ? all : null
+}
+
+// ===========================================================================
+// Hàm chính
+// ===========================================================================
+
+/**
+ * Tối ưu cắt cho MỘT loại cây nhôm.
+ * @param pieces       các thanh cần cắt (đã bung quantity)
+ * @param stockLength  chiều dài cây nguyên (mm)
  */
 export function optimizeCutting(
   pieces: CutPieceInput[],
-  stockLengthMm: number,
-  options: CuttingOptions = {},
-): CuttingResult {
-  const kerf = options.kerfMm ?? DEFAULT_KERF_MM
-  const trim = options.trimMm ?? 0
+  stockLength: number,
+  options: OptimizeOptions = {},
+): OptimizeResult {
+  const kerfMm = options.kerfMm ?? DEFAULT_KERF_MM
+  const trimMm = options.trimMm ?? 0
+  const allowance = Math.max(0, options.allowanceMm ?? 0)
+  const tolerance = Math.max(0, options.toleranceMm ?? EQUAL_TOLERANCE_MM)
+  const capacity = stockLength - trimMm
 
-  // Bước 5: chiều dài khả dụng của 1 cây = chiều dài cây - phần méo đã cắt bỏ
-  const usableMm = stockLengthMm - trim
-  const capacity = floorUnits(usableMm)
   if (capacity <= 0) {
-    throw new BadRequestException('Chiều dài cây nhôm phải lớn hơn phần đầu cây bỏ đi (trimMm)!')
+    throw new BadRequestException(`Phần méo ${trimMm}mm lớn hơn hoặc bằng chiều dài cây ${stockLength}mm`)
   }
+  if (pieces.length === 0) return { totalStockBars: 0, wastePercentage: 0, cuttingPatterns: [] }
 
-  // Bước 2: tính hao lưỡi cưa + trọng lượng cho từng thanh, đồng thời kiểm tra dữ liệu.
-  // Báo lỗi sớm: thanh sai/quá dài thì không bao giờ cắt được, khỏi chạy mà ra kết quả sai
-  let remaining = pieces.map((p) => {
-    if (!Number.isFinite(p.length) || p.length <= 0) {
-      throw new BadRequestException(`Chiều dài thanh '${p.pieceLabel}' không hợp lệ: ${p.length}`)
-    }
-    const angleLeft = p.cutAngleLeft ?? 90
-    const angleRight = p.cutAngleRight ?? 90
-    // Thanh có 2 đầu cắt: hao phí của thanh = hao đầu trái + hao đầu phải
-    // (45°/45° = 8,4mm; 45°/90° = 7,2mm; 90°/90° = 6mm)
-    const lossMm = round1(cutLossMm(kerf, angleLeft) + cutLossMm(kerf, angleRight))
-    const weight = ceilUnits(p.length + lossMm)
-
-    if (weight > capacity) {
-      throw new BadRequestException(
-        `Thanh '${p.pieceLabel}' dài ${p.length}mm (cộng hao lưỡi cưa ${lossMm}mm) vượt quá chiều dài cây khả dụng ${usableMm}mm!`,
-      )
-    }
-    return { ...p, angleLeft, angleRight, lossMm, weight }
+  // Cộng hao lưỡi cưa vào từng thanh TRƯỚC khi tính tổ hợp
+  const items: Item[] = pieces.map((piece) => {
+    const angleLeft = piece.cutAngleLeft ?? 45
+    const angleRight = piece.cutAngleRight ?? 45
+    const lossMm = endLoss(angleLeft, kerfMm) + endLoss(angleRight, kerfMm)
+    return { piece, length: piece.length, lossMm, size: piece.length + lossMm, angleLeft, angleRight }
   })
 
-  if (remaining.length * (capacity + 1) > MAX_DP_CELLS) {
-    throw new BadRequestException('Quá nhiều thanh cho 1 loại cây, vui lòng chia nhỏ dự án!')
-  }
-
-  const bars: CuttingBar[] = []
-
-  // Bước 4: mỗi vòng lặp = 1 cây nhôm. Chọn tổ hợp lấp đầy cây nhất rồi bỏ chúng khỏi danh sách
-  while (remaining.length > 0) {
-    const pickedIdx = pickBestSubset(
-      remaining.map((p) => p.weight),
-      capacity,
+  const tooLong = items.find((item) => item.size > capacity + EPS)
+  if (tooLong) {
+    throw new BadRequestException(
+      `Thanh ${tooLong.piece.pieceLabel} dài ${tooLong.length}mm (cộng hao lưỡi cưa là ${round2(tooLong.size)}mm) ` +
+        `vượt chiều dài khả dụng của cây ${round2(capacity)}mm`,
     )
-
-    // Đã kiểm tra ở trên nên luôn chọn được ít nhất 1 thanh. Chặn thêm để tuyệt đối không lặp vô hạn
-    if (pickedIdx.length === 0) {
-      throw new BadRequestException('Không thể xếp các thanh còn lại vào cây nhôm!')
-    }
-
-    const pickedSet = new Set(pickedIdx)
-    const cuts: CuttingCut[] = pickedIdx.map((i) => ({
-      length: remaining[i].length,
-      pieceLabel: remaining[i].pieceLabel,
-      cutAngleLeft: remaining[i].angleLeft,
-      cutAngleRight: remaining[i].angleRight,
-      lossMm: remaining[i].lossMm,
-    }))
-
-    const usedLength = cuts.reduce((sum, cut) => sum + cut.length, 0)
-    const kerfLossMm = cuts.reduce((sum, cut) => sum + cut.lossMm, 0)
-
-    bars.push({
-      barIndex: bars.length + 1,
-      stockLength: stockLengthMm,
-      trimMm: trim,
-      kerfLossMm: round1(kerfLossMm),
-      offcutMm: Math.max(0, round1(usableMm - usedLength - kerfLossMm)),
-      waste: round1(stockLengthMm - usedLength),
-      cuts,
-    })
-
-    // Bỏ các thanh vừa xếp, chuẩn bị cho cây kế tiếp
-    remaining = remaining.filter((_, idx) => !pickedSet.has(idx))
   }
 
-  // Thống kê: % hao hụt = tổng hao hụt / tổng chiều dài các cây xuất kho
-  const totalStock = bars.length * stockLengthMm
-  const totalWaste = bars.reduce((sum, bar) => sum + bar.waste, 0)
-  const wastePercentage = totalStock === 0 ? 0 : Math.round((totalWaste / totalStock) * 10000) / 100
+  // Thanh dài xếp trước: khi nhiều tổ hợp cùng tổng thì ưu tiên dùng thanh dài (khó xếp hơn)
+  const sortedDesc = [...items].sort((a, b) => b.size - a.size)
 
-  return { totalStockBars: bars.length, wastePercentage, cuttingPatterns: bars }
+  // BƯỚC 1: hao phí thấp nhất, chốt số cây tối thiểu
+  let bars = packMinimumWaste(sortedDesc, capacity)
+  const minBars = bars.length
+
+  // BƯỚC 2: trong số cây đã chốt, ưu tiên cây có dư đúng bằng số mong muốn
+  if (allowance > 0 && allowance < capacity) {
+    const withAllowance = packWithAllowance(sortedDesc, capacity, allowance, tolerance, minBars)
+    if (withAllowance) bars = withAllowance
+  }
+  bars = improve(bars, capacity, allowance, tolerance)
+  bars.sort((a, b) => sumSize(b) - sumSize(a))
+
+  const cuttingPatterns: CuttingBar[] = bars.map((bar, index) => {
+    const cuts = [...bar]
+      .sort((a, b) => b.length - a.length)
+      .map((item): CuttingCut => ({
+        length: item.length,
+        pieceLabel: item.piece.pieceLabel,
+        cutAngleLeft: item.angleLeft,
+        cutAngleRight: item.angleRight,
+        lossMm: round2(item.lossMm),
+      }))
+    const sumLength = bar.reduce((sum, item) => sum + item.length, 0)
+    const kerfLossMm = bar.reduce((sum, item) => sum + item.lossMm, 0)
+    const offcutMm = round2(Math.max(0, capacity - sumSize(bar)))
+    return {
+      barIndex: index + 1,
+      stockLength,
+      trimMm,
+      kerfLossMm: round2(kerfLossMm),
+      offcutMm,
+      waste: round2(stockLength - sumLength),
+      isReusableOffcut: allowance > 0 && offcutMm >= allowance - tolerance - EPS,
+      cuts,
+    }
+  })
+
+  // Tử số: waste của các cây có dư bé hơn mong muốn (cây dư đạt mong muốn là đầu mẩu giữ lại, không tính hao hụt)
+  // Mẫu số: tổng số cây đã lấy ra khỏi kho
+  const wastedBars = cuttingPatterns.filter((bar) => !bar.isReusableOffcut)
+  const totalWaste = wastedBars.reduce((sum, bar) => sum + bar.waste, 0)
+  const totalStock = cuttingPatterns.length * stockLength
+
+  return {
+    totalStockBars: cuttingPatterns.length,
+    wastePercentage: totalStock > 0 ? round2((totalWaste / totalStock) * 100) : 0,
+    cuttingPatterns,
+  }
 }

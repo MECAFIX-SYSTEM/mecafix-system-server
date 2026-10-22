@@ -15,6 +15,8 @@
  *
  * THỨ TỰ HIỂN THỊ: Loại cửa (cửa đi -> cửa sổ -> ô fix) -> Khung bao trước, Cánh sau -> mã cây nhôm.
  * Thuật toán nằm ở cutting-optimizer.ts (hàm thuần). Service này chỉ lo DB.
+ * Số dư mong muốn (ProfileProductionRule.pieceAllowanceMm) được truyền vào thuật toán và lưu vào CutListPlan.pieceAllowanceMm.
+ * Sơ đồ cũ đã chốt trước khi sửa lỗi này có pieceAllowanceMm = 0: chủ xưởng gọi POST .../rebuild để tính lại.
  */
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { DoorType, Prisma, ProfileRole, ProjectStatus, SupportedSwing } from '@prisma/client'
@@ -40,6 +42,7 @@ const SUMMARY_SELECT = {
   wastePercentage: true,
   kerfMm: true,
   trimMm: true,
+  pieceAllowanceMm: true,
   updatedAt: true,
 } satisfies Prisma.CutListPlanSelect
 
@@ -63,6 +66,7 @@ interface PreviewSummaryRow {
   wastePercentage: number
   kerfMm: number
   trimMm: number
+  pieceAllowanceMm: number
   updatedAt: Date | null
 }
 
@@ -185,9 +189,12 @@ export class CutListService {
       const rule = ruleMap.get(ruleId)
       if (!rule) throw new NotFoundException(`Không tìm thấy loại cây nhôm ${ruleId} (đã bị xóa?)`)
 
+      // Số dư mong muốn của chủ xưởng cho loại cây này (bước 2 của thuật toán). 0 = chỉ cắt kín nhất
+      const allowanceMm = Number(rule.pieceAllowanceMm)
       const result = optimizeCutting(this.toPieces(list), Number(rule.standardLengthMm), {
         kerfMm: DEFAULT_KERF_MM,
         trimMm: 0,
+        allowanceMm,
       })
       plans.push({
         projectId,
@@ -199,6 +206,7 @@ export class CutListService {
         cuttingPatterns: result.cuttingPatterns as unknown as Prisma.InputJsonValue,
         kerfMm: DEFAULT_KERF_MM,
         trimMm: 0,
+        pieceAllowanceMm: allowanceMm, // lưu lại để adjustTrim chạy lại đúng số dư đã dùng lúc chốt
       })
     }
 
@@ -334,6 +342,7 @@ export class CutListService {
       wastePercentage: Number(p.wastePercentage),
       kerfMm: DEFAULT_KERF_MM,
       trimMm: 0,
+      pieceAllowanceMm: Number(p.pieceAllowanceMm ?? 0),
       updatedAt: null,
     }))
     const list = (await this.enrich(this.prisma, summaries, pieceCounts)).map((r) => ({ ...r, isPreview: true }))
@@ -440,6 +449,8 @@ export class CutListService {
     const result = optimizeCutting(this.toPieces(items), Number(rule.standardLengthMm), {
       kerfMm: Number(plan.kerfMm),
       trimMm: dto.trimMm,
+      // Giữ đúng số dư mong muốn đã lưu lúc chốt (không đổi khi chủ xưởng sửa danh mục sau đó)
+      allowanceMm: Number(plan.pieceAllowanceMm),
     })
 
     const [updated] = await this.prisma.$transaction([

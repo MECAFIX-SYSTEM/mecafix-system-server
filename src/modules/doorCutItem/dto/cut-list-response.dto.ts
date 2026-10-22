@@ -63,6 +63,14 @@ export class CutListBarDto {
   })
   waste: number
 
+  @ApiProperty({
+    example: false,
+    description:
+      'true = đoạn dư của cây này đạt mức chủ xưởng mong muốn (pieceAllowanceMm trở lên), là đầu mẩu giữ lại dùng, ' +
+      'KHÔNG tính vào hao hụt. false = đoạn dư là hao hụt',
+  })
+  isReusableOffcut: boolean
+
   @ApiProperty({ type: [CutListCutDto], description: 'Các thanh cắt từ cây này' })
   cuts: CutListCutDto[]
 }
@@ -146,7 +154,13 @@ export class CutListPlanSummaryDto {
   totalStockBars: number
 
   // Cột Decimal trong DB, nhưng TransformResponseInterceptor đã đổi thành số nên khai báo type: Number
-  @ApiProperty({ type: Number, example: 24.14, description: '% hao hụt trên tổng chiều dài các cây xuất kho' })
+  @ApiProperty({
+    type: Number,
+    example: 24.14,
+    description:
+      '% hao phí = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false) ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. ' +
+      'Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại nên waste của nó không tính là hao hụt, nhưng vẫn nằm trong tổng số cây ở mẫu số',
+  })
   wastePercentage: number
 
   @ApiProperty({
@@ -162,6 +176,14 @@ export class CutListPlanSummaryDto {
     description: 'Phần méo thợ cắt đã nhập cho loại cây này (mm). 0 nếu chưa nhập hoặc cây thẳng',
   })
   trimMm: number
+
+  @ApiProperty({
+    type: Number,
+    example: 700,
+    description:
+      'Số dư mong muốn của chủ xưởng (mm) đã dùng khi tính sơ đồ này (lấy từ pieceAllowanceMm của loại cây lúc chốt). 0 = không dùng',
+  })
+  pieceAllowanceMm: number
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true, example: '2026-10-20T08:30:00.000Z' })
   updatedAt: Date | null

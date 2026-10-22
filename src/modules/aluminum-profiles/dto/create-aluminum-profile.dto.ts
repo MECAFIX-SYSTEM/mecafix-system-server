@@ -1,7 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { Type } from 'class-transformer'
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString } from 'class-validator'
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, Max, Min } from 'class-validator'
 import { AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
+
+/** Số dư tối đa cho mỗi cây nhôm (mm). Cột DB Decimal(6,2) chứa được tới 9999.99 nên không cần migration */
+export const MAX_ALLOWANCE_MM = 1000
 
 export class CreateAluminumProfileDto {
   @ApiProperty({ example: 'C3303', description: 'Mã cây nhôm (duy nhất toàn hệ thống, tự viết hoa)' })
@@ -52,4 +55,18 @@ export class CreateAluminumProfileDto {
   })
   @IsEnum(SupportedSwing, { message: 'supportedSwing không hợp lệ' })
   supportedSwing: SupportedSwing
+
+  @ApiPropertyOptional({
+    example: 700,
+    default: 0,
+    minimum: 0,
+    maximum: MAX_ALLOWANCE_MM,
+    description: `Số dư chừa lại cho mỗi cây nhôm của loại này (mm), từ 0 đến ${MAX_ALLOWANCE_MM}. Mặc định 0`,
+  })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'pieceAllowanceMm phải là số, tối đa 2 chữ số thập phân' })
+  @Min(0, { message: 'pieceAllowanceMm không được âm' })
+  @Max(MAX_ALLOWANCE_MM, { message: `pieceAllowanceMm tối đa ${MAX_ALLOWANCE_MM}mm` })
+  @IsOptional()
+  pieceAllowanceMm?: number
 }
