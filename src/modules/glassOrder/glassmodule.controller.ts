@@ -16,15 +16,15 @@ export class GlassController {
   constructor(private readonly glassService: GlassService) {}
 
   @Get('projects/:projectId')
-  @Roles(UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR)
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
   @ApiOperation({
     summary: 'Số đo & số lượng kính của tất cả bộ cửa trong dự án, kèm trạng thái đặt từng bộ',
     description:
-      'Mỗi bộ cửa có `isOrdered` / `glassStatus` (ORDERED khi mọi tấm kính của bộ đã có số lượng >= 1, ngược lại PENDING) và `glasses[]` gồm id, mã tem, vị trí, loại kính, rộng/cao (mm), số lượng. `quantity = 0` nghĩa là chưa nhập. Dùng để FE xuất Excel.',
+      'Mỗi bộ cửa có `isOrdered` / `glassStatus` (PENDING / ORDERED / DELIVERED) và `glasses[]` gồm id, mã tem, vị trí, loại kính, rộng/cao (mm), số lượng. `quantity = 0` nghĩa là chưa nhập. Dùng để FE xuất Excel. **SHOP_OWNER xem tất cả trạng thái; QC_INSPECTOR chỉ nhận các bộ cửa có glassStatus = ORDERED hoặc DELIVERED.**',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách kính thành công' })
-  getProjectGlass(@Param('projectId', ParseUUIDPipe) projectId: string) {
-    return this.glassService.getProjectGlass(projectId)
+  getProjectGlass(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.glassService.getProjectGlass(projectId, user.role)
   }
 
   @Patch('doors/:doorId/quantities')

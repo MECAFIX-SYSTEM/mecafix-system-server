@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
-import { GlassOrderStatus, GlassType, Prisma, ProjectStatus } from '@prisma/client'
+import { GlassOrderStatus, GlassType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PrismaService } from '../../database/prisma.service'
 import { UpdateDoorGlassQuantityDto } from './dto/update-quantity-glass.dto'
@@ -62,18 +62,26 @@ export class GlassService {
   // PUBLIC API
   // ---------------------------------------------------------------------------
 
-  /** Danh sách kích thước + số lượng kính theo từng bộ cửa (FE dùng để xuất Excel) */
-  async getProjectGlass(projectId: string) {
+  /**
+   * Danh sách kích thước + số lượng kính theo từng bộ cửa (FE dùng để xuất Excel).
+   * - SHOP_OWNER: xem tất cả trạng thái (PENDING, ORDERED, DELIVERED).
+   * - QC_INSPECTOR: chỉ xem bộ cửa ORDERED và DELIVERED (chỉ đọc, không đồng bộ dữ liệu).
+   */
+  async getProjectGlass(projectId: string, role?: UserRole) {
     const project = await this.assertProjectReady(projectId)
+    const isQc = role === UserRole.QC_INSPECTOR
 
-    // Còn bộ cửa PENDING thì mới đồng bộ. Bộ cửa đã ORDERED/DELIVERED là dữ liệu đã chốt, không đụng tới
-    const doorStatuses = await this.prisma.door.findMany({ where: { projectId }, select: { glassStatus: true } })
-    const needSync = doorStatuses.length === 0 || doorStatuses.some((d) => d.glassStatus === GlassOrderStatus.PENDING)
-    if (needSync) {
-      await this.prisma.$transaction((tx) => this.syncItems(tx, projectId))
+    // Còn bộ cửa PENDING thì mới đồng bộ. Bộ cửa đã ORDERED/DELIVERED là dữ liệu đã chốt, không đụng tới.
+    // QC chỉ xem dữ liệu đã chốt nên không kích hoạt đồng bộ ghi vào DB.
+    if (!isQc) {
+      const doorStatuses = await this.prisma.door.findMany({ where: { projectId }, select: { glassStatus: true } })
+      const needSync = doorStatuses.length === 0 || doorStatuses.some((d) => d.glassStatus === GlassOrderStatus.PENDING)
+      if (needSync) {
+        await this.prisma.$transaction((tx) => this.syncItems(tx, projectId))
+      }
     }
 
-    return this.buildView(project)
+    return this.buildView(project, { hidePending: isQc })
   }
 
   /** Cập nhật số lượng kính cho 1 bộ cửa */
@@ -196,6 +204,7 @@ export class GlassService {
       },
     })
 
+    // Người gọi PATCH luôn là SHOP_OWNER nên xem đầy đủ, không lọc
     const view = await this.buildView(project)
     return {
       message: outcome.isComplete
@@ -358,9 +367,13 @@ export class GlassService {
     return result
   }
 
-  private async buildView(project: { id: string; code: string }) {
+  /**
+   * Dựng dữ liệu trả về cho FE. Trạng thái từng bộ lấy trực tiếp từ Door.glassStatus.
+   * @param options.hidePending true = ẩn các bộ cửa PENDING, chỉ giữ ORDERED và DELIVERED (dành cho QC_INSPECTOR)
+   */
+  private async buildView(project: { id: string; code: string }, options: { hidePending?: boolean } = {}) {
     const projectId = project.id
-    const [doors, items, order] = await Promise.all([
+    const [allDoors, allItems, order] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId },
         select: { id: true, code: true, doorType: true, quantity: true, glassStatus: true },
@@ -372,6 +385,11 @@ export class GlassService {
       }),
       this.prisma.glassOrder.findUnique({ where: { projectId }, select: { status: true } }),
     ])
+
+    // QC chỉ thấy bộ cửa ORDERED/DELIVERED, kính của bộ PENDING bị loại hoàn toàn khỏi kết quả
+    const doors = options.hidePending ? allDoors.filter((d) => d.glassStatus !== GlassOrderStatus.PENDING) : allDoors
+    const visibleDoorIds = new Set(doors.map((d) => d.id))
+    const items = options.hidePending ? allItems.filter((i) => visibleDoorIds.has(i.doorId)) : allItems
 
     const itemsByDoor = new Map<string, typeof items>()
     for (const item of items) {
