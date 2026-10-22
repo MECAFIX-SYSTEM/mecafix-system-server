@@ -36,13 +36,21 @@ export class ProjectsController {
   }
 
   @Get()
+  @Roles(
+    UserRole.SHOP_OWNER,
+    UserRole.SURVEYOR,
+    UserRole.WORKSHOP_FABRICATOR,
+    UserRole.QC_INSPECTOR,
+    UserRole.ON_SITE_INSTALLER,
+  )
   @ApiOperation({
-    summary: 'Danh sách công trình đang theo dõi',
+    summary: '[QC / NHÂN SỰ] Danh sách toàn bộ project',
     description:
-      'Tất cả các bộ phận đều có thể xem tiến độ. totalAreaM2 được tính từ kích thước đã đo của tất cả bộ cửa, tính theo từng component và nhân quantity; dùng cùng cách tính với GET /api/v1/projects/{id}.',
+      'QC_INSPECTOR và các vai trò nghiệp vụ được phép lấy toàn bộ project để theo dõi tiến độ; có thể truyền status để lọc theo trạng thái. Response gồm thông tin project và tổng diện tích/giá đã tính. Dùng GET /api/v1/projects/{id} để xem đầy đủ chi tiết cửa và nhân sự được phân công.',
   })
   @ApiQuery({ name: 'status', enum: ProjectStatus, required: false })
-  @ApiResponse({ status: 200, type: [ProjectResponseDto] })
+  @ApiResponse({ status: 200, description: 'Danh sách project; truyền status nếu cần lọc', type: [ProjectResponseDto] })
+  @ApiResponse({ status: 403, description: 'Tài khoản không thuộc vai trò được phép xem danh sách project' })
   async findAll(@Query('status') status?: ProjectStatus) {
     return this.projectsService.findAll(status)
   }
