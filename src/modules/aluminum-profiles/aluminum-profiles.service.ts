@@ -1,11 +1,16 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
-import { AluminumSystem, DoorType, Prisma, ProfileRole } from '@prisma/client'
+import { AluminumSystem, DoorType, Prisma, ProfileRole, ProjectStatus } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 
 import { CreateAluminumProfileDto } from './dto/create-aluminum-profile.dto'
 import { UpdateAluminumProfileDto } from './dto/update-aluminum-profile.dto'
 import { FilterAluminumProfileDto } from './dto/filter-aluminum-profile.dto'
 import { resolveProfileQuantities, resolveStandardLengthMm } from 'src/common/constant/aluminum.constants'
+import { buildCutItems } from '../doorCutItem/cut-item-builder'
+// Chỉnh đường dẫn cho đúng vị trí file cut-item-builder.ts trong project của bạn
+
+/** Số mã dự án tối đa hiện trong thông báo lỗi khi chặn xóa */
+const MAX_PROJECT_CODES_IN_MESSAGE = 10
 
 @Injectable()
 export class AluminumProfilesService {
@@ -40,6 +45,7 @@ export class AluminumProfilesService {
 
     // Số thanh tự suy ra: khung bao cửa đi = 2 đứng + 1 ngang, còn lại = 2 đứng + 2 ngang
     const { verticalQty, horizontalQty } = resolveProfileQuantities(dto.doorType, dto.role)
+    const pieceAllowanceMm = dto.pieceAllowanceMm ?? 0
 
     const created = await this.prisma.profileProductionRule.create({
       data: {
@@ -53,6 +59,7 @@ export class AluminumProfilesService {
         supportedSwing: dto.supportedSwing,
         verticalQty,
         horizontalQty,
+        pieceAllowanceMm,
       },
     })
 
@@ -70,6 +77,7 @@ export class AluminumProfilesService {
           supportedSwing: dto.supportedSwing,
           verticalQty,
           horizontalQty,
+          pieceAllowanceMm,
         },
       },
     })
@@ -140,6 +148,7 @@ export class AluminumProfilesService {
         ...(dto.supportedSwing && { supportedSwing: dto.supportedSwing }),
         verticalQty,
         horizontalQty,
+        ...(dto.pieceAllowanceMm !== undefined && { pieceAllowanceMm: dto.pieceAllowanceMm }),
       },
     })
 
@@ -149,7 +158,13 @@ export class AluminumProfilesService {
         action: 'UPDATE_ALUMINUM_PROFILE',
         targetEntity: 'ProfileProductionRule',
         targetId: id,
-        metaData: { ...dto, verticalQty, horizontalQty },
+        metaData: {
+          ...dto,
+          verticalQty,
+          horizontalQty,
+          pieceAllowanceMmBefore: Number(current.pieceAllowanceMm),
+          pieceAllowanceMmAfter: Number(updated.pieceAllowanceMm),
+        },
       },
     })
 
@@ -157,19 +172,63 @@ export class AluminumProfilesService {
   }
 
   /**
-   * Xóa loại cây nhôm. DoorCutItem / CutListPlan chỉ trỏ logic (không có FK) tới ruleId,
-   * nên phải tự chặn xóa khi đã có dữ liệu cắt dùng loại cây này, tránh mồ côi dữ liệu.
+   * Mã các dự án QUOTED sẽ chọn cây này khi chạy xem trước / chốt sản xuất.
+   * Dự án QUOTED chưa lưu CutListPlan vào DB, sơ đồ được tính tại chỗ từ buildCutItems,
+   * nên phải bóc tách lại để biết dự án đó có dùng cây này không (không chạy tối ưu, không ghi DB).
+   */
+  private async findQuotedProjectCodesUsingRule(ruleId: string): Promise<string[]> {
+    const quoted = await this.prisma.project.findMany({
+      where: { status: ProjectStatus.QUOTED },
+      select: { id: true, code: true },
+      orderBy: { code: 'asc' },
+    })
+
+    const codes: string[] = []
+    for (const project of quoted) {
+      try {
+        const items = await buildCutItems(this.prisma, project.id)
+        if (items.some((item) => item.ruleId === ruleId)) codes.push(project.code)
+      } catch {
+        // Dự án này vốn đã lỗi dữ liệu (thiếu cây khác, chưa đủ số đo...), không tính là đang dùng cây này
+      }
+    }
+    return codes
+  }
+
+  /**
+   * Xóa loại cây nhôm.
+   * Trước khi xóa, kiểm tra toàn bộ dự án trong hệ thống:
+   *   1. Dự án đã chốt: có CutListPlan / DoorCutItem lưu trong DB trỏ tới ruleId.
+   *   2. Dự án QUOTED: sơ đồ cắt tính tại chỗ (xem trước) có chọn cây này.
+   * Có dự án nào đang dùng thì ném 409 kèm danh sách mã dự án. Không có thì cho xóa.
+   * (CutListPlan / DoorCutItem chỉ trỏ logic, không có FK, nên phải tự chặn để tránh mồ côi dữ liệu.)
    */
   async remove(id: string, userId: string) {
     const rule = await this.findOne(id)
 
-    const [cutItems, cutPlans] = await Promise.all([
-      this.prisma.doorCutItem.count({ where: { ruleId: id } }),
-      this.prisma.cutListPlan.count({ where: { ruleId: id } }),
+    const [plans, cutItems] = await Promise.all([
+      this.prisma.cutListPlan.findMany({ where: { ruleId: id }, select: { projectId: true } }),
+      this.prisma.doorCutItem.findMany({ where: { ruleId: id }, select: { projectId: true } }),
     ])
-    if (cutItems > 0 || cutPlans > 0) {
+    const savedProjectIds = [...new Set([...plans, ...cutItems].map((x) => x.projectId))]
+    const savedProjects = savedProjectIds.length
+      ? await this.prisma.project.findMany({
+          where: { id: { in: savedProjectIds } },
+          select: { code: true },
+        })
+      : []
+
+    const quotedCodes = await this.findQuotedProjectCodesUsingRule(id)
+
+    const codes = [...new Set([...savedProjects.map((p) => p.code), ...quotedCodes])].sort()
+    if (codes.length > 0) {
+      const shown = codes.slice(0, MAX_PROJECT_CODES_IN_MESSAGE).join(', ')
+      const more =
+        codes.length > MAX_PROJECT_CODES_IN_MESSAGE
+          ? ` và ${codes.length - MAX_PROJECT_CODES_IN_MESSAGE} dự án khác`
+          : ''
       throw new ConflictException(
-        `Cây nhôm '${rule.profileCode}' đã được dùng trong ${cutItems} chi tiết cắt và ${cutPlans} sơ đồ cắt, không thể xóa!`,
+        `Không thể xóa cây nhôm '${rule.profileCode}': đang được dùng trong sơ đồ cắt của ${codes.length} dự án (${shown}${more})!`,
       )
     }
 

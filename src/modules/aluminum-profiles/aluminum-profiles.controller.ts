@@ -58,6 +58,7 @@ const SAMPLE_SASH = {
   supportedSwing: 'IN',
   verticalQty: 2,
   horizontalQty: 2,
+  pieceAllowanceMm: 2,
   createdAt: SAMPLE_TIME,
   updatedAt: SAMPLE_TIME,
 }
@@ -75,6 +76,7 @@ const SAMPLE_FRAME = {
   supportedSwing: 'NONE',
   verticalQty: 2,
   horizontalQty: 1,
+  pieceAllowanceMm: 0,
   createdAt: SAMPLE_TIME,
   updatedAt: SAMPLE_TIME,
 }
@@ -92,6 +94,7 @@ const SAMPLE_OTHER_SYSTEM = {
   supportedSwing: 'OUT',
   verticalQty: 2,
   horizontalQty: 2,
+  pieceAllowanceMm: 1.5,
   createdAt: SAMPLE_TIME,
   updatedAt: SAMPLE_TIME,
 }
@@ -145,6 +148,7 @@ Mỗi bản ghi cho biết: với **hệ nhôm + loại cửa + vai trò (khung/
 | \`doorType\` | Có | \`CASEMENT_DOOR\` / \`CASEMENT_WINDOW\` / \`FIXED_WINDOW\` |
 | \`role\` | Có | \`FRAME\` (khung bao) / \`SASH\` (cánh). \`FIXED_WINDOW\` không được \`SASH\` |
 | \`supportedSwing\` | Có | \`IN\` / \`OUT\` / \`NONE\` (dùng chung) |
+| \`pieceAllowanceMm\` | Không | Lượng dư chừa thêm cho mỗi thanh (mm), từ 0 đến 50, mặc định **0** |
 
 Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi **400**.
 
@@ -153,7 +157,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
 - Các loại còn lại: **2 đứng + 2 ngang** (\`horizontalQty = 2\`).
 
 ### Response 201
-\`{ success: true, data: {...} }\`. Các field \`id\`, \`createdAt\`, \`updatedAt\`, \`verticalQty\`, \`horizontalQty\` do server sinh. \`standardLengthMm\` trả về dạng **số**, ngày giờ dạng chuỗi ISO 8601.
+\`{ success: true, data: {...} }\`. Các field \`id\`, \`createdAt\`, \`updatedAt\`, \`verticalQty\`, \`horizontalQty\` do server sinh. \`standardLengthMm\` và \`pieceAllowanceMm\` trả về dạng **số**, ngày giờ dạng chuỗi ISO 8601.
     `,
   })
   @ApiBody({
@@ -167,6 +171,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
           doorType: 'CASEMENT_DOOR',
           role: 'SASH',
           supportedSwing: 'IN',
+          pieceAllowanceMm: 2,
         },
       },
       'Khung bao cửa đi (tự ra 2 đứng + 1 ngang)': {
@@ -189,6 +194,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
           doorType: 'CASEMENT_DOOR',
           role: 'SASH',
           supportedSwing: 'OUT',
+          pieceAllowanceMm: 1.5,
         },
       },
     },
@@ -201,7 +207,7 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ. `message` là **chuỗi** (lỗi nghiệp vụ) hoặc **mảng chuỗi** (lỗi validate từng field). Các trường hợp: thiếu customSystemName khi OTHER_SYSTEM; OTHER_SYSTEM thiếu standardLengthMm; FIXED_WINDOW + SASH; enum sai; gửi field lạ như verticalQty.',
+      'Dữ liệu không hợp lệ. `message` là **chuỗi** (lỗi nghiệp vụ) hoặc **mảng chuỗi** (lỗi validate từng field). Các trường hợp: thiếu customSystemName khi OTHER_SYSTEM; OTHER_SYSTEM thiếu standardLengthMm; FIXED_WINDOW + SASH; pieceAllowanceMm ngoài 0-50; enum sai; gửi field lạ như verticalQty.',
     schema: errorSchema(400, 'Khi system là OTHER_SYSTEM, bắt buộc phải truyền customSystemName!', BASE_PATH),
   })
   @ApiForbiddenResponse({
@@ -301,6 +307,7 @@ Chỉ gửi các field cần đổi. Ràng buộc được kiểm tra lại trê
 - Đổi \`system\` sang \`XINGFA_65\` thì \`customSystemName\` tự về \`null\`. Đổi sang \`OTHER_SYSTEM\` thì phải có \`customSystemName\` (gửi kèm hoặc đã có sẵn).
 - **Số thanh tự tính lại:** \`verticalQty\` / \`horizontalQty\` không nhận từ client. Khi đổi \`doorType\` hoặc \`role\`, server tính lại (khung bao cửa đi = 2 đứng + 1 ngang, còn lại = 2 đứng + 2 ngang). FE dùng giá trị trong response để cập nhật giao diện.
 - Đổi \`profileCode\` sẽ tự trim + viết hoa và kiểm tra trùng với cây khác.
+- Đổi \`pieceAllowanceMm\` (0 đến 50) **không tự đổi** sơ đồ cắt của dự án đã chốt (giữ giá trị đã lưu). Muốn áp dụng thì gọi \`POST /projects/{projectId}/cut-list/rebuild\`. Dự án còn \`QUOTED\` thì bản xem trước dùng giá trị mới ngay.
 
 ### Response 200
 Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
@@ -312,6 +319,9 @@ Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
     examples: {
       'Đổi tên cây': {
         value: { profileName: 'Cánh cửa đi mở trong hệ 65' },
+      },
+      'Đổi lượng dư mỗi thanh': {
+        value: { pieceAllowanceMm: 2.5 },
       },
       'Đổi thành khung bao (số thanh tự tính lại 2 đứng + 1 ngang)': {
         value: { role: 'FRAME', supportedSwing: 'NONE' },
@@ -329,7 +339,7 @@ Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ: ID sai định dạng UUID, enum sai, field lạ, hoặc vi phạm ràng buộc nghiệp vụ sau khi gộp (OTHER_SYSTEM thiếu customSystemName, FIXED_WINDOW + SASH).',
+      'Dữ liệu không hợp lệ: ID sai định dạng UUID, enum sai, field lạ, pieceAllowanceMm ngoài 0-50, hoặc vi phạm ràng buộc nghiệp vụ sau khi gộp (OTHER_SYSTEM thiếu customSystemName, FIXED_WINDOW + SASH).',
     schema: errorSchema(
       400,
       'Vách FIXED_WINDOW không có cánh, không thể khai báo role = SASH!',
@@ -364,7 +374,13 @@ Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
     description: `
 Xóa hẳn khỏi hệ thống (không phải xóa mềm).
 
-Không xóa được nếu loại cây này đã được dùng trong chi tiết cắt (\`DoorCutItem\`) hoặc sơ đồ cắt (\`CutListPlan\`). Khi đó trả **409** kèm số lượng đang dùng.
+### Kiểm tra trước khi xóa
+Hệ thống kiểm tra **toàn bộ dự án**:
+1. Dự án đã chốt sản xuất: có sơ đồ cắt (\`CutListPlan\`) hoặc chi tiết cắt (\`DoorCutItem\`) đang dùng loại cây này.
+2. Dự án \`QUOTED\`: bản xem trước sơ đồ cắt (tính tại chỗ, chưa lưu DB) có chọn loại cây này.
+
+Nếu có dự án nào đang dùng thì trả **409** ngay, kèm danh sách mã dự án (tối đa 10). Không có dự án nào dùng thì xóa.
+Muốn bỏ lượng dư của cây mà không xóa thì \`PATCH\` \`pieceAllowanceMm\` về \`0\`.
 
 ### Response 200
 \`{ success: true, data: { message } }\`
@@ -395,10 +411,10 @@ Không xóa được nếu loại cây này đã được dùng trong chi tiết
   })
   @ApiResponse({
     status: 409,
-    description: 'Loại cây đã được dùng trong dữ liệu cắt nhôm, không thể xóa',
+    description: 'Có dự án đang dùng loại cây này trong sơ đồ cắt (đã chốt hoặc đang QUOTED), không thể xóa',
     schema: errorSchema(
       409,
-      "Cây nhôm 'C3303' đã được dùng trong 12 chi tiết cắt và 2 sơ đồ cắt, không thể xóa!",
+      "Không thể xóa cây nhôm 'C3303': đang được dùng trong sơ đồ cắt của 2 dự án (PRJ-2026-001, PRJ-2026-004)!",
       `${BASE_PATH}/${SAMPLE_ID}`,
     ),
   })

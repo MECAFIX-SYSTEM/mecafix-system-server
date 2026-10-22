@@ -270,7 +270,7 @@ model ProfileProductionRule {
   doorType         DoorType // Tái sử dụng Enum loại cửa Luồng 1 (CASEMENT_DOOR, CASEMENT_WINDOW, FIXED_WINDOW)
   role             ProfileRole // Vai trò: Khung (FRAME) hay Cánh (SASH)
   supportedSwing   SupportedSwing // Hướng mở: Mở trong (IN), Mở ngoài (OUT) hay Dùng chung (NONE)
-  pieceAllowanceMm Decimal        @default(0) @db.Decimal(6, 2)
+  pieceAllowanceMm Decimal        @default(0) @db.Decimal(6, 2) // mong muốn dư ra bao nhiêu mm cho mỗi thanh nhôm (VD: 2mm dư ra để thợ cắt bù hao hụt)
   // --- SỐ LƯỢNG THANH CẦN CẮT CHO 1 BỘ ---
   verticalQty      Int            @default(2) // Số thanh đứng (Mặc định 2)
   horizontalQty    Int            @default(2) // Số thanh ngang (Khung cửa đi = 1, còn lại = 2)
@@ -327,7 +327,7 @@ model CutListPlan {
   totalStockBars   Int // Tổng số cây nhôm 6m cần xuất kho của loại cây này
   wastePercentage  Decimal  @db.Decimal(5, 2) // % hao hụt nhôm vụn (DC)
   cuttingPatterns  Json // [{ "barIndex": 1, "stockLength": 6000, "waste": 700, "cuts": [{ "length": 2200, "pieceLabel": "D01-KBĐ" }] }]
-  pieceAllowanceMm Decimal  @default(0) @db.Decimal(6, 2)
+  pieceAllowanceMm Decimal  @default(0) @db.Decimal(6, 2) // mong muốn dư ra bao nhiêu mm cho mỗi thanh nhôm (VD: 2mm dư ra để thợ cắt bù hao hụt)
   kerfMm           Decimal  @default(3) @db.Decimal(4, 1) // Bề dày lưỡi cưa (mm)
   trimMm           Decimal  @default(0) @db.Decimal(6, 2) // Phần méo thợ cắt bỏ ở đầu cây (mm)
   createdAt        DateTime @default(now())
