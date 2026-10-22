@@ -7,7 +7,6 @@ import { Door2DModule } from './modules/door2D/door2d.module'
 import { DoorsModule } from './modules/doors/doors.module'
 import { GlassOrderModule } from './modules/glassOrder/glassorder.module'
 import { ProjectsModule } from './modules/projects/projects.module'
-import { WarrantyModule } from './modules/warranty/warranty.module'
 import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-profiles.module'
 
 @Module({
@@ -19,7 +18,6 @@ import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-pro
     ProjectsModule,
     PrismaModule,
     AuthModule,
-    WarrantyModule,
     GlassOrderModule,
     AluminumProfilesModule,
   ],
