@@ -80,9 +80,21 @@ export class DoorVariantsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xóa quy tắc biến thể',
     description:
-      'Nếu đã có bộ cửa sử dụng quy tắc này, hệ thống sẽ tự động chuyển sang isActive: false thay vì xóa cứng.',
+      'Chỉ xóa cứng khi không có bộ cửa nào trong bất kỳ project nào đang được gán quy tắc biến thể này. Nếu còn bộ cửa tham chiếu, API trả 409 Conflict và không xóa hoặc vô hiệu hóa quy tắc.',
   })
-  @ApiResponse({ status: 200, description: 'Xóa hoặc vô hiệu hóa thành công' })
+  @ApiResponse({ status: 200, description: 'Xóa quy tắc biến thể thành công' })
+  @ApiResponse({
+    status: 409,
+    description: 'Không thể xóa vì còn bộ cửa trong project đang sử dụng quy tắc này',
+    schema: {
+      example: {
+        statusCode: 409,
+        message: "Không thể xóa quy tắc biến thể 'DOOR_2P_OUT' vì đang được gán cho 2 bộ cửa trong project.",
+        error: 'Conflict',
+      },
+    },
+  })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy quy tắc biến thể' })
   async remove(@Param('id') id: string) {
     return this.doorVariantsService.remove(id)
   }
