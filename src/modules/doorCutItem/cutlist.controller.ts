@@ -72,6 +72,7 @@ const summary = (o: {
   isPreview: false,
   kerfMm: 3,
   trimMm: 0,
+  pieceAllowanceMm: 0,
   updatedAt: SAMPLE_TIME,
   ...o,
 })
@@ -347,7 +348,10 @@ Muốn gom nhóm hiển thị (VD tiêu đề "Cửa đi", "Cửa sổ", "Ô fix
 - \`role\`: \`FRAME\` (khung bao) | \`SASH\` (cánh).
 - \`supportedSwing\`: \`IN\` (mở trong) | \`OUT\` (mở ngoài) | \`NONE\` (dùng chung).
 - \`totalPieces\`: tổng số **thanh** cần cắt của loại cây này.
-- \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho. \`wastePercentage\`: % hao hụt.
+- \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho.
+- \`wastePercentage\`: % hao hụt = waste của các cây có đoạn dư **bé hơn** số mong muốn của chủ xưởng ÷ (tổng số cây lấy ra × 5800) × 100.
+  Cây dư bằng/hơn số mong muốn là đầu mẩu giữ lại (\`isReusableOffcut = true\`), không tính hao hụt nhưng vẫn nằm trong tổng số cây.
+- \`pieceAllowanceMm\`: số dư mong muốn đã dùng khi tính (lưu lúc chốt).
 - \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm). \`trimMm\`: phần méo thợ cắt đã nhập (0 nếu chưa nhập).
 - \`doorType\`, \`role\`, \`supportedSwing\` có thể là \`null\` nếu loại cây đã bị xóa khỏi danh mục (hiếm gặp), FE nên hiện "Không xác định".
 

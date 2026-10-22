@@ -158,7 +158,8 @@ export class CutListPlanSummaryDto {
     type: Number,
     example: 24.14,
     description:
-      '% hao phí, chỉ tính trên các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false). Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại, không tính cả tử số lẫn mẫu số',
+      '% hao phí = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false) ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. ' +
+      'Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại nên waste của nó không tính là hao hụt, nhưng vẫn nằm trong tổng số cây ở mẫu số',
   })
   wastePercentage: number
 
@@ -175,6 +176,14 @@ export class CutListPlanSummaryDto {
     description: 'Phần méo thợ cắt đã nhập cho loại cây này (mm). 0 nếu chưa nhập hoặc cây thẳng',
   })
   trimMm: number
+
+  @ApiProperty({
+    type: Number,
+    example: 700,
+    description:
+      'Số dư mong muốn của chủ xưởng (mm) đã dùng khi tính sơ đồ này (lấy từ pieceAllowanceMm của loại cây lúc chốt). 0 = không dùng',
+  })
+  pieceAllowanceMm: number
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true, example: '2026-10-20T08:30:00.000Z' })
   updatedAt: Date | null

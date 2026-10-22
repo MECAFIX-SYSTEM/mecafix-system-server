@@ -227,10 +227,11 @@ Gửi field lạ (kể cả \`verticalQty\`, \`horizontalQty\`) sẽ bị lỗi 
   // GET /aluminum-profiles
   // -----------------------------------------------------------------------
   @Get()
+  @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: 'Danh sách loại cây nhôm',
+    summary: '[CHỦ XƯỞNG] Danh sách loại cây nhôm',
     description: `
-Mọi tài khoản đã đăng nhập đều xem được.
+Chỉ **SHOP_OWNER** được dùng. Tài khoản khác trả 403.
 
 ### Query (tất cả tùy chọn, kết hợp được với nhau)
 - \`system\`, \`doorType\`, \`role\`, \`supportedSwing\`: lọc đúng giá trị enum.
@@ -260,6 +261,10 @@ Mọi tài khoản đã đăng nhập đều xem được.
       `${BASE_PATH}?doorType=abc`,
     ),
   })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, BASE_PATH),
+  })
   findAll(@Query() filter: FilterAluminumProfileDto) {
     return this.aluminumProfilesService.findAll(filter)
   }
@@ -268,9 +273,10 @@ Mọi tài khoản đã đăng nhập đều xem được.
   // GET /aluminum-profiles/:id
   // -----------------------------------------------------------------------
   @Get(':id')
+  @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: 'Xem chi tiết 1 loại cây nhôm theo ID',
-    description: 'Trả về 1 bản ghi, bọc trong `{ success: true, data: {...} }`.',
+    summary: '[CHỦ XƯỞNG] Xem chi tiết 1 loại cây nhôm theo ID',
+    description: 'Chỉ **SHOP_OWNER** được dùng. Trả về 1 bản ghi, bọc trong `{ success: true, data: {...} }`.',
   })
   @ApiParam({ name: 'id', description: 'ID loại cây nhôm (UUID), lấy từ `data[].id` của danh sách' })
   @ApiResponse({
@@ -287,6 +293,10 @@ Mọi tài khoản đã đăng nhập đều xem được.
     status: 404,
     description: NOT_FOUND_MESSAGE,
     schema: errorSchema(404, NOT_FOUND_MESSAGE, `${BASE_PATH}/${SAMPLE_ID}`),
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/${SAMPLE_ID}`),
   })
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.aluminumProfilesService.findOne(id)
