@@ -1,5 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common'
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+  Inject,
+  forwardRef,
+} from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
@@ -10,8 +17,8 @@ import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { AluminumSystem, GlassOrderStatus, GlassType, ProjectStatus, QcStage, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
-import { QcEvidenceCategory } from './dto/qc-evidence-category.enum'
-import { QcEvidenceStorageService } from './qc-evidence-storage.service'
+import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
+import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
@@ -25,6 +32,7 @@ import {
 export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(forwardRef(() => QcEvidenceStorageService))
     private readonly evidenceStorage: QcEvidenceStorageService,
   ) {}
 

@@ -8,6 +8,7 @@ import { DoorsModule } from './modules/doors/doors.module'
 import { GlassOrderModule } from './modules/glassOrder/glassorder.module'
 import { ProjectsModule } from './modules/projects/projects.module'
 import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-profiles.module'
+import { QcModule } from './modules/qc/qc.module'
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-pro
     DoorVariantsModule,
     DoorsModule,
     ProjectsModule,
+    QcModule,
     PrismaModule,
     AuthModule,
     GlassOrderModule,
