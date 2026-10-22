@@ -157,7 +157,8 @@ export class CutListPlanSummaryDto {
   @ApiProperty({
     type: Number,
     example: 24.14,
-    description: '% hao hụt thật trên tổng chiều dài các cây xuất kho (không tính đoạn dư đạt mong muốn của chủ xưởng)',
+    description:
+      '% hao phí, chỉ tính trên các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false). Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại, không tính cả tử số lẫn mẫu số',
   })
   wastePercentage: number
 
