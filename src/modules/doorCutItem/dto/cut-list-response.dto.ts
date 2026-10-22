@@ -63,6 +63,14 @@ export class CutListBarDto {
   })
   waste: number
 
+  @ApiProperty({
+    example: false,
+    description:
+      'true = đoạn dư của cây này đạt mức chủ xưởng mong muốn (pieceAllowanceMm trở lên), là đầu mẩu giữ lại dùng, ' +
+      'KHÔNG tính vào hao hụt. false = đoạn dư là hao hụt',
+  })
+  isReusableOffcut: boolean
+
   @ApiProperty({ type: [CutListCutDto], description: 'Các thanh cắt từ cây này' })
   cuts: CutListCutDto[]
 }
@@ -146,7 +154,11 @@ export class CutListPlanSummaryDto {
   totalStockBars: number
 
   // Cột Decimal trong DB, nhưng TransformResponseInterceptor đã đổi thành số nên khai báo type: Number
-  @ApiProperty({ type: Number, example: 24.14, description: '% hao hụt trên tổng chiều dài các cây xuất kho' })
+  @ApiProperty({
+    type: Number,
+    example: 24.14,
+    description: '% hao hụt thật trên tổng chiều dài các cây xuất kho (không tính đoạn dư đạt mong muốn của chủ xưởng)',
+  })
   wastePercentage: number
 
   @ApiProperty({
