@@ -14,7 +14,7 @@
  *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER: từ QUOTED trở đi; WORKSHOP_FABRICATOR, QC_INSPECTOR: chỉ khi PRODUCTION_CONFIRMED)
- *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (QUOTED / PRODUCTION_CONFIRMED / MANUFACTURING)
+ *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (chỉ QUOTED)
  */
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Type, UseGuards } from '@nestjs/common'
 import {
@@ -310,8 +310,7 @@ hoặc cần chạy lại từ đầu sau khi chi tiết cắt thay đổi. **Kh
 - Dự án phải có chi tiết cắt nhôm, nếu không trả 400.
 
 ### Lưu ý
-- Sơ đồ cũ bị **ghi đè**. Phần hỏng/méo (\`trimMm\`) của từng loại cây **được giữ** theo số thợ cắt đã nhập
-  (lúc kiểm tra kho khi QUOTED hoặc nhập lại sau khi chốt). Muốn bỏ thì thợ cắt gọi \`PATCH .../trim\` với \`trimMm = 0\`.
+- Sơ đồ cũ bị **ghi đè**. Phần hỏng/méo (\`trimMm\`) được giữ từ bảng kiểm tra \`ProjectProfileTrim\` đã nhập khi dự án còn QUOTED.
 - FE nên hỏi xác nhận trước khi gọi.
 
 ### Response 201
@@ -382,8 +381,7 @@ Muốn gom nhóm hiển thị (VD tiêu đề "Cửa đi", "Cửa sổ", "Ô fix
 - \`supportedSwing\`: \`IN\` (mở trong) | \`OUT\` (mở ngoài) | \`NONE\` (dùng chung).
 - \`totalPieces\`: tổng số **thanh** cần cắt của loại cây này.
 - \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho.
-- \`wastePercentage\`: % hao hụt = waste của các cây có đoạn dư **bé hơn** số mong muốn của chủ xưởng ÷ (tổng số cây lấy ra × chiều dài cây) × 100.
-  Cây dư bằng/hơn số mong muốn là đầu mẩu giữ lại (\`isReusableOffcut = true\`), không tính hao hụt nhưng vẫn nằm trong tổng số cây.
+- \`wastePercentage\`: % đoạn dư cuối cây = tổng \`offcutMm\` sau khi đã trừ hao lưỡi cưa ÷ (tổng số cây lấy ra × chiều dài cây tiêu chuẩn) × 100. Tính mọi đoạn dư, kể cả đầu mẩu được giữ lại để tái sử dụng; không bao gồm hao lưỡi cưa.
 - \`pieceAllowanceMm\`: số dư mong muốn đã dùng khi tính (lưu lúc chốt).
 - \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm).
 - \`trimMm\`: phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (0 nếu chưa nhập). **Đã được trừ vào kết quả tối ưu**, kể cả bản xem trước.
@@ -588,7 +586,7 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
     summary: '[THỢ CẮT] Kiểm tra cây nhôm, nhập phần hỏng đã gọt bỏ của 1 loại cây (theo ruleId)',
     description: `
 ### Khi nào dùng
-Khi dự án còn **\`QUOTED\`** (trước khi chủ xưởng chốt), thợ cắt được giao dự án kiểm tra cây nhôm trong kho:
+Chỉ khi dự án còn **\`QUOTED\`** (trước khi chủ xưởng chốt), thợ cắt được giao dự án kiểm tra cây nhôm trong kho:
 - Loại cây nào **hỏng/méo đầu** thì gọt bỏ phần đó, rồi gọi API này với \`ruleId\` của loại cây và số mm đã gọt (\`trimMm\`).
 - Loại cây nào **không hỏng** thì vẫn gọi API này với \`trimMm = 0\` để được ghi là **đã kiểm tra** (\`isInspected = true\`).
 - Số \`trimMm\` **theo từng loại cây**: mỗi lần gọi chỉ ảnh hưởng đúng loại cây ở \`ruleId\` (VD cây C3303 gọt 50mm, cây C3328 gọt 30mm thì gọi 2 lần).
@@ -606,7 +604,7 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **tr
 | Trạng thái | Hành vi |
 |---|---|
 | \`QUOTED\` | Lưu số \`trimMm\` của loại cây (chưa có sơ đồ chính thức). Trả **bản xem trước** mới (\`isPreview = true\`). Khi chủ xưởng chốt, hệ thống dùng số này để tối ưu. |
-| \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\` | Chạy lại sơ đồ **đã lưu** của loại cây này, cập nhật \`trimMm\`. Loại cây đã có thanh được cắt (\`isCut = true\`) thì trả 409. |
+| \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\` | Không cho cập nhật trim; trả 400. Giá trị đã nhập khi QUOTED tiếp tục được dùng cho sơ đồ. |
 | Trạng thái khác | Trả 400. |
 
 ### Điều kiện
@@ -642,10 +640,10 @@ Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`Project
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ: UUID sai, trimMm ngoài 0-500, dự án không ở QUOTED / PRODUCTION_CONFIRMED / MANUFACTURING, hoặc có thanh dài hơn cây khả dụng.',
+      'Dữ liệu không hợp lệ: UUID sai, trimMm ngoài 0-500, dự án không ở QUOTED, hoặc có thanh dài hơn cây khả dụng.',
     schema: errorSchema(
       400,
-      'Chỉ nhập phần hỏng/méo của cây nhôm khi dự án ở QUOTED, PRODUCTION_CONFIRMED hoặc MANUFACTURING',
+      'Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở QUOTED',
       `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`,
     ),
   })
@@ -721,17 +719,18 @@ FE nên hỏi xác nhận trước khi gọi.
   }
 
   // -------------------------------------------------------------------------
-  // PATCH /projects/:projectId/cut-list/:ruleId/settings  -  Chủ xưởng chỉnh lưỡi cưa / số dư
+  // PATCH /projects/:projectId/cut-list/:ruleId/settings  -  Chủ xưởng chỉnh thông số / chiến lược tối ưu
   // -------------------------------------------------------------------------
   @Patch(':ruleId/settings')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Chỉnh lưỡi cưa / số dư mong muốn của 1 loại cây, hệ thống chạy lại thuật toán',
+    summary: '[CHỦ XƯỞNG] Chỉnh thông số / chiến lược tối ưu của 1 loại cây, hệ thống chạy lại thuật toán',
     description: `
 Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /cut-list\`) thấy hao phí lớn.
-Chỉ gửi field cần đổi, **ít nhất 1 trong 2**:
+Chỉ gửi field cần đổi, ít nhất một trong các field sau:
 - \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
 - \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
+- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây trước; \`MIN_SCRAP\` ưu tiên scrap thấp trước; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên số đầu mẩu tái sử dụng, sau đó tổng chiều dài đầu mẩu.
 
 ### Lưu ý
 - Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.
@@ -751,6 +750,7 @@ FE nên gọi lại \`GET /cut-list\` để cập nhật tổng số cây của 
     examples: {
       'Đổi lưỡi cưa': { value: { kerfMm: 4 } },
       'Đổi số dư': { value: { pieceAllowanceMm: 500 } },
+      'Chọn chiến lược': { value: { optimizationStrategy: 'PRIORITIZE_REUSABLE_OFFCUTS', pieceAllowanceMm: 500 } },
       'Đổi cả hai': { value: { kerfMm: 3.5, pieceAllowanceMm: 700 } },
     },
   })

@@ -12,6 +12,7 @@
  *   CutListPlanDetailEnvelopeDto   { success, data: Plan }
  */
 import { ApiProperty } from '@nestjs/swagger'
+import { CutOptimizationStrategy } from '@prisma/client'
 
 /** 1 thanh được cắt từ cây nguyên */
 export class CutListCutDto {
@@ -166,6 +167,13 @@ export class CutListPlanSummaryDto {
   })
   cutSequence: number
 
+  @ApiProperty({
+    enum: CutOptimizationStrategy,
+    example: CutOptimizationStrategy.MIN_STOCK_BARS,
+    description: 'Chiến lược tối ưu được dùng để tạo sơ đồ cắt',
+  })
+  optimizationStrategy: CutOptimizationStrategy
+
   @ApiProperty({ example: 2, description: 'Tổng số CÂY nguyên (5800mm) cần xuất kho của loại cây này' })
   totalStockBars: number
 
@@ -174,8 +182,7 @@ export class CutListPlanSummaryDto {
     type: Number,
     example: 24.14,
     description:
-      '% hao phí = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false) ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. ' +
-      'Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại nên waste của nó không tính là hao hụt, nhưng vẫn nằm trong tổng số cây ở mẫu số',
+      '% đoạn dư cuối cây = tổng offcutMm ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. Không bao gồm hao lưỡi cưa.',
   })
   wastePercentage: number
 
@@ -190,7 +197,7 @@ export class CutListPlanSummaryDto {
     type: Number,
     example: 0,
     description:
-      'Phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (mm), nhập khi dự án QUOTED hoặc sau khi chốt. 0 nếu chưa nhập hoặc cây tốt. Đã được trừ vào kết quả tối ưu',
+      'Phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (mm), lấy từ ProjectProfileTrim khi kiểm tra lúc dự án QUOTED. 0 nếu chưa nhập hoặc cây tốt. Đã được trừ vào kết quả tối ưu',
   })
   trimMm: number
 

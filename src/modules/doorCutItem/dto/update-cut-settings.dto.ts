@@ -2,16 +2,26 @@
  * update-cut-settings.dto.ts - CHỦ XƯỞNG CHỈNH LƯỠI CƯA / SỐ DƯ MONG MUỐN CỦA 1 LOẠI CÂY
  *
  * Áp dụng riêng cho loại cây (ruleId trên URL) của dự án đang QUOTED.
- * Gửi ít nhất 1 trong 2 field. Field không gửi thì giữ nguyên.
+ * Gửi ít nhất 1 field. Field không gửi thì giữ nguyên.
  */
 import { ApiPropertyOptional } from '@nestjs/swagger'
+import { CutOptimizationStrategy } from '@prisma/client'
 import { Type } from 'class-transformer'
-import { IsNumber, IsOptional, Max, Min } from 'class-validator'
+import { IsEnum, IsNumber, IsOptional, Max, Min } from 'class-validator'
 import { MAX_ALLOWANCE_MM } from '../../aluminum-profiles/dto/create-aluminum-profile.dto'
 
 export const MAX_KERF_MM = 10
 
 export class UpdateCutSettingsDto {
+  @ApiPropertyOptional({
+    enum: CutOptimizationStrategy,
+    example: CutOptimizationStrategy.MIN_STOCK_BARS,
+    description: 'Chiến lược tối ưu của riêng loại cây trên URL',
+  })
+  @IsOptional()
+  @IsEnum(CutOptimizationStrategy, { message: 'optimizationStrategy không hợp lệ' })
+  optimizationStrategy?: CutOptimizationStrategy
+
   @ApiPropertyOptional({
     example: 4,
     minimum: 0,
