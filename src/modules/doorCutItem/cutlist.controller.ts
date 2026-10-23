@@ -182,6 +182,7 @@ const SAMPLE_PREVIEW_TRIMMED = {
   ...SAMPLE_PLAN,
   id: null,
   isPreview: true,
+  isTrimInspected: true, // sau khi gọi /trim, loại cây này luôn được server đánh dấu đã kiểm tra
   trimMm: 50,
   createdAt: null,
   updatedAt: null,
@@ -612,8 +613,15 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **tr
 - Tài khoản role \`WORKSHOP_FABRICATOR\` và **được chủ xưởng giao dự án này** (\`assign-fabricator\`). Không được giao trả 403.
 - Nếu sau khi trừ phần hỏng mà có thanh dài hơn cây khả dụng thì trả 400 và **không lưu**.
 
+### Đánh dấu đã kiểm tra (server tự làm)
+Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`ProjectProfileTrim\`: \`isInspected = true\`, \`inspectedAt\` (thời điểm gọi) và \`inspectorId\` (lấy từ JWT) cho loại cây này,
+**kể cả khi \`trimMm = 0\`** (cây tốt). Áp dụng cho cả dự án \`QUOTED\` lẫn \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\`.
+- **FE KHÔNG gửi \`isInspected\`**: body chỉ nhận \`trimMm\` và \`note\`, gửi field lạ trả 400.
+- Kết quả hiện ở response với tên **\`isTrimInspected = true\`** (cột DB tên \`isInspected\`; \`GET /cut-list/inspection\` trả \`isInspected\` cho từng loại cây).
+- Chủ xưởng chỉ chốt sản xuất được khi mọi loại cây đều đã được đánh dấu như vậy (\`GET /cut-list/inspection\` trả \`completed = true\`).
+
 ### Response 200
-\`{ success: true, data: {...} }\`: sơ đồ cắt mới của loại cây (cùng cấu trúc API chi tiết), \`trimMm\` đã cập nhật.
+\`{ success: true, data: {...} }\`: sơ đồ cắt mới của loại cây (cùng cấu trúc API chi tiết), \`trimMm\` đã cập nhật và \`isTrimInspected = true\`.
     `,
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
