@@ -32,6 +32,7 @@ import {
 import { User, UserRole } from '@prisma/client'
 import { CutListService } from './cutlist.service'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
+import { MarkCutItemCompleteDto } from './dto/mark-cut-item-complete.dto'
 
 import { CutListPlanDetailEnvelopeDto, CutListPlanListEnvelopeDto } from './dto/cut-list-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -423,6 +424,39 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     return this.cutListService.findByProject(projectId)
   }
 
+  @Get('ready-for-assembly')
+  @Roles(UserRole.ON_SITE_INSTALLER, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[THỢ LẮP / CHỦ XƯỞNG] Lấy các thanh nhôm đã cắt để ráp theo từng bộ cửa',
+    description:
+      'Chỉ trả các DoorCutItem có isCut=true. Mỗi item gồm mã viết trên thanh (pieceLabel), vị trí, chiều dài, góc cắt, số lượng và thông tin bộ cửa. Thợ lắp chỉ xem được project được phân công; chủ xưởng được xem mọi project.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách thanh nhôm đã cắt, kèm thông tin cửa và vị trí lắp ráp' })
+  async getCutItemsForAssembly(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.getCutItemsForAssembly(projectId, user.id, user.role)
+  }
+
+  @Patch(':itemId/cut-status')
+  @Roles(UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: '[THỢ CẮT] Đánh dấu một mã thanh đã cắt xong',
+    description:
+      'Chỉ thợ cắt được phân công mới cập nhật được. Một DoorCutItem có thể đại diện nhiều thanh cùng pieceLabel; isCut=true đánh dấu toàn bộ quantity của dòng đó đã cắt. Chỉ cho đánh dấu hoàn tất, không hỗ trợ bỏ trạng thái.',
+  })
+  @ApiBody({ type: MarkCutItemCompleteDto, examples: { completed: { value: { isCut: true } } } })
+  @ApiResponse({ status: 200, description: 'Đã đánh dấu thanh/dòng thanh cắt xong' })
+  @ApiResponse({ status: 400, description: 'Project chưa ở giai đoạn sản xuất hoặc isCut không phải true' })
+  @ApiResponse({ status: 403, description: 'Thợ cắt không được phân công project' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy project hoặc item' })
+  async markCutItemComplete(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() _dto: MarkCutItemCompleteDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.markCutItemComplete(projectId, itemId, user.id)
+  }
+
   // -------------------------------------------------------------------------
   // GET /projects/:projectId/cut-list/inspection  -  Tình trạng kiểm tra cây nhôm của thợ cắt
   // -------------------------------------------------------------------------
@@ -730,7 +764,7 @@ Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /c
 Chỉ gửi field cần đổi, ít nhất một trong các field sau:
 - \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
 - \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
-- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây trước; \`MIN_SCRAP\` ưu tiên scrap thấp trước; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên số đầu mẩu tái sử dụng, sau đó tổng chiều dài đầu mẩu.
+- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây, rồi giảm đoạn dư lớn nhất; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên tỷ lệ cây đạt mức dư mong muốn, rồi chọn ít cây hơn và đoạn dư gần ngưỡng hơn.
 
 ### Lưu ý
 - Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.
