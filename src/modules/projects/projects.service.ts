@@ -53,10 +53,15 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const requiredStatus =
-      category === QcEvidenceCategory.CUTTING ? ProjectStatus.PRODUCTION_CONFIRMED : ProjectStatus.MANUFACTURING
-    if (project.status !== requiredStatus) {
-      throw new BadRequestException(`Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${requiredStatus}.`)
+    const allowedStatuses: ProjectStatus[] = [
+      ProjectStatus.QUOTED,
+      ProjectStatus.PRODUCTION_CONFIRMED,
+      ProjectStatus.MANUFACTURING,
+    ]
+    if (!allowedStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
+      )
     }
     return project
   }
