@@ -511,7 +511,7 @@ phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây
     summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Chi tiết sơ đồ cắt của 1 loại cây nhôm',
     description: `
 Thợ đứng máy cắt dùng API này để xem cây nào cắt những thanh nào. QC dùng để đối chiếu thanh đã cắt với sơ đồ.
-Dự án còn \`QUOTED\` thì trả bản xem trước (\`isPreview = true\`, \`id\`/\`createdAt\`/\`updatedAt\` = null).
+**Chỉ xem được sau khi chủ xưởng chốt sản xuất** (PRODUCTION_CONFIRMED trở đi). Dự án còn \`SURVEYING\`/\`QUOTED\` thì trả 400; lúc này chỉ dùng \`GET /cut-list\` (danh sách) để kiểm tra nhôm.
 
 ### Response 200
 \`{ success: true, data: {...} }\`. Gồm các field như API danh sách (\`profileCode\`, \`doorType\`, \`role\`,
@@ -543,8 +543,12 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
   })
   @ApiResponse({
     status: 400,
-    description: 'projectId hoặc ruleId không phải UUID hợp lệ',
-    schema: errorSchema(400, 'Validation failed (uuid is expected)', `${BASE_PATH}/abc`),
+    description: 'projectId hoặc ruleId không phải UUID hợp lệ, hoặc dự án chưa chốt sản xuất (còn SURVEYING / QUOTED)',
+    schema: errorSchema(
+      400,
+      'Chỉ xem được sơ đồ cắt chi tiết sau khi chủ xưởng chốt sản xuất',
+      `${BASE_PATH}/${SAMPLE_RULE_ID}`,
+    ),
   })
   @ApiForbiddenResponse({
     description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
