@@ -326,53 +326,40 @@ export class ProjectsController {
   @Post(':id/qc/glass')
   @Roles(UserRole.QC_INSPECTOR)
   @ApiOperation({
-    summary: '[QC] Kiểm tra kính giao về và cập nhật trạng thái đơn kính',
+    summary: '[QC] Duyệt kính giao về (đạt: glassItemIds; lỗi: failedGlasses kèm ảnh minh chứng)',
     description:
-      'QC có thể gửi một phần project trong mỗi lần gọi, chỉ gồm các bộ cửa có kính đang ORDERED cần kiểm tra ở lần đó; các bộ cửa không gửi không thay đổi trạng thái. Backend xác minh project đang MANUFACTURING, dự án đã chốt đơn kính, từng doorId có kính ORDERED (DoorGlassItem.status) và mỗi bộ cửa được gửi có đủ chính xác toàn bộ glassItemId của bộ đó từ GET /api/v1/glass-orders/projects/{projectId}. Kích thước chuẩn được lấy từ database, không nhận từ client. Các tấm kính của bộ chuyển DoorGlassItem.status ORDERED → DELIVERED khi mọi tấm kính trong bộ đạt. Nếu có tấm lỗi, cả bộ cửa giữ ORDERED; backend lưu số đo thực tế, lý do và object key ảnh B2 vào biên bản để SHOP_OWNER xem. Có thể QC lại các bộ ORDERED sau khi nhà cung cấp giao bù. Kính toàn project được xem là DELIVERED khi mọi tấm kính đều DELIVERED.',
+      'projectId nằm trên URL. Body gồm glassItemIds (tấm đạt) và/hoặc failedGlasses (tấm lỗi: glassItemId + failReason + evidenceKeys). Ảnh minh chứng upload trước bằng POST /projects/{id}/qc/evidence?category=glass để lấy object key. Backend xác minh project đang QUOTED, PRODUCTION_CONFIRMED hoặc MANUFACTURING; mọi glassItemId thuộc project và đang ORDERED (DoorGlassItem.status). Tấm đạt chuyển ORDERED → DELIVERED; tấm lỗi giữ ORDERED và được ghi vào biên bản QC (lý do + ảnh) để SHOP_OWNER xem qua GET /projects/{id}/qc/production-history. Có thể QC lại tấm lỗi sau khi nhà cung cấp giao bù. Kính toàn project được xem là DELIVERED khi mọi tấm đều DELIVERED.',
   })
   @ApiBody({
     type: SubmitGlassQcDto,
     examples: {
-      passed: {
-        summary: 'Một bộ cửa đạt kiểm tra kính',
+      approve: {
+        summary: 'Duyệt các tấm kính đạt',
         value: {
-          doors: [
+          glassItemIds: ['aa10c5fd-42db-4a12-b110-a9af887c1006', 'd00bb826-2404-43c0-9bc0-165dc4226aba'],
+        },
+      },
+      failed: {
+        summary: 'Có tấm kính lỗi (kèm ảnh minh chứng); tấm lỗi vẫn ORDERED',
+        value: {
+          failedGlasses: [
             {
-              doorId: 'e957e094-5eaf-416c-a986-d17ac193939d',
-              glasses: [
-                {
-                  glassItemId: 'aa10c5fd-42db-4a12-b110-a9af887c1006',
-                  actualWidthMm: 715,
-                  actualHeightMm: 2010,
-                  isPassed: true,
-                },
-                {
-                  glassItemId: 'd00bb826-2404-43c0-9bc0-165dc4226aba',
-                  actualWidthMm: 328,
-                  actualHeightMm: 1288,
-                  isPassed: true,
-                },
-              ],
+              glassItemId: '39701da8-013c-4dc7-bc63-cd8de8ab4375',
+              failReason: 'Kính bị trầy xước ở góc dưới bên trái',
+              evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
             },
           ],
         },
       },
-      failed: {
-        summary: 'Một bộ cửa chưa đạt; bộ đó tiếp tục ORDERED',
+      mixed: {
+        summary: 'Vừa có tấm đạt vừa có tấm lỗi',
         value: {
-          doors: [
+          glassItemIds: ['aa10c5fd-42db-4a12-b110-a9af887c1006'],
+          failedGlasses: [
             {
-              doorId: '2e7c539e-f43f-478c-b6b7-789045604c08',
-              glasses: [
-                {
-                  glassItemId: '39701da8-013c-4dc7-bc63-cd8de8ab4375',
-                  actualWidthMm: 723,
-                  actualHeightMm: 2010,
-                  isPassed: false,
-                  failReason: 'Chiều rộng lớn hơn kích thước đặt 8 mm',
-                  evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
-                },
-              ],
+              glassItemId: '39701da8-013c-4dc7-bc63-cd8de8ab4375',
+              failReason: 'Kính bị nứt cạnh',
+              evidenceKeys: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
             },
           ],
         },
@@ -382,9 +369,13 @@ export class ProjectsController {
   @ApiResponse({
     status: 200,
     description:
-      'Đã lưu QC từng bộ cửa; response trả status mới (DoorGlassItem.status) của từng tấm kính trong mỗi bộ cửa',
+      'Đã ghi nhận QC kính; trả passedDoors, failedDoors (kèm lý do/ảnh), remainingGlassCount và allGlassDelivered',
   })
-  @ApiResponse({ status: 400, description: 'Project chưa tới giai đoạn QC kính hoặc chưa chốt đơn kính' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Project chưa tới giai đoạn QC kính, tấm kính không thuộc project / không ORDERED, thiếu ảnh minh chứng cho tấm lỗi hoặc ảnh không thuộc project',
+  })
   async submitGlassQc(@Param('id') id: string, @Body() dto: SubmitGlassQcDto, @CurrentUser() user: User) {
     return this.projectsService.submitGlassQc(id, dto, user.id)
   }

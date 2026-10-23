@@ -1,90 +1,66 @@
-import { Type } from 'class-transformer'
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
+import { Type } from 'class-transformer'
 import {
   ArrayMinSize,
   ArrayUnique,
   IsArray,
-  IsBoolean,
   IsNotEmpty,
-  IsNumber,
+  IsOptional,
   IsString,
   IsUUID,
-  Min,
-  ValidateIf,
   ValidateNested,
 } from 'class-validator'
 
-export class GlassQcPaneDto {
+export class FailedGlassQcDto {
   @ApiProperty({
-    example: 'aa10c5fd-42db-4a12-b110-a9af887c1006',
-    description: 'ID tấm kính từ GET /api/v1/glass-orders/projects/{projectId}; backend dùng để xác minh đủ danh sách',
+    example: '39701da8-013c-4dc7-bc63-cd8de8ab4375',
+    description: 'ID tấm kính bị lỗi (DoorGlassItem.id, lấy từ GET /api/v1/glass-orders/projects/{projectId})',
   })
-  @IsUUID()
+  @IsUUID('all', { message: 'glassItemId phải là UUID hợp lệ' })
   glassItemId: string
 
-  @ApiProperty({ example: 715, minimum: 0, description: 'Chiều rộng đo thực tế của tấm kính (mm)' })
-  @IsNumber()
-  @Min(0)
-  actualWidthMm: number
-
-  @ApiProperty({ example: 2010, minimum: 0, description: 'Chiều cao đo thực tế của tấm kính (mm)' })
-  @IsNumber()
-  @Min(0)
-  actualHeightMm: number
-
-  @ApiProperty({ example: true, description: 'Kết luận QC của tấm kính sau khi đo và kiểm tra thực tế' })
-  @IsBoolean()
-  isPassed: boolean
-
-  @ApiPropertyOptional({ example: 'Rộng hơn kích thước đặt 8 mm; bắt buộc nếu tấm kính không đạt' })
-  @ValidateIf((pane: GlassQcPaneDto) => !pane.isPassed)
+  @ApiProperty({ example: 'Kính bị trầy xước ở góc dưới bên trái', description: 'Lý do tấm kính không đạt' })
   @IsString()
-  @IsNotEmpty()
-  failReason?: string
+  @IsNotEmpty({ message: 'failReason không được để trống' })
+  failReason: string
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     type: [String],
     example: ['projects/project-uuid/qc/glass/image-uuid.jpg'],
-    description: 'Object key trả về từ API upload B2; bắt buộc có ít nhất một key nếu tấm kính không đạt',
+    description:
+      'Object key ảnh minh chứng do POST /projects/{id}/qc/evidence?category=glass trả về; bắt buộc có ít nhất một key',
   })
-  @ValidateIf((pane: GlassQcPaneDto) => !pane.isPassed)
   @IsArray()
-  @ArrayMinSize(1)
+  @ArrayMinSize(1, { message: 'Phải có ít nhất một ảnh minh chứng cho tấm kính lỗi' })
   @IsNotEmpty({ each: true })
   @IsString({ each: true })
-  evidenceKeys?: string[]
-}
-
-export class GlassQcDoorDto {
-  @ApiProperty({
-    example: 'e957e094-5eaf-416c-a986-d17ac193939d',
-    description: 'ID bộ cửa trong project',
-  })
-  @IsUUID()
-  doorId: string
-
-  @ApiProperty({
-    type: [GlassQcPaneDto],
-    description: 'Kết quả QC của toàn bộ tấm kính thuộc bộ cửa này; backend đối chiếu đủ ID với danh sách luồng 2',
-  })
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayUnique((pane: GlassQcPaneDto) => pane.glassItemId)
-  @ValidateNested({ each: true })
-  @Type(() => GlassQcPaneDto)
-  glasses: GlassQcPaneDto[]
+  evidenceKeys: string[]
 }
 
 export class SubmitGlassQcDto {
-  @ApiProperty({
-    type: [GlassQcDoorDto],
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['aa10c5fd-42db-4a12-b110-a9af887c1006', 'd00bb826-2404-43c0-9bc0-165dc4226aba'],
     description:
-      'Có thể gửi một phần danh sách project, chỉ gồm các bộ cửa muốn QC ở lần gọi này. Với mỗi bộ cửa được gửi phải gửi đủ toàn bộ tấm kính của bộ đó. Bộ chỉ chuyển DELIVERED khi tất cả kính đạt; bộ không gửi hoặc có kính lỗi vẫn giữ ORDERED.',
+      'Danh sách ID tấm kính QC duyệt ĐẠT (lấy từ GET /api/v1/glass-orders/projects/{projectId} -> doors[].glasses[].id). Project lấy từ URL. Các tấm phải thuộc project và đang ORDERED; sau khi duyệt chuyển ORDERED -> DELIVERED.',
   })
+  @IsOptional()
+  @IsArray({ message: 'glassItemIds phải là một danh sách' })
+  @ArrayUnique({ message: 'glassItemIds không được chứa ID trùng lặp' })
+  @IsUUID('all', { each: true, message: 'Mỗi glassItemId phải là UUID hợp lệ' })
+  glassItemIds?: string[]
+
+  @ApiPropertyOptional({
+    type: [FailedGlassQcDto],
+    description:
+      'Danh sách tấm kính KHÔNG ĐẠT, mỗi tấm kèm lý do và ảnh minh chứng. Tấm lỗi giữ nguyên ORDERED và được ghi vào biên bản QC để chủ xưởng xem. Phải gửi ít nhất một trong hai: glassItemIds hoặc failedGlasses.',
+  })
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
-  @ArrayUnique((door: GlassQcDoorDto) => door.doorId)
+  @ArrayUnique((glass: FailedGlassQcDto) => glass.glassItemId, {
+    message: 'failedGlasses không được trùng glassItemId',
+  })
   @ValidateNested({ each: true })
-  @Type(() => GlassQcDoorDto)
-  doors: GlassQcDoorDto[]
+  @Type(() => FailedGlassQcDto)
+  failedGlasses?: FailedGlassQcDto[]
 }
