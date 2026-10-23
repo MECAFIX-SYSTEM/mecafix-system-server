@@ -29,6 +29,13 @@ import {
   isSurveyProjectComplete,
 } from '../doors/door-measurement.utils'
 
+/**
+ * Giao thợ cắt được từ QUOTED (thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây
+ * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
+ * Cũng là các trạng thái mà thợ cắt được tính là "đang bận" với dự án đó.
+ */
+const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.PRODUCTION_CONFIRMED]
+
 @Injectable()
 export class ProjectsService {
   constructor(
@@ -169,7 +176,7 @@ export class ProjectsService {
   }
 
   /**
-   * [Thợ đo] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
+   * [Thợ đo / Thợ cắt / Thợ lắp] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
    */
   async findMyAssignedProjects(userId: string, userRole: UserRole) {
     const assignmentFilter =
@@ -556,6 +563,8 @@ export class ProjectsService {
 
   /**
    * [CHỦ XƯỞNG] Giao một dự án cho một thợ cắt.
+   * Cho phép từ QUOTED (thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây
+   * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
     return this.prisma.$transaction(async (tx) => {
@@ -568,8 +577,8 @@ export class ProjectsService {
         throw new NotFoundException('Không tìm thấy hồ sơ công trình')
       }
 
-      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
-        throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái PRODUCTION_CONFIRMED.')
+      if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
+        throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.')
       }
 
       const fabricator = await tx.user.findFirst({
@@ -603,6 +612,7 @@ export class ProjectsService {
           metaData: {
             fabricatorId: fabricator.id,
             fabricatorName: fabricator.fullName,
+            projectStatus: project.status,
           },
         },
       })
@@ -1382,6 +1392,7 @@ export class ProjectsService {
 
   /**
    * Chủ xưởng xem tình trạng phân công của các thợ cắt đang hoạt động.
+   * Thợ cắt được xem là bận khi còn dự án ở QUOTED (đang kiểm tra cây nhôm) hoặc PRODUCTION_CONFIRMED (đang cắt).
    */
   async findAvailableFabricators() {
     const fabricators = await this.prisma.user.findMany({
@@ -1395,7 +1406,7 @@ export class ProjectsService {
         phone: true,
         role: true,
         fabricationProjects: {
-          where: { status: ProjectStatus.PRODUCTION_CONFIRMED },
+          where: { status: { in: FABRICATOR_ASSIGNABLE_STATUSES } },
           select: {
             id: true,
             code: true,

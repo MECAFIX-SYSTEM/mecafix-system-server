@@ -137,6 +137,22 @@ export class CutListPlanSummaryDto {
   supportedSwing: string | null
 
   @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 5800,
+    description:
+      'Chiều dài cây nguyên của loại cây này (mm). Thợ cắt dùng khi kiểm tra kho để biết cây dài bao nhiêu. null nếu loại cây đã bị xóa khỏi danh mục',
+  })
+  standardLengthMm: number | null
+
+  @ApiProperty({
+    example: true,
+    description:
+      'true = thợ cắt đã kiểm tra loại cây này (đã nhập trimMm hoặc đã bấm "kiểm tra xong", kể cả trimMm = 0). false = chưa kiểm tra',
+  })
+  isTrimInspected: boolean
+
+  @ApiProperty({
     example: 6,
     description: 'Tổng số THANH cần cắt của loại cây này trong dự án (đã cộng quantity của từng chi tiết)',
   })
@@ -173,7 +189,8 @@ export class CutListPlanSummaryDto {
   @ApiProperty({
     type: Number,
     example: 0,
-    description: 'Phần méo thợ cắt đã nhập cho loại cây này (mm). 0 nếu chưa nhập hoặc cây thẳng',
+    description:
+      'Phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (mm), nhập khi dự án QUOTED hoặc sau khi chốt. 0 nếu chưa nhập hoặc cây tốt. Đã được trừ vào kết quả tối ưu',
   })
   trimMm: number
 

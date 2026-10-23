@@ -395,6 +395,24 @@ model GlassOrder {
   @@index([projectId])
 }
 
+// bảng cho thợ cắt kiểm tra phần nhôm bị hỏng trước khi cắt s
+model ProjectProfileTrim {
+  id          String    @id @default(uuid())
+  projectId   String // Trỏ logic về Project.id
+  ruleId      String // Trỏ logic về ProfileProductionRule.id
+  profileCode String // Mã cây nhôm: "C3303"
+  trimMm      Decimal   @default(0) @db.Decimal(6, 2) // Phần hỏng đã gọt bỏ ở đầu cây (mm). 0 = cây tốt
+  note        String?   @db.Text // Ghi chú tình trạng hỏng
+  isInspected Boolean   @default(false) // Thợ cắt đã kiểm tra loại cây này (kể cả trimMm = 0)
+  inspectedAt DateTime? // Thời điểm kiểm tra
+  inspectorId String // Trỏ logic về User.id (thợ cắt, lấy từ JWT)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([projectId, ruleId])
+  @@index([projectId])
+}
+
 model AuditLog {
   id           String   @id @default(uuid())
   userId       String
