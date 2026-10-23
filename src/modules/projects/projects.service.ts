@@ -14,9 +14,10 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
-import { AluminumSystem, GlassOrderStatus, GlassType, ProjectStatus, QcStage, UserRole } from '@prisma/client'
+import { AluminumSystem, GlassOrderStatus, GlassType, Prisma, ProjectStatus, QcStage, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import {
@@ -881,210 +882,213 @@ export class ProjectsService {
   }
 
   /**
-   * QC kiểm tra kính theo từng bộ cửa; chỉ bộ đạt mới được chuyển sang DELIVERED.
+   * QC kiểm tra kính theo từng bộ cửa. Trạng thái lấy từ DoorGlassItem.status.
+   * Bộ đạt: toàn bộ tấm ORDERED của bộ chuyển sang DELIVERED. Bộ lỗi giữ ORDERED.
    */
-  // async submitGlassQc(id: string, dto: SubmitGlassQcDto, inspectorId: string) {
-  //   const evidenceKeys = dto.doors.flatMap((door) => door.glasses.flatMap((glass) => glass.evidenceKeys ?? []))
-  //   await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.GLASS, evidenceKeys)
+  async submitGlassQc(id: string, dto: SubmitGlassQcDto, inspectorId: string) {
+    const evidenceKeys = dto.doors.flatMap((door) => door.glasses.flatMap((glass) => glass.evidenceKeys ?? []))
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.GLASS, evidenceKeys)
 
-  //   return this.prisma.$transaction(async (tx) => {
-  //     const project = await tx.project.findUnique({
-  //       where: { id },
-  //       select: { id: true, code: true, status: true },
-  //     })
-  //     if (!project) {
-  //       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-  //     }
-  //     if (project.status !== ProjectStatus.MANUFACTURING) {
-  //       throw new BadRequestException('Chỉ được QC kính khi project đang ở trạng thái MANUFACTURING.')
-  //     }
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: { id: true, code: true, status: true },
+      })
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ được QC kính khi project đang ở trạng thái MANUFACTURING.')
+      }
 
-  //     const [glassOrder, projectDoors] = await Promise.all([
-  //       tx.glassOrder.findUnique({
-  //         where: { projectId: id },
-  //         select: { id: true, status: true },
-  //       }),
-  //       tx.door.findMany({
-  //         where: { projectId: id },
-  //         select: { id: true, code: true, glassStatus: true },
-  //         orderBy: { code: 'asc' },
-  //       }),
-  //     ])
-  //     if (!glassOrder || glassOrder.status !== GlassOrderStatus.ORDERED) {
-  //       throw new BadRequestException('Đơn kính của project chưa ở trạng thái ORDERED.')
-  //     }
+      const [glassOrder, projectDoors, orderedItems] = await Promise.all([
+        tx.glassOrder.findUnique({ where: { projectId: id }, select: { id: true } }),
+        tx.door.findMany({ where: { projectId: id }, select: { id: true, code: true }, orderBy: { code: 'asc' } }),
+        tx.doorGlassItem.findMany({
+          where: { projectId: id, status: GlassOrderStatus.ORDERED, quantity: { gt: 0 } },
+          select: {
+            id: true,
+            doorId: true,
+            glassLabel: true,
+            componentPosition: true,
+            glassType: true,
+            widthMm: true,
+            heightMm: true,
+            quantity: true,
+          },
+        }),
+      ])
+      if (!glassOrder) {
+        throw new BadRequestException('Dự án chưa chốt đơn kính.')
+      }
+      if (orderedItems.length === 0) {
+        throw new BadRequestException('Project không còn tấm kính nào đang chờ QC (ORDERED).')
+      }
 
-  //     const orderedDoors = projectDoors.filter((door) => door.glassStatus === GlassOrderStatus.ORDERED)
-  //     const submittedDoorIds = dto.doors.map((door) => door.doorId)
-  //     if (orderedDoors.length === 0) {
-  //       throw new BadRequestException('Project không còn bộ cửa nào đang chờ QC kính.')
-  //     }
+      const expectedItemsByDoor = new Map<string, typeof orderedItems>()
+      for (const item of orderedItems) {
+        const items = expectedItemsByDoor.get(item.doorId) ?? []
+        items.push(item)
+        expectedItemsByDoor.set(item.doorId, items)
+      }
 
-  //     const orderedDoorIds = new Set(orderedDoors.map((door) => door.id))
-  //     const invalidDoorIds = submittedDoorIds.filter((doorId) => !orderedDoorIds.has(doorId))
-  //     if (invalidDoorIds.length > 0) {
-  //       throw new BadRequestException(
-  //         `Các bộ cửa sau không thuộc project hoặc không còn ở trạng thái ORDERED: ${invalidDoorIds.join(', ')}`,
-  //       )
-  //     }
+      const invalidDoorIds = dto.doors.map((door) => door.doorId).filter((doorId) => !expectedItemsByDoor.has(doorId))
+      if (invalidDoorIds.length > 0) {
+        throw new BadRequestException(
+          `Các bộ cửa sau không thuộc project hoặc không còn kính ở trạng thái ORDERED: ${invalidDoorIds.join(', ')}`,
+        )
+      }
 
-  //     const expectedGlassItems = await tx.doorGlassItem.findMany({
-  //       where: {
-  //         projectId: id,
-  //         doorId: { in: submittedDoorIds },
-  //         quantity: { gt: 0 },
-  //       },
-  //       select: {
-  //         id: true,
-  //         doorId: true,
-  //         glassLabel: true,
-  //         componentPosition: true,
-  //         glassType: true,
-  //         widthMm: true,
-  //         heightMm: true,
-  //         quantity: true,
-  //       },
-  //     })
-  //     const expectedItemsByDoor = new Map<string, typeof expectedGlassItems>()
-  //     for (const item of expectedGlassItems) {
-  //       const items = expectedItemsByDoor.get(item.doorId) ?? []
-  //       items.push(item)
-  //       expectedItemsByDoor.set(item.doorId, items)
-  //     }
+      const doorById = new Map(projectDoors.map((door) => [door.id, door]))
+      const qcTicketIds: string[] = []
+      const doorResults: {
+        doorId: string
+        doorCode: string
+        isPassed: boolean
+        qcTicketId: string
+        glasses: { glassItemId: string; status: GlassOrderStatus }[]
+      }[] = []
 
-  //     const doorById = new Map(orderedDoors.map((door) => [door.id, door]))
-  //     const qcTicketIds: string[] = []
-  //     const doorResults: {
-  //       doorId: string
-  //       doorCode: string
-  //       glassStatus: GlassOrderStatus
-  //       isPassed: boolean
-  //       qcTicketId: string
-  //     }[] = []
+      for (const submittedDoor of dto.doors) {
+        const door = doorById.get(submittedDoor.doorId)
+        const expectedItems = expectedItemsByDoor.get(submittedDoor.doorId) ?? []
+        if (!door || expectedItems.length === 0) {
+          throw new BadRequestException(`Bộ cửa ${submittedDoor.doorId} không thuộc danh sách đang chờ QC.`)
+        }
 
-  //     for (const submittedDoor of dto.doors) {
-  //       const door = doorById.get(submittedDoor.doorId)
-  //       if (!door) {
-  //         throw new BadRequestException(`Bộ cửa ${submittedDoor.doorId} không thuộc danh sách đang chờ QC.`)
-  //       }
-  //       const expectedItems = expectedItemsByDoor.get(door.id) ?? []
-  //       const submittedItemIds = submittedDoor.glasses.map((glass) => glass.glassItemId)
-  //       if (
-  //         expectedItems.length === 0 ||
-  //         submittedItemIds.length !== expectedItems.length ||
-  //         expectedItems.some((item) => !submittedItemIds.includes(item.id))
-  //       ) {
-  //         throw new BadRequestException(
-  //           `Danh sách kính gửi lên của bộ cửa ${door.code} không khớp đầy đủ với danh sách kính đã đặt.`,
-  //         )
-  //       }
+        const submittedItemIds = submittedDoor.glasses.map((glass) => glass.glassItemId)
+        if (
+          submittedItemIds.length !== expectedItems.length ||
+          expectedItems.some((item) => !submittedItemIds.includes(item.id))
+        ) {
+          throw new BadRequestException(
+            `Danh sách kính gửi lên của bộ cửa ${door.code} không khớp đầy đủ với danh sách kính đã đặt.`,
+          )
+        }
 
-  //       const expectedItemById = new Map(expectedItems.map((item) => [item.id, item]))
-  //       const checkItems: Prisma.InputJsonObject = {
-  //         glasses: submittedDoor.glasses.map((glass): Prisma.InputJsonObject => {
-  //           const expected = expectedItemById.get(glass.glassItemId)
-  //           if (!expected) {
-  //             throw new BadRequestException(`Tấm kính ${glass.glassItemId} không thuộc bộ cửa ${door.code}.`)
-  //           }
-  //           return {
-  //             glassItemId: expected.id,
-  //             glassLabel: expected.glassLabel,
-  //             position: expected.componentPosition ?? 'SINGLE',
-  //             glassType: expected.glassType,
-  //             quantity: expected.quantity,
-  //             expectedWidthMm: Number(expected.widthMm),
-  //             expectedHeightMm: Number(expected.heightMm),
-  //             actualWidthMm: glass.actualWidthMm,
-  //             actualHeightMm: glass.actualHeightMm,
-  //             isPassed: glass.isPassed,
-  //             ...(glass.failReason !== undefined ? { failReason: glass.failReason } : {}),
-  //             evidenceKeys: glass.evidenceKeys ?? [],
-  //           }
-  //         }),
-  //       }
-  //       const isDoorPassed = submittedDoor.glasses.every((glass) => glass.isPassed)
-  //       const failReason = isDoorPassed
-  //         ? null
-  //         : submittedDoor.glasses
-  //             .filter((glass) => !glass.isPassed)
-  //             .map((glass) => {
-  //               const expected = expectedItemById.get(glass.glassItemId)
-  //               return `${expected?.glassLabel ?? glass.glassItemId}: ${glass.failReason}`
-  //             })
-  //             .join('; ')
-  //       const doorEvidenceKeys = submittedDoor.glasses.flatMap((glass) => glass.evidenceKeys ?? [])
-  //       const ticket = await tx.qcTicket.create({
-  //         data: {
-  //           projectId: id,
-  //           doorId: door.id,
-  //           inspectorId,
-  //           stage: QcStage.GLASS_INSPECTION,
-  //           isPassed: isDoorPassed,
-  //           failReason,
-  //           checkItems,
-  //           evidenceImages: doorEvidenceKeys,
-  //         },
-  //       })
-  //       qcTicketIds.push(ticket.id)
+        const expectedItemById = new Map(expectedItems.map((item) => [item.id, item]))
+        const checkItems: Prisma.InputJsonObject = {
+          glasses: submittedDoor.glasses.map((glass): Prisma.InputJsonObject => {
+            const expected = expectedItemById.get(glass.glassItemId)
+            if (!expected) {
+              throw new BadRequestException(`Tấm kính ${glass.glassItemId} không thuộc bộ cửa ${door.code}.`)
+            }
+            return {
+              glassItemId: expected.id,
+              glassLabel: expected.glassLabel,
+              position: expected.componentPosition ?? 'SINGLE',
+              glassType: expected.glassType,
+              quantity: expected.quantity,
+              expectedWidthMm: Number(expected.widthMm),
+              expectedHeightMm: Number(expected.heightMm),
+              actualWidthMm: glass.actualWidthMm,
+              actualHeightMm: glass.actualHeightMm,
+              isPassed: glass.isPassed,
+              ...(glass.failReason !== undefined ? { failReason: glass.failReason } : {}),
+              evidenceKeys: glass.evidenceKeys ?? [],
+            }
+          }),
+        }
+        const isDoorPassed = submittedDoor.glasses.every((glass) => glass.isPassed)
+        const failReason = isDoorPassed
+          ? null
+          : submittedDoor.glasses
+              .filter((glass) => !glass.isPassed)
+              .map((glass) => {
+                const expected = expectedItemById.get(glass.glassItemId)
+                return `${expected?.glassLabel ?? glass.glassItemId}: ${glass.failReason}`
+              })
+              .join('; ')
+        const doorEvidenceKeys = submittedDoor.glasses.flatMap((glass) => glass.evidenceKeys ?? [])
+        const ticket = await tx.qcTicket.create({
+          data: {
+            projectId: id,
+            doorId: door.id,
+            inspectorId,
+            stage: QcStage.GLASS_INSPECTION,
+            isPassed: isDoorPassed,
+            failReason,
+            checkItems,
+            evidenceImages: doorEvidenceKeys,
+          },
+        })
+        qcTicketIds.push(ticket.id)
 
-  //       let nextDoorStatus: GlassOrderStatus = GlassOrderStatus.ORDERED
-  //       if (isDoorPassed) {
-  //         const updateResult = await tx.door.updateMany({
-  //           where: { id: door.id, projectId: id, glassStatus: GlassOrderStatus.ORDERED },
-  //           data: { glassStatus: GlassOrderStatus.DELIVERED },
-  //         })
-  //         if (updateResult.count !== 1) {
-  //           throw new BadRequestException(`Trạng thái kính của bộ cửa ${door.code} vừa thay đổi; hãy tải lại.`)
-  //         }
-  //         nextDoorStatus = GlassOrderStatus.DELIVERED
-  //       }
+        let nextGlassStatus: GlassOrderStatus = GlassOrderStatus.ORDERED
+        if (isDoorPassed) {
+          // Bộ đạt: mọi tấm ORDERED của bộ chuyển sang DELIVERED
+          const updateResult = await tx.doorGlassItem.updateMany({
+            where: {
+              id: { in: expectedItems.map((item) => item.id) },
+              projectId: id,
+              status: GlassOrderStatus.ORDERED,
+            },
+            data: { status: GlassOrderStatus.DELIVERED },
+          })
+          if (updateResult.count !== expectedItems.length) {
+            throw new BadRequestException(`Trạng thái kính của bộ cửa ${door.code} vừa thay đổi; hãy tải lại.`)
+          }
+          nextGlassStatus = GlassOrderStatus.DELIVERED
+        }
 
-  //       doorResults.push({
-  //         doorId: door.id,
-  //         doorCode: door.code,
-  //         glassStatus: nextDoorStatus,
-  //         isPassed: isDoorPassed,
-  //         qcTicketId: ticket.id,
-  //       })
-  //     }
+        doorResults.push({
+          doorId: door.id,
+          doorCode: door.code,
+          isPassed: isDoorPassed,
+          qcTicketId: ticket.id,
+          glasses: expectedItems.map((item) => ({ glassItemId: item.id, status: nextGlassStatus })),
+        })
+      }
 
-  //     const remainingOrderedDoors = projectDoors.filter((door) => {
-  //       const result = doorResults.find((item) => item.doorId === door.id)
-  //       return (result?.glassStatus ?? door.glassStatus) !== GlassOrderStatus.DELIVERED
-  //     })
-  //     const allDoorsDelivered = projectDoors.length > 0 && remainingOrderedDoors.length === 0
-  //     const updatedGlassOrder = allDoorsDelivered
-  //       ? await tx.glassOrder.update({
-  //           where: { id: glassOrder.id, status: GlassOrderStatus.ORDERED },
-  //           data: { status: GlassOrderStatus.DELIVERED },
-  //         })
-  //       : glassOrder
+      // Toàn dự án DELIVERED khi mọi bộ cửa có kính và không còn tấm nào khác DELIVERED
+      const [notDeliveredCount, doorsWithGlass] = await Promise.all([
+        tx.doorGlassItem.count({ where: { projectId: id, status: { not: GlassOrderStatus.DELIVERED } } }),
+        tx.doorGlassItem.findMany({ where: { projectId: id }, select: { doorId: true }, distinct: ['doorId'] }),
+      ])
+      const allDoorsDelivered =
+        projectDoors.length > 0 && notDeliveredCount === 0 && doorsWithGlass.length === projectDoors.length
 
-  //     await tx.auditLog.create({
-  //       data: {
-  //         userId: inspectorId,
-  //         action: allDoorsDelivered ? 'QC_ALL_PROJECT_GLASS_ACCEPTED' : 'QC_PROJECT_GLASS_INSPECTED',
-  //         targetEntity: 'Project',
-  //         targetId: id,
-  //         metaData: {
-  //           projectCode: project.code,
-  //           glassOrderId: glassOrder.id,
-  //           glassOrderStatus: updatedGlassOrder.status,
-  //           doors: doorResults,
-  //         },
-  //       },
-  //     })
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: allDoorsDelivered ? 'QC_ALL_PROJECT_GLASS_ACCEPTED' : 'QC_PROJECT_GLASS_INSPECTED',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            projectCode: project.code,
+            glassOrderId: glassOrder.id,
+            allGlassDelivered: allDoorsDelivered,
+            doors: doorResults,
+          },
+        },
+      })
 
-  //     return {
-  //       message: allDoorsDelivered
-  //         ? 'Tất cả bộ cửa đã được QC kính đạt; trạng thái kính từng bộ và đơn kính đã chuyển sang DELIVERED.'
-  //         : 'Đã ghi nhận QC theo từng bộ cửa; bộ đạt chuyển DELIVERED, bộ chưa đạt vẫn ORDERED kèm minh chứng để chủ xưởng xử lý.',
-  //       doors: doorResults,
-  //       glassOrder: updatedGlassOrder,
-  //       qcTicketIds,
-  //     }
-  //   })
-  // }
+      return {
+        message: allDoorsDelivered
+          ? 'Tất cả bộ cửa đã được QC kính đạt; toàn bộ tấm kính đã chuyển sang DELIVERED.'
+          : 'Đã ghi nhận QC theo từng bộ cửa; bộ đạt chuyển DELIVERED, bộ chưa đạt vẫn ORDERED kèm minh chứng để chủ xưởng xử lý.',
+        doors: doorResults,
+        qcTicketIds,
+      }
+    })
+  }
+
+  /**
+   * Chỉ cho sang READY_TO_SHIP khi có kính và mọi tấm kính (DoorGlassItem.status) đã DELIVERED.
+   */
+  private async assertGlassDelivered(db: Prisma.TransactionClient, projectId: string) {
+    const [totalGlass, undeliveredGlass] = await Promise.all([
+      db.doorGlassItem.count({ where: { projectId } }),
+      db.doorGlassItem.count({ where: { projectId, status: { not: GlassOrderStatus.DELIVERED } } }),
+    ])
+
+    if (totalGlass === 0) {
+      throw new BadRequestException('Dự án chưa có kính nào được đặt.')
+    }
+    if (undeliveredGlass > 0) {
+      throw new BadRequestException(`Còn ${undeliveredGlass} tấm kính chưa DELIVERED, chưa thể chuyển READY_TO_SHIP.`)
+    }
+  }
 
   /**
    * Chuyển project sang READY_TO_SHIP sau khi QC khung và toàn bộ kính đều đạt.
@@ -1102,30 +1106,16 @@ export class ProjectsService {
         throw new BadRequestException('Chỉ chuyển READY_TO_SHIP khi project đang ở trạng thái MANUFACTURING.')
       }
 
-      const [frameInspection, undeliveredDoorCount, glassOrder] = await Promise.all([
-        tx.qcTicket.findFirst({
-          where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
-          orderBy: { createdAt: 'desc' },
-          select: { isPassed: true },
-        }),
-        tx.door.count({
-          where: { projectId: id, glassStatus: { not: GlassOrderStatus.DELIVERED } },
-        }),
-        tx.glassOrder.findUnique({
-          where: { projectId: id },
-          select: { status: true },
-        }),
-      ])
+      const frameInspection = await tx.qcTicket.findFirst({
+        where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
+        orderBy: { createdAt: 'desc' },
+        select: { isPassed: true },
+      })
 
       if (!frameInspection?.isPassed) {
         throw new BadRequestException('Khung chưa có kết quả QC gần nhất là đạt; cần kiểm tra/sửa lại trước.')
       }
-      if (undeliveredDoorCount > 0) {
-        throw new BadRequestException('Còn bộ cửa có kính chưa được QC đạt và chuyển sang DELIVERED.')
-      }
-      if (!glassOrder || glassOrder.status !== GlassOrderStatus.DELIVERED) {
-        throw new BadRequestException('Đơn kính chưa được QC đạt và chuyển sang DELIVERED.')
-      }
+      await this.assertGlassDelivered(tx, id)
 
       const transition = await tx.project.updateMany({
         where: { id, status: ProjectStatus.MANUFACTURING },
@@ -1176,7 +1166,7 @@ export class ProjectsService {
       }),
       this.prisma.glassOrder.findUnique({
         where: { projectId: id },
-        select: { id: true, status: true, updatedAt: true },
+        select: { id: true, updatedAt: true },
       }),
     ])
 
@@ -1227,29 +1217,15 @@ export class ProjectsService {
     }
 
     if (nextStatus === ProjectStatus.READY_TO_SHIP) {
-      const [latestFrameInspection, undeliveredDoorCount, glassOrder] = await Promise.all([
-        this.prisma.qcTicket.findFirst({
-          where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
-          orderBy: { createdAt: 'desc' },
-          select: { isPassed: true },
-        }),
-        this.prisma.door.count({
-          where: { projectId: id, glassStatus: { not: GlassOrderStatus.DELIVERED } },
-        }),
-        this.prisma.glassOrder.findUnique({
-          where: { projectId: id },
-          select: { status: true },
-        }),
-      ])
+      const latestFrameInspection = await this.prisma.qcTicket.findFirst({
+        where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
+        orderBy: { createdAt: 'desc' },
+        select: { isPassed: true },
+      })
       if (!latestFrameInspection?.isPassed) {
         throw new BadRequestException('QC khung chưa có kết quả kiểm tra gần nhất là đạt.')
       }
-      if (undeliveredDoorCount > 0) {
-        throw new BadRequestException('Còn bộ cửa có kính chưa được QC đạt và chuyển sang DELIVERED.')
-      }
-      if (!glassOrder || glassOrder.status !== GlassOrderStatus.DELIVERED) {
-        throw new BadRequestException('Đơn kính chưa được QC đạt và chuyển sang DELIVERED.')
-      }
+      await this.assertGlassDelivered(this.prisma, id)
     }
 
     // 3. Chốt chặn QC Hiện trường: Phải có biên bản QC hiện trường ĐẠT trước khi chuyển sang QC_PASSED

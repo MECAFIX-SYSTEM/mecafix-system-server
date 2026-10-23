@@ -20,7 +20,7 @@ export class GlassController {
   @ApiOperation({
     summary: 'Số đo & số lượng kính của tất cả bộ cửa trong dự án, kèm trạng thái đặt từng bộ',
     description:
-      'Mỗi bộ cửa có `isOrdered` / `glassStatus` (PENDING / ORDERED / DELIVERED) và `glasses[]` gồm id, mã tem, vị trí, loại kính, rộng/cao (mm), số lượng. `quantity = 0` nghĩa là chưa nhập. Dùng để FE xuất Excel. **SHOP_OWNER xem tất cả trạng thái; QC_INSPECTOR chỉ nhận các bộ cửa có glassStatus = ORDERED hoặc DELIVERED.**',
+      'Trạng thái lấy từ `DoorGlassItem.status` (PENDING / ORDERED / DELIVERED). Mỗi bộ cửa có `glasses[]` gồm id, mã tem, vị trí, loại kính, status, rộng/cao (mm), số lượng. `quantity = 0` nghĩa là chưa nhập. Dùng để FE xuất Excel. **SHOP_OWNER xem tất cả trạng thái; QC_INSPECTOR chỉ nhận các tấm kính có status = ORDERED hoặc DELIVERED.**',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách kính thành công' })
   getProjectGlass(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
@@ -32,7 +32,7 @@ export class GlassController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Cập nhật số lượng kính cho 1 bộ cửa',
     description:
-      'Gửi `glasses: [{ glassItemId, quantity }]` cho các tấm kính của bộ cửa. Khi mọi tấm kính của bộ có số lượng >= 1 thì bộ cửa chuyển sang đã đặt. Khi tất cả bộ cửa của dự án đã đặt, đơn kính của dự án tự chuyển PENDING -> ORDERED và bị khóa.',
+      'Gửi `glasses: [{ glassItemId, quantity }]` cho các tấm kính của bộ cửa. Khi mọi tấm kính của bộ có số lượng >= 1 thì các tấm của bộ chuyển DoorGlassItem.status PENDING -> ORDERED và bị khóa. Khi tất cả bộ cửa của dự án đã ORDERED, hệ thống ghi snapshot đơn kính của dự án.',
   })
   @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
   updateDoorQuantities(

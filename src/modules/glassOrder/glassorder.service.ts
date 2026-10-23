@@ -11,7 +11,6 @@ const DOOR_SELECT = {
   glassWidthTheory: true,
   glassHeightTheory: true,
   componentMeasurements: true,
-  glassStatus: true,
 } satisfies Prisma.DoorSelect
 
 type DoorRow = Prisma.DoorGetPayload<{ select: typeof DOOR_SELECT }>
@@ -64,21 +63,17 @@ export class GlassService {
 
   /**
    * Danh sách kích thước + số lượng kính theo từng bộ cửa (FE dùng để xuất Excel).
-   * - SHOP_OWNER: xem tất cả trạng thái (PENDING, ORDERED, DELIVERED).
-   * - QC_INSPECTOR: chỉ xem bộ cửa ORDERED và DELIVERED (chỉ đọc, không đồng bộ dữ liệu).
+   * Trạng thái lấy từ DoorGlassItem.status.
+   * - SHOP_OWNER: xem tất cả trạng thái (PENDING, ORDERED, DELIVERED), có đồng bộ kích thước.
+   * - QC_INSPECTOR: chỉ xem tấm kính ORDERED và DELIVERED, chỉ đọc (không ghi DB).
    */
   async getProjectGlass(projectId: string, role?: UserRole) {
     const project = await this.assertProjectReady(projectId)
     const isQc = role === UserRole.QC_INSPECTOR
 
-    // Còn bộ cửa PENDING thì mới đồng bộ. Bộ cửa đã ORDERED/DELIVERED là dữ liệu đã chốt, không đụng tới.
     // QC chỉ xem dữ liệu đã chốt nên không kích hoạt đồng bộ ghi vào DB.
     if (!isQc) {
-      const doorStatuses = await this.prisma.door.findMany({ where: { projectId }, select: { glassStatus: true } })
-      const needSync = doorStatuses.length === 0 || doorStatuses.some((d) => d.glassStatus === GlassOrderStatus.PENDING)
-      if (needSync) {
-        await this.prisma.$transaction((tx) => this.syncItems(tx, projectId))
-      }
+      await this.prisma.$transaction((tx) => this.syncItems(tx, projectId))
     }
 
     return this.buildView(project, { hidePending: isQc })
@@ -115,15 +110,21 @@ export class GlassService {
     const project = await this.assertProjectReady(projectId)
 
     const outcome = await this.prisma.$transaction(async (tx) => {
-      // Validate theo trạng thái của CHÍNH bộ cửa này (Door.glassStatus), không dựa vào đơn của dự án
-      const door = await tx.door.findUnique({ where: { id: doorId }, select: { code: true, glassStatus: true } })
+      const door = await tx.door.findUnique({ where: { id: doorId }, select: { code: true } })
       if (!door) throw new NotFoundException('Không tìm thấy bộ cửa')
-      if (door.glassStatus !== GlassOrderStatus.PENDING) {
+
+      // Bộ cửa đã có tấm kính ORDERED/DELIVERED (DoorGlassItem.status) thì khóa
+      const locked = await tx.doorGlassItem.findFirst({
+        where: { projectId, doorId, status: { not: GlassOrderStatus.PENDING } },
+        select: { status: true },
+      })
+      if (locked) {
         throw new ConflictException(
-          `Bộ cửa ${door.code} đã ở trạng thái ${door.glassStatus}, không thể thay đổi số lượng kính nữa`,
+          `Bộ cửa ${door.code} đã ở trạng thái ${locked.status}, không thể thay đổi số lượng kính nữa`,
         )
       }
 
+      // Đồng bộ kích thước mới nhất trước khi cập nhật số lượng
       await this.syncItems(tx, projectId)
 
       const current = await tx.doorGlassItem.findMany({ where: { projectId, doorId } })
@@ -139,20 +140,32 @@ export class GlassService {
         await tx.doorGlassItem.update({ where: { id: u.glassItemId }, data: { quantity: u.quantity } })
       }
 
-      // Bộ cửa nhập đủ số lượng -> Door.glassStatus = ORDERED (ghi vào DB)
-      await this.refreshDoorStatuses(tx, projectId)
+      // Tất cả tấm kính của bộ cửa đã có số lượng -> cả bộ chuyển PENDING -> ORDERED
+      const afterUpdate = await tx.doorGlassItem.findMany({
+        where: { projectId, doorId },
+        select: { quantity: true },
+      })
+      const doorFilled = afterUpdate.length > 0 && afterUpdate.every((i) => i.quantity > 0)
+      if (doorFilled) {
+        await tx.doorGlassItem.updateMany({
+          where: { projectId, doorId, status: GlassOrderStatus.PENDING },
+          data: { status: GlassOrderStatus.ORDERED },
+        })
+      }
 
-      // Đọc lại trạng thái từng bộ cửa từ DB: tất cả bộ không còn PENDING thì chốt đơn kính của dự án
-      const doorStatuses = await tx.door.findMany({ where: { projectId }, select: { glassStatus: true } })
-      const isComplete =
-        doorStatuses.length > 0 && doorStatuses.every((d) => d.glassStatus !== GlassOrderStatus.PENDING)
-
-      if (isComplete) {
-        const items = await tx.doorGlassItem.findMany({
+      // Toàn dự án: mọi bộ cửa đã có kính và không còn tấm PENDING -> chốt snapshot đơn kính
+      const [doorCount, items] = await Promise.all([
+        tx.door.count({ where: { projectId } }),
+        tx.doorGlassItem.findMany({
           where: { projectId },
           orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }],
-        })
+        }),
+      ])
+      const doorsWithItems = new Set(items.map((i) => i.doorId)).size
+      const isComplete =
+        doorCount > 0 && doorsWithItems === doorCount && items.every((i) => i.status !== GlassOrderStatus.PENDING)
 
+      if (isComplete) {
         const totalArea = items.reduce(
           (sum, i) => sum + (Number(i.widthMm) * Number(i.heightMm) * i.quantity) / 1_000_000,
           0,
@@ -170,23 +183,14 @@ export class GlassService {
           quantity: i.quantity,
         }))
 
-        await tx.glassOrder.update({
+        await tx.glassOrder.upsert({
           where: { projectId },
-          data: {
-            status: GlassOrderStatus.ORDERED,
-            totalAreaM2: new Decimal(round2(totalArea)),
-            glassSpecsJson: snapshot,
-          },
+          update: { totalAreaM2: new Decimal(round2(totalArea)), glassSpecsJson: snapshot },
+          create: { projectId, totalAreaM2: new Decimal(round2(totalArea)), glassSpecsJson: snapshot },
         })
       }
 
-      const savedDoor = await tx.door.findUnique({ where: { id: doorId }, select: { glassStatus: true } })
-      const savedOrder = await tx.glassOrder.findUnique({ where: { projectId }, select: { status: true } })
-      return {
-        isComplete,
-        doorStatus: savedDoor?.glassStatus ?? GlassOrderStatus.PENDING,
-        orderStatus: savedOrder?.status ?? GlassOrderStatus.PENDING,
-      }
+      return { isComplete, doorFilled }
     })
 
     await this.prisma.auditLog.create({
@@ -198,8 +202,8 @@ export class GlassService {
         metaData: {
           doorId,
           updates: updates.map((u) => ({ glassItemId: u.glassItemId, quantity: u.quantity })),
-          doorStatus: outcome.doorStatus,
-          orderStatus: outcome.orderStatus,
+          doorOrdered: outcome.doorFilled,
+          orderConfirmed: outcome.isComplete,
         },
       },
     })
@@ -209,34 +213,38 @@ export class GlassService {
     return {
       message: outcome.isComplete
         ? 'Tất cả bộ cửa đã nhập đủ số lượng kính, đơn kính chuyển sang ORDERED'
-        : 'Cập nhật số lượng kính thành công',
+        : outcome.doorFilled
+          ? 'Bộ cửa đã nhập đủ số lượng kính, chuyển sang ORDERED'
+          : 'Cập nhật số lượng kính thành công',
       ...view,
     }
   }
 
   /**
-   * Đồng bộ DoorGlassItem theo số đo hiện tại của các bộ cửa còn PENDING:
-   * - Thêm tấm kính mới (quantity = 0: chưa nhập)
+   * Đồng bộ DoorGlassItem theo số đo hiện tại của các bộ cửa CHƯA khóa:
+   * - Bộ cửa có tấm kính ORDERED/DELIVERED (DoorGlassItem.status) = đã khóa, giữ nguyên.
+   * - Thêm tấm kính mới (status PENDING, quantity = 0)
    * - Cập nhật kích thước nếu số đo đổi (giữ nguyên quantity)
-   * - Xóa tấm kính không còn tồn tại
-   * - Đảm bảo có bản ghi GlassOrder (PENDING)
-   * - Tính lại Door.glassStatus của từng bộ cửa
-   * Bộ cửa đã ORDERED/DELIVERED được giữ nguyên, không đồng bộ lại.
+   * - Xóa tấm kính PENDING không còn tồn tại (kể cả của bộ cửa đã bị xóa)
    */
   private async syncItems(tx: Prisma.TransactionClient, projectId: string) {
-    const allDoors = await tx.door.findMany({
-      where: { projectId },
-      select: DOOR_SELECT,
-      orderBy: { code: 'asc' },
-    })
-    const doors = allDoors.filter((d) => d.glassStatus === GlassOrderStatus.PENDING)
-    const pendingDoorIds = doors.map((d) => d.id)
+    const [doors, allItems] = await Promise.all([
+      tx.door.findMany({ where: { projectId }, select: DOOR_SELECT, orderBy: { code: 'asc' } }),
+      tx.doorGlassItem.findMany({ where: { projectId } }),
+    ])
 
-    const expected = this.buildExpected(doors)
-    const existing = await tx.doorGlassItem.findMany({
-      where: { projectId, doorId: { in: pendingDoorIds } },
-    })
+    const doorIds = new Set(doors.map((d) => d.id))
+    const lockedDoorIds = new Set(allItems.filter((i) => i.status !== GlassOrderStatus.PENDING).map((i) => i.doorId))
 
+    const syncDoors = doors.filter((d) => !lockedDoorIds.has(d.id))
+    const syncDoorIds = new Set(syncDoors.map((d) => d.id))
+
+    // Tấm PENDING của bộ cửa cần sync, hoặc của bộ cửa đã bị xóa
+    const existing = allItems.filter(
+      (i) => i.status === GlassOrderStatus.PENDING && (syncDoorIds.has(i.doorId) || !doorIds.has(i.doorId)),
+    )
+
+    const expected = this.buildExpected(syncDoors)
     const expectedKeys = new Set(expected.map((e) => itemKey(e.doorId, e.componentPosition)))
     const existingMap = new Map(existing.map((i) => [itemKey(i.doorId, i.componentPosition), i]))
 
@@ -259,6 +267,7 @@ export class GlassService {
             widthMm: new Decimal(e.widthMm),
             heightMm: new Decimal(e.heightMm),
             quantity: 0,
+            status: GlassOrderStatus.PENDING,
           },
         })
       } else if (
@@ -279,52 +288,6 @@ export class GlassService {
           },
         })
       }
-    }
-
-    await tx.glassOrder.upsert({
-      where: { projectId },
-      update: {},
-      create: { projectId, status: GlassOrderStatus.PENDING, glassSpecsJson: [] },
-    })
-
-    // Số đo đổi / có tấm kính mới (quantity = 0) / dữ liệu cũ đã đủ số lượng -> cập nhật lại trạng thái từng bộ cửa
-    await this.refreshDoorStatuses(tx, projectId)
-  }
-
-  /**
-   * Tính lại Door.glassStatus của các bộ cửa còn PENDING:
-   * - Có tấm kính và tất cả quantity >= 1 -> ORDERED
-   * - Ngược lại giữ PENDING
-   * Bộ cửa đã ORDERED/DELIVERED không bị đổi trạng thái.
-   */
-  private async refreshDoorStatuses(tx: Prisma.TransactionClient, projectId: string) {
-    const [doors, items] = await Promise.all([
-      tx.door.findMany({
-        where: { projectId, glassStatus: GlassOrderStatus.PENDING },
-        select: { id: true },
-      }),
-      tx.doorGlassItem.findMany({ where: { projectId }, select: { doorId: true, quantity: true } }),
-    ])
-
-    const quantitiesByDoor = new Map<string, number[]>()
-    for (const item of items) {
-      const list = quantitiesByDoor.get(item.doorId) ?? []
-      list.push(item.quantity)
-      quantitiesByDoor.set(item.doorId, list)
-    }
-
-    const toOrdered = doors
-      .filter((d) => {
-        const quantities = quantitiesByDoor.get(d.id) ?? []
-        return quantities.length > 0 && quantities.every((q) => q > 0)
-      })
-      .map((d) => d.id)
-
-    if (toOrdered.length > 0) {
-      await tx.door.updateMany({
-        where: { id: { in: toOrdered } },
-        data: { glassStatus: GlassOrderStatus.ORDERED },
-      })
     }
   }
 
@@ -368,28 +331,25 @@ export class GlassService {
   }
 
   /**
-   * Dựng dữ liệu trả về cho FE. Trạng thái từng bộ lấy trực tiếp từ Door.glassStatus.
-   * @param options.hidePending true = ẩn các bộ cửa PENDING, chỉ giữ ORDERED và DELIVERED (dành cho QC_INSPECTOR)
+   * Dựng dữ liệu trả về cho FE. Trạng thái chỉ nằm ở DoorGlassItem.status (từng tấm kính), không có trạng thái gộp.
+   * @param options.hidePending true = chỉ giữ tấm kính ORDERED và DELIVERED (dành cho QC_INSPECTOR)
    */
   private async buildView(project: { id: string; code: string }, options: { hidePending?: boolean } = {}) {
     const projectId = project.id
-    const [allDoors, allItems, order] = await Promise.all([
+    const [allDoors, allItems] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId },
-        select: { id: true, code: true, doorType: true, quantity: true, glassStatus: true },
+        select: { id: true, code: true, doorType: true, quantity: true },
         orderBy: { code: 'asc' },
       }),
       this.prisma.doorGlassItem.findMany({
         where: { projectId },
         orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }],
       }),
-      this.prisma.glassOrder.findUnique({ where: { projectId }, select: { status: true } }),
     ])
 
-    // QC chỉ thấy bộ cửa ORDERED/DELIVERED, kính của bộ PENDING bị loại hoàn toàn khỏi kết quả
-    const doors = options.hidePending ? allDoors.filter((d) => d.glassStatus !== GlassOrderStatus.PENDING) : allDoors
-    const visibleDoorIds = new Set(doors.map((d) => d.id))
-    const items = options.hidePending ? allItems.filter((i) => visibleDoorIds.has(i.doorId)) : allItems
+    // QC chỉ thấy tấm ORDERED/DELIVERED, tấm PENDING bị loại hoàn toàn khỏi kết quả
+    const items = options.hidePending ? allItems.filter((i) => i.status !== GlassOrderStatus.PENDING) : allItems
 
     const itemsByDoor = new Map<string, typeof items>()
     for (const item of items) {
@@ -397,6 +357,9 @@ export class GlassService {
       list.push(item)
       itemsByDoor.set(item.doorId, list)
     }
+
+    // QC: bỏ hẳn các bộ cửa không có tấm kính nào hiển thị được
+    const doors = options.hidePending ? allDoors.filter((d) => itemsByDoor.has(d.id)) : allDoors
 
     const totalAreaM2 = items.reduce(
       (sum, i) => sum + (Number(i.widthMm) * Number(i.heightMm) * i.quantity) / 1_000_000,
@@ -408,10 +371,8 @@ export class GlassService {
     return {
       projectId,
       projectCode: project.code,
-      orderStatus: order?.status ?? GlassOrderStatus.PENDING,
       summary: {
         totalDoors: doors.length,
-        orderedDoors: doors.filter((d) => d.glassStatus !== GlassOrderStatus.PENDING).length,
         totalGlassPieces: items.length,
         totalQuantity: items.reduce((sum, i) => sum + i.quantity, 0),
         totalAreaM2: round2(totalAreaM2),
@@ -423,13 +384,13 @@ export class GlassService {
         doorId: door.id,
         doorCode: door.code,
         doorType: door.doorType,
-        glassStatus: door.glassStatus,
-        isOrdered: door.glassStatus !== GlassOrderStatus.PENDING,
+        // Trạng thái chỉ nằm ở từng tấm kính: DoorGlassItem.status
         glasses: (itemsByDoor.get(door.id) ?? []).map((i) => ({
           id: i.id,
           glassLabel: i.glassLabel,
           position: i.componentPosition,
           glassType: i.glassType,
+          status: i.status,
           widthMm: Number(i.widthMm),
           heightMm: Number(i.heightMm),
           quantity: i.quantity,
