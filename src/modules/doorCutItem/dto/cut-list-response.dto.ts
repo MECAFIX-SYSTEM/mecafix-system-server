@@ -148,7 +148,7 @@ export class CutListPlanSummaryDto {
   @ApiProperty({
     example: true,
     description:
-      'true = thợ cắt đã kiểm tra loại cây này (đã nhập trimMm hoặc đã bấm "kiểm tra xong", kể cả trimMm = 0). false = chưa kiểm tra',
+      'true = thợ cắt đã kiểm tra loại cây này, tức đã gọi PATCH .../:ruleId/trim (kể cả trimMm = 0); server tự ghi ProjectProfileTrim.isInspected = true, FE không gửi field này. false = chưa kiểm tra',
   })
   isTrimInspected: boolean
 
