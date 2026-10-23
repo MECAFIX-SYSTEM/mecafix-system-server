@@ -1,7 +1,7 @@
 import { optimizeCutting } from './cutting-optimizer'
 
 describe('optimizeCutting wastePercentage', () => {
-  it('calculates the percentage from final offcut, including reusable offcuts', () => {
+  it('counts every offcut for MIN_STOCK_BARS, including reusable-length offcuts', () => {
     const result = optimizeCutting([{ length: 5000, pieceLabel: 'piece', cutAngleLeft: 90, cutAngleRight: 90 }], 5800, {
       kerfMm: 3,
       allowanceMm: 700,
@@ -9,6 +9,29 @@ describe('optimizeCutting wastePercentage', () => {
 
     expect(result.cuttingPatterns[0].offcutMm).toBe(794)
     expect(result.cuttingPatterns[0].isReusableOffcut).toBe(true)
+    expect(result.wastePercentage).toBe(13.69)
+  })
+
+  it('excludes offcuts at or above the allowance for PRIORITIZE_REUSABLE_OFFCUTS', () => {
+    const result = optimizeCutting([{ length: 5000, pieceLabel: 'piece', cutAngleLeft: 90, cutAngleRight: 90 }], 5800, {
+      kerfMm: 3,
+      allowanceMm: 700,
+      strategy: 'PRIORITIZE_REUSABLE_OFFCUTS',
+    })
+
+    expect(result.cuttingPatterns[0].offcutMm).toBe(794)
+    expect(result.cuttingPatterns[0].isReusableOffcut).toBe(true)
+    expect(result.wastePercentage).toBe(0)
+  })
+
+  it('counts offcuts below the allowance for PRIORITIZE_REUSABLE_OFFCUTS', () => {
+    const result = optimizeCutting([{ length: 5000, pieceLabel: 'piece', cutAngleLeft: 90, cutAngleRight: 90 }], 5800, {
+      kerfMm: 3,
+      allowanceMm: 800,
+      strategy: 'PRIORITIZE_REUSABLE_OFFCUTS',
+    })
+
+    expect(result.cuttingPatterns[0].offcutMm).toBe(794)
     expect(result.wastePercentage).toBe(13.69)
   })
 

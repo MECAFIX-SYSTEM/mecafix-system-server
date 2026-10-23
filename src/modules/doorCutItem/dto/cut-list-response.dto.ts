@@ -182,7 +182,7 @@ export class CutListPlanSummaryDto {
     type: Number,
     example: 24.14,
     description:
-      '% đoạn dư cuối cây = tổng offcutMm ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. Không bao gồm hao lưỡi cưa.',
+      '% hao hụt / tổng chiều dài cây nguyên. MIN_STOCK_BARS tính mọi offcut; PRIORITIZE_REUSABLE_OFFCUTS chỉ tính offcut nhỏ hơn pieceAllowanceMm. Không bao gồm hao lưỡi cưa.',
   })
   wastePercentage: number
 
