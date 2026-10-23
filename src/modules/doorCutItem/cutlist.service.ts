@@ -567,6 +567,135 @@ export class CutListService {
     )
   }
 
+  /** Thợ cắt đánh dấu hoàn tất một dòng DoorCutItem (toàn bộ quantity của mã thanh đó). */
+  async markCutItemComplete(projectId: string, itemId: string, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, code: true, status: true, assignedFabricatorId: true },
+      })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (project.assignedFabricatorId !== userId) {
+        throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+      }
+      const cuttableStatuses: ProjectStatus[] = [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.MANUFACTURING]
+      if (!cuttableStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          'Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING.',
+        )
+      }
+
+      const item = await tx.doorCutItem.findFirst({
+        where: { id: itemId, projectId },
+        select: { id: true, pieceLabel: true, profileCode: true, isCut: true },
+      })
+      if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
+
+      if (!item.isCut) {
+        const updated = await tx.doorCutItem.updateMany({
+          where: { id: itemId, projectId, isCut: false },
+          data: { isCut: true },
+        })
+        if (updated.count > 0) {
+          await tx.auditLog.create({
+            data: {
+              userId,
+              action: 'MARK_ALUMINUM_CUT',
+              targetEntity: 'DoorCutItem',
+              targetId: itemId,
+              metaData: {
+                projectId,
+                projectCode: project.code,
+                pieceLabel: item.pieceLabel,
+                profileCode: item.profileCode,
+              },
+            },
+          })
+        }
+      }
+
+      const current = await tx.doorCutItem.findUnique({
+        where: { id: itemId },
+        select: { id: true, projectId: true, pieceLabel: true, profileCode: true, quantity: true, isCut: true },
+      })
+      return { message: 'Đã cập nhật trạng thái cắt', item: current }
+    })
+  }
+
+  /** Thợ lắp xem các dòng nhôm đã cắt, kèm thông tin bộ cửa/vị trí để ráp. */
+  async getCutItemsForAssembly(projectId: string, userId: string, role: UserRole) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        assignedInstallers: { select: { id: true } },
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+
+    if (
+      role === UserRole.ON_SITE_INSTALLER &&
+      !project.assignedInstallers.some((installer) => installer.id === userId)
+    ) {
+      throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
+    }
+    const assemblyStatuses: ProjectStatus[] = [
+      ProjectStatus.MANUFACTURING,
+      ProjectStatus.READY_TO_SHIP,
+      ProjectStatus.INSTALLING,
+    ]
+    if (!assemblyStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        'Chỉ xem thanh nhôm để lắp khi dự án ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING.',
+      )
+    }
+
+    const cutItems = await this.prisma.doorCutItem.findMany({
+      where: { projectId, isCut: true },
+      orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }, { pieceLabel: 'asc' }],
+      select: {
+        id: true,
+        doorId: true,
+        autoDoorLabel: true,
+        pieceLabel: true,
+        componentPosition: true,
+        partName: true,
+        profileCode: true,
+        profileName: true,
+        cutLengthMm: true,
+        cutAngleLeft: true,
+        cutAngleRight: true,
+        quantity: true,
+        isCut: true,
+        isAssembled: true,
+      },
+    })
+
+    const doors = cutItems.length
+      ? await this.prisma.door.findMany({
+          where: { id: { in: [...new Set(cutItems.map((item) => item.doorId))] }, projectId },
+          select: { id: true, code: true, doorType: true, openingDirection: true, rawWidth: true, rawHeight: true },
+        })
+      : []
+    const doorById = new Map(doors.map((door) => [door.id, door]))
+
+    return {
+      project: { id: project.id, code: project.code, name: project.name, status: project.status },
+      totalItems: cutItems.length,
+      items: cutItems.map((item) => {
+        const door = doorById.get(item.doorId)
+        return {
+          ...item,
+          cutLengthMm: Number(item.cutLengthMm),
+          door: door ? { ...door, rawWidthMm: Number(door.rawWidth), rawHeightMm: Number(door.rawHeight) } : null,
+        }
+      }),
+    }
+  }
+
   /**
    * Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây.
    *   - SHOP_OWNER: xem được từ QUOTED trở đi.

@@ -6,10 +6,9 @@
  * Đoạn dư của 1 cây = chiều dài khả dụng - tổng chiếm chỗ các thanh trên cây đó.
  *
  * Chiến lược chọn sơ đồ:
- *   MIN_STOCK_BARS: ít cây trước, sau đó scrap thấp.
- *   MIN_SCRAP: scrap thấp trước, sau đó ít cây.
- *   PRIORITIZE_REUSABLE_OFFCUTS: nhiều đoạn dư đạt allowance trước, sau đó tổng chiều dài đầu mẩu tái sử dụng.
- * Các chiến lược ngoài MIN_STOCK_BARS thử thêm phương án dùng tối đa 3 cây trên baseline.
+ *   MIN_STOCK_BARS: ít cây trước, sau đó giảm đoạn dư lớn nhất giữa các cây.
+ *   PRIORITIZE_REUSABLE_OFFCUTS: ưu tiên phương án có tỷ lệ cây dư đạt allowance cao, rồi chọn ít cây hơn.
+ * PRIORITIZE_REUSABLE_OFFCUTS thử thêm phương án dùng tối đa 3 cây trên baseline.
  * "Bằng allowance" so sánh ở mức 1mm (xem EQUAL_TOLERANCE_MM).
  *
  * allowanceMm = 0 thì chỉ có bước 1.
@@ -64,7 +63,7 @@ export interface OptimizeOptions {
   strategy?: CuttingOptimizationStrategy
 }
 
-export type CuttingOptimizationStrategy = 'MIN_STOCK_BARS' | 'MIN_SCRAP' | 'PRIORITIZE_REUSABLE_OFFCUTS'
+export type CuttingOptimizationStrategy = 'MIN_STOCK_BARS' | 'PRIORITIZE_REUSABLE_OFFCUTS'
 
 export interface CuttingCut {
   length: number
@@ -221,32 +220,31 @@ function packMinimumWaste(sortedDesc: Item[], capacity: number): Item[][] {
 // Bước 2: dồn số dư mong muốn, không tăng số cây
 // ===========================================================================
 
-/** Điểm của 1 cây: exact = dư bằng mong muốn (1/0), sq dùng để dồn dư về các cây cuối */
-function binScore(used: number, capacity: number, allowance: number, tolerance: number) {
-  const offcut = Math.max(0, capacity - used)
-  const exact = allowance > 0 && Math.abs(offcut - allowance) <= tolerance + EPS ? 1 : 0
-  return { exact, sq: offcut * offcut }
-}
-
 /**
- * Cải thiện cục bộ giữa 2 cây (chuyển thanh hoặc đổi chỗ 2 thanh), chỉ nhận khi tốt hơn thật sự:
- * giảm được 1 cây, hoặc có thêm cây dư bằng mong muốn, hoặc cùng số cây bằng nhau nhưng dồn dư tốt hơn.
- * Mỗi bước nhận đều làm kết quả tốt lên nên chắc chắn dừng, và không bao giờ làm tăng số cây.
+ * Cải thiện cục bộ giữa 2 cây theo đúng thứ tự ưu tiên của strategy.
  */
-function improve(initial: Item[][], capacity: number, allowance: number, tolerance: number): Item[][] {
+function improve(
+  initial: Item[][],
+  capacity: number,
+  allowance: number,
+  tolerance: number,
+  strategy: CuttingOptimizationStrategy,
+): Item[][] {
   let bins = initial.map((items) => ({ items: [...items], used: sumSize(items) }))
 
-  const pairScore = (usedX: number, usedY: number) => {
-    const x = binScore(usedX, capacity, allowance, tolerance)
-    const y = binScore(usedY, capacity, allowance, tolerance)
-    return { exact: x.exact + y.exact, sq: x.sq + y.sq }
-  }
-  const isBetter = (before: { exact: number; sq: number }, after: { exact: number; sq: number }) =>
-    after.exact > before.exact || (after.exact === before.exact && after.sq > before.sq + EPS)
+  const pairScore = (x: Bin, y: Bin) =>
+    scoreBars(
+      [x.items, y.items].filter((items) => items.length > 0),
+      capacity,
+      0,
+      allowance,
+      tolerance,
+    )
+  const isBetter = (before: Score, after: Score) => isBetterScore(after, before, strategy)
 
   type Bin = (typeof bins)[number]
   const tryPair = (x: Bin, y: Bin): boolean => {
-    const before = pairScore(x.used, y.used)
+    const before = pairScore(x, y)
 
     for (const [from, to] of [
       [x, y],
@@ -255,14 +253,16 @@ function improve(initial: Item[][], capacity: number, allowance: number, toleran
       for (let i = 0; i < from.items.length; i++) {
         const item = from.items[i]
         if (to.used + item.size > capacity + EPS) continue
-        const emptiesSource = from.items.length === 1
-        if (emptiesSource || isBetter(before, pairScore(from.used - item.size, to.used + item.size))) {
-          from.items.splice(i, 1)
-          from.used -= item.size
-          to.items.push(item)
-          to.used += item.size
-          return true
-        }
+        const after = pairScore(
+          { items: from.items.filter((_, index) => index !== i), used: from.used - item.size },
+          { items: [...to.items, item], used: to.used + item.size },
+        )
+        if (!isBetter(before, after)) continue
+        from.items.splice(i, 1)
+        from.used -= item.size
+        to.items.push(item)
+        to.used += item.size
+        return true
       }
     }
 
@@ -274,7 +274,11 @@ function improve(initial: Item[][], capacity: number, allowance: number, toleran
         const newX = x.used - a.size + b.size
         const newY = y.used - b.size + a.size
         if (newX > capacity + EPS || newY > capacity + EPS) continue
-        if (isBetter(before, pairScore(newX, newY))) {
+        const after = pairScore(
+          { items: x.items.map((item, index) => (index === i ? b : item)), used: newX },
+          { items: y.items.map((item, index) => (index === j ? a : item)), used: newY },
+        )
+        if (isBetter(before, after)) {
           x.items[i] = b
           y.items[j] = a
           x.used = newX
@@ -350,6 +354,37 @@ function packWithAllowance(
   return all.length <= maxBars ? all : null
 }
 
+/** Đóng gói để mỗi cây chừa tối thiểu allowance làm đoạn dư có thể tái sử dụng. */
+function packWithReusableOffcuts(
+  sortedDesc: Item[],
+  capacity: number,
+  allowance: number,
+  tolerance: number,
+  maxBars: number,
+): Item[][] | null {
+  const usableCapacity = capacity - allowance + tolerance
+  if (usableCapacity <= 0 || sortedDesc.some((item) => item.size > usableCapacity + EPS)) return null
+
+  const bins: { items: Item[]; used: number }[] = []
+  for (const item of sortedDesc) {
+    let target: (typeof bins)[number] | undefined
+    for (const bin of bins) {
+      if (bin.used + item.size <= usableCapacity + EPS && (!target || bin.used > target.used)) target = bin
+    }
+    if (target) {
+      target.items.push(item)
+      target.used += item.size
+    } else {
+      bins.push({ items: [item], used: item.size })
+      if (bins.length > maxBars) return null
+    }
+  }
+
+  return bins.every((bin) => offcutOf(bin.items, capacity) >= allowance - tolerance - EPS)
+    ? bins.map((bin) => bin.items)
+    : null
+}
+
 // ===========================================================================
 // Bước 2 (tiếp): sinh nhiều phương án và chấm điểm
 // ===========================================================================
@@ -363,36 +398,51 @@ interface Score {
   bars: number
   /** Vật liệu bỏ đi: trim + kerf + offcut dưới mức tái sử dụng */
   scrap: number
+  /** Tỷ lệ cây có đoạn dư đạt mức tái sử dụng */
+  reusableRatio: number
   /** Số đầu mẩu đạt mức tái sử dụng */
   reusableBars: number
-  /** Tổng chiều dài offcut được giữ lại để tái sử dụng */
-  reusableLength: number
-  /** Số cây dư đúng bằng số mong muốn */
+  /** Số cây dư trong khoảng dung sai quanh mức mong muốn */
   exact: number
-  /** Tổng bình phương đoạn dư: càng lớn nghĩa là dư càng dồn về ít cây */
-  sq: number
+  /** Tổng chiều dài dư vượt mức allowance trên các cây tái sử dụng */
+  reusableExcess: number
+  /** Đoạn dư lớn nhất trên một cây */
+  maxOffcut: number
+  /** Tổng bình phương đoạn dư, dùng để chọn phương án cân bằng sau maxOffcut */
+  offcutSquares: number
 }
 
 /** Chấm điểm scrap và offcut tái sử dụng để so sánh theo strategy đã chọn. */
 function scoreBars(bars: Item[][], capacity: number, trimMm: number, allowance: number, tolerance: number): Score {
   let scrap = 0
   let reusableBars = 0
-  let reusableLength = 0
   let exact = 0
-  let sq = 0
+  let reusableExcess = 0
+  let maxOffcut = 0
+  let offcutSquares = 0
   for (const bar of bars) {
     const offcut = offcutOf(bar, capacity)
     const reusable = allowance > 0 && offcut >= allowance - tolerance - EPS
     const kerfLoss = bar.reduce((sum, item) => sum + item.lossMm, 0)
     scrap += trimMm + kerfLoss + (reusable ? 0 : offcut)
+    maxOffcut = Math.max(maxOffcut, offcut)
+    offcutSquares += offcut * offcut
     if (reusable) {
       reusableBars++
-      reusableLength += offcut
+      reusableExcess += Math.max(0, offcut - allowance)
     }
     if (allowance > 0 && Math.abs(offcut - allowance) <= tolerance + EPS) exact++
-    sq += offcut * offcut
   }
-  return { bars: bars.length, scrap, reusableBars, reusableLength, exact, sq }
+  return {
+    bars: bars.length,
+    scrap,
+    reusableRatio: bars.length ? reusableBars / bars.length : 0,
+    reusableBars,
+    exact,
+    reusableExcess,
+    maxOffcut,
+    offcutSquares,
+  }
 }
 
 /**
@@ -404,32 +454,25 @@ function isBetterScore(a: Score, b: Score, strategy: CuttingOptimizationStrategy
     return (higherIsBetter ? left > right : left < right) ? -1 : 1
   }
   const priorities: [number, number, boolean][] =
-    strategy === 'MIN_SCRAP'
+    strategy === 'PRIORITIZE_REUSABLE_OFFCUTS'
       ? [
-          [a.scrap, b.scrap, false],
+          [a.reusableRatio, b.reusableRatio, true],
           [a.bars, b.bars, false],
+          [a.exact, b.exact, true],
+          [a.reusableExcess, b.reusableExcess, false],
+          [a.scrap, b.scrap, false],
           [a.reusableBars, b.reusableBars, true],
-          [a.reusableLength, b.reusableLength, true],
-          [a.sq, b.sq, true],
+          [a.maxOffcut, b.maxOffcut, false],
+          [a.offcutSquares, b.offcutSquares, false],
+        ]
+      : [
+          [a.bars, b.bars, false],
+          [a.maxOffcut, b.maxOffcut, false],
+          [a.offcutSquares, b.offcutSquares, false],
+          [a.scrap, b.scrap, false],
+          [a.reusableBars, b.reusableBars, true],
           [a.exact, b.exact, true],
         ]
-      : strategy === 'PRIORITIZE_REUSABLE_OFFCUTS'
-        ? [
-            [a.reusableBars, b.reusableBars, true],
-            [a.reusableLength, b.reusableLength, true],
-            [a.scrap, b.scrap, false],
-            [a.bars, b.bars, false],
-            [a.sq, b.sq, true],
-            [a.exact, b.exact, true],
-          ]
-        : [
-            [a.bars, b.bars, false],
-            [a.scrap, b.scrap, false],
-            [a.reusableBars, b.reusableBars, true],
-            [a.reusableLength, b.reusableLength, true],
-            [a.sq, b.sq, true],
-            [a.exact, b.exact, true],
-          ]
 
   for (const [left, right, higherIsBetter] of priorities) {
     const comparison = compare(left, right, higherIsBetter)
@@ -457,6 +500,9 @@ function buildCandidates(
   const candidates: Item[][][] = [base]
 
   const maxCandidateBars = Math.min(sortedDesc.length, minBars + 3)
+  const reusableCandidate = packWithReusableOffcuts(sortedDesc, capacity, allowance, tolerance, maxCandidateBars)
+  if (reusableCandidate) candidates.push(reusableCandidate)
+
   for (let maxBars = minBars; maxBars <= maxCandidateBars; maxBars++) {
     const allowanceCandidate = packWithAllowance(sortedDesc, capacity, allowance, tolerance, maxBars)
     if (allowanceCandidate) candidates.push(allowanceCandidate)
@@ -539,11 +585,7 @@ export function optimizeCutting(
     let bestScore = scoreBars(bars, capacity, trimMm, allowance, tolerance)
     for (const candidate of buildCandidates(sortedDesc, capacity, allowance, tolerance, baseBars, minBars)) {
       // Mỗi phương án: giữ nguyên, hoặc dồn dư theo mong muốn, hoặc chỉ dồn dư về cây cuối
-      for (const variant of [
-        candidate,
-        improve(candidate, capacity, allowance, tolerance),
-        improve(candidate, capacity, 0, tolerance),
-      ]) {
+      for (const variant of [candidate, improve(candidate, capacity, allowance, tolerance, strategy)]) {
         const score = scoreBars(variant, capacity, trimMm, allowance, tolerance)
         if (isBetterScore(score, bestScore, strategy)) {
           bars = variant
@@ -552,7 +594,7 @@ export function optimizeCutting(
       }
     }
   } else {
-    bars = improve(bars, capacity, 0, tolerance)
+    bars = improve(bars, capacity, 0, tolerance, strategy)
   }
   bars.sort((a, b) => sumSize(b) - sumSize(a))
 
