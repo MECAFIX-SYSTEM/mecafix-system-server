@@ -382,7 +382,7 @@ Muốn gom nhóm hiển thị (VD tiêu đề "Cửa đi", "Cửa sổ", "Ô fix
 - \`supportedSwing\`: \`IN\` (mở trong) | \`OUT\` (mở ngoài) | \`NONE\` (dùng chung).
 - \`totalPieces\`: tổng số **thanh** cần cắt của loại cây này.
 - \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho.
-- \`wastePercentage\`: % đoạn dư cuối cây = tổng \`offcutMm\` sau khi đã trừ hao lưỡi cưa ÷ (tổng số cây lấy ra × chiều dài cây tiêu chuẩn) × 100. Tính mọi đoạn dư, kể cả đầu mẩu được giữ lại để tái sử dụng; không bao gồm hao lưỡi cưa.
+- \`wastePercentage\`: % hao hụt trên tổng chiều dài cây nguyên. Với \`MIN_STOCK_BARS\`, tính mọi đoạn dư; với \`PRIORITIZE_REUSABLE_OFFCUTS\`, chỉ tính đoạn dư nhỏ hơn \`pieceAllowanceMm\` (đoạn đạt hoặc vượt ngưỡng được xem là giữ lại để tái sử dụng). Không bao gồm hao lưỡi cưa.
 - \`pieceAllowanceMm\`: số dư mong muốn đã dùng khi tính (lưu lúc chốt).
 - \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm).
 - \`trimMm\`: phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (0 nếu chưa nhập). **Đã được trừ vào kết quả tối ưu**, kể cả bản xem trước.

@@ -19,10 +19,11 @@
  *   - waste (của 1 cây)          = trimMm + kerfLossMm + offcutMm
  *
  * TỈ LỆ ĐOẠN DƯ (wastePercentage):
- *   tử số  = tổng offcutMm của tất cả cây sau khi cắt (đã trừ hao lưỡi cưa)
+ *   MIN_STOCK_BARS: tử số = tổng offcutMm của mọi cây.
+ *   PRIORITIZE_REUSABLE_OFFCUTS: chỉ cộng offcutMm nhỏ hơn allowanceMm.
  *   mẫu số = tổng số cây lấy ra x chiều dài cây tiêu chuẩn
  *   tỉ lệ  = tử số / mẫu số x 100
- * Tính mọi đoạn dư, kể cả đầu mẩu được giữ lại để tái sử dụng; không bao gồm hao lưỡi cưa.
+ * Hao lưỡi cưa không nằm trong tử số.
  *
  * Thứ tự cây trong kết quả: cây lấp đầy nhất lên đầu (barIndex = 1).
  */
@@ -623,8 +624,13 @@ export function optimizeCutting(
     }
   })
 
-  // Tỷ lệ chỉ đo đoạn dư thực tế ở cuối cây; hao lưỡi cưa không nằm trong tử số.
-  const totalOffcut = cuttingPatterns.reduce((sum, bar) => sum + bar.offcutMm, 0)
+  // Reusable offcuts are retained material, not waste, for the reusable-offcut strategy.
+  const totalOffcut = cuttingPatterns.reduce(
+    (sum, bar) =>
+      sum +
+      (strategy === 'PRIORITIZE_REUSABLE_OFFCUTS' && allowance > 0 && bar.offcutMm >= allowance ? 0 : bar.offcutMm),
+    0,
+  )
   const totalStock = cuttingPatterns.length * stockLength
 
   return {
