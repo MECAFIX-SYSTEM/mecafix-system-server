@@ -4,7 +4,7 @@
  * Luồng mới:
  *   1. Dự án QUOTED: thợ cắt được giao dự án kiểm tra cây nhôm, loại nào hỏng thì gọt bỏ và nhập
  *      số mm qua PATCH .../:ruleId/trim (theo từng loại cây). Cây không hỏng thì bỏ qua.
- *   1b. Thợ cắt bấm POST .../inspection/complete: các loại cây còn lại được ghi là tốt. GET .../inspection xem tình trạng.
+ *   1b. Mỗi loại cây thợ cắt đều phải gọi PATCH .../:ruleId/trim (cây tốt nhập trimMm = 0) để được ghi là đã kiểm tra. GET .../inspection xem tình trạng.
  *   2. Chủ xưởng xem bản xem trước (đã trừ phần hỏng) rồi chốt qua POST .../confirm-production.
  *      Dự án đã giao thợ cắt mà thợ chưa kiểm tra xong thì không chốt được.
  *
@@ -12,7 +12,6 @@
  *   POST  .../confirm-production Chốt sản xuất: tối ưu + QUOTED -> PRODUCTION_CONFIRMED (SHOP_OWNER)
  *   POST  .../rebuild            Tạo bù sơ đồ cho dự án đã chốt mà chưa có sơ đồ        (SHOP_OWNER)
  *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   POST  .../inspection/complete Thợ cắt xác nhận kiểm tra xong (WORKSHOP_FABRICATOR)
  *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (QUOTED / PRODUCTION_CONFIRMED / MANUFACTURING)
@@ -39,7 +38,6 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
-import { CompleteAluminumInspectionDto } from './dto/complete-aluminum-inspection.dto'
 import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
 // ---------------------------------------------------------------------------
@@ -228,7 +226,7 @@ export class CutListController {
 Bước chốt đơn của chủ xưởng. Hệ thống làm **3 việc trong 1 transaction** (lỗi ở bất kỳ bước nào thì không có gì bị đổi):
 1. Gom chi tiết cắt (\`DoorCutItem\`) của dự án, chạy thuật toán tối ưu **riêng cho từng loại cây** và lưu sơ đồ cắt.
    Phần hỏng/méo (\`trimMm\`) mà **thợ cắt đã nhập khi dự án còn QUOTED** được trừ vào chiều dài từng loại cây tương ứng.
-   Loại cây nào thợ cắt chưa nhập thì coi là cây tốt (\`trimMm = 0\`).
+   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra thì không chốt được.
 2. Đổi trạng thái dự án \`QUOTED\` → \`PRODUCTION_CONFIRMED\`.
 3. Ghi \`AuditLog\` (\`CONFIRM_PRODUCTION\`).
 
@@ -244,7 +242,7 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
 
 ### Điều kiện
 - Dự án đang ở \`QUOTED\`. Dự án ở trạng thái khác trả 400.
-- Dự án **đã giao thợ cắt** mà còn loại cây chưa kiểm tra (xem GET /cut-list/inspection) trả 400. Dự án chưa giao thợ cắt thì không bị chặn.
+- Dự án **đã giao thợ cắt** mà còn loại cây chưa kiểm tra (xem GET /cut-list/inspection) trả 400. Dự án chưa giao thợ cắt cũng trả 400.
 - Dự án đã có chi tiết cắt nhôm (do luồng bản vẽ 2D sinh ra). Chưa có thì trả 400.
 - Có thanh dài hơn chiều dài cây khả dụng (sau khi trừ phần hỏng) thì trả 400.
 
@@ -435,14 +433,14 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Xem thợ cắt đã kiểm tra cây nhôm chưa',
     description: `
 Trả tình trạng kiểm tra theo **từng loại cây**. Một loại cây được xem là **đã kiểm tra** khi thợ cắt đã nhập
-phần hỏng (\`trimMm\`) hoặc đã bấm "kiểm tra xong" (khi đó cây tốt được ghi \`trimMm = 0\`).
+phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây tốt (nhập \`trimMm = 0\`).
 
 - \`completed\`: \`true\` khi mọi loại cây đều đã kiểm tra. Chủ xưởng nhìn cờ này trước khi bấm chốt sản xuất.
 - \`pendingProfiles\`: các loại cây còn chưa kiểm tra.
 - \`applicable\`: \`true\` khi dự án còn \`QUOTED\` (thợ cắt còn kiểm tra / nhập được).
 - \`assignedFabricator\`: thợ cắt được giao (\`null\` nếu chưa giao).
 
-> Dự án **đã giao thợ cắt** mà \`completed = false\` thì \`POST /cut-list/confirm-production\` trả 400. Dự án chưa giao thợ cắt thì không bị chặn.
+> Dự án **đã giao thợ cắt** mà \`completed = false\` thì \`POST /cut-list/confirm-production\` trả 400. Dự án chưa giao thợ cắt cũng trả 400.
     `,
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
@@ -502,64 +500,6 @@ phần hỏng (\`trimMm\`) hoặc đã bấm "kiểm tra xong" (khi đó cây t�
   })
   getInspection(@Param('projectId', ParseUUIDPipe) projectId: string) {
     return this.cutListService.getInspection(projectId)
-  }
-
-  // -------------------------------------------------------------------------
-  // POST /projects/:projectId/cut-list/inspection/complete  -  Thợ cắt kiểm tra xong
-  // -------------------------------------------------------------------------
-  @Post('inspection/complete')
-  @Roles(UserRole.WORKSHOP_FABRICATOR)
-  @ApiOperation({
-    summary: '[THỢ CẮT] Xác nhận đã kiểm tra xong cây nhôm (cây không hỏng được ghi là tốt)',
-    description: `
-Thợ cắt gọi sau khi đã kiểm tra kho. Các loại cây **đã nhập phần hỏng** giữ nguyên số; các loại cây **chưa nhập gì**
-được ghi nhận là **tốt** (\`trimMm = 0\`). Sau đó \`completed = true\` và chủ xưởng chốt sản xuất được.
-
-### Điều kiện
-- Role \`WORKSHOP_FABRICATOR\` và **được giao dự án này**, nếu không trả 403.
-- Dự án đang ở \`QUOTED\`, nếu không trả 400.
-- Dự án phải có cây nhôm cần cắt.
-
-Body có thể là \`{}\`. Gọi lại nhiều lần vẫn an toàn (loại cây đã kiểm tra không bị đổi).
-Response gồm \`markedGoodProfiles\` (các mã cây vừa được ghi là tốt) và \`inspection\` (cùng cấu trúc \`GET /cut-list/inspection\`).
-    `,
-  })
-  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
-  @ApiBody({
-    type: CompleteAluminumInspectionDto,
-    examples: {
-      'Kiểm tra xong, không có ghi chú': { value: {} },
-      'Kiểm tra xong, có ghi chú': { value: { note: 'Đã kiểm tra toàn bộ cây trong kho, chỉ C3303 bị móp đầu' } },
-    },
-  })
-  @ApiResponse({
-    status: 201,
-    description: 'Đã xác nhận kiểm tra xong. Trả các mã cây vừa ghi là tốt và tình trạng kiểm tra mới.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Dự án không ở QUOTED, hoặc chưa có cây nhôm cần cắt',
-    schema: errorSchema(
-      400,
-      'Chỉ xác nhận kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED',
-      `${BASE_PATH}/inspection/complete`,
-    ),
-  })
-  @ApiForbiddenResponse({
-    description: 'Tài khoản không phải WORKSHOP_FABRICATOR, hoặc không được giao dự án này',
-    schema: errorSchema(403, NOT_ASSIGNED_MESSAGE, `${BASE_PATH}/inspection/complete`),
-  })
-  @ApiResponse({
-    status: 404,
-    description: PROJECT_NOT_FOUND,
-    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/inspection/complete`),
-  })
-  completeInspection(
-    @Param('projectId', ParseUUIDPipe) projectId: string,
-    @Body() dto: CompleteAluminumInspectionDto,
-    @CurrentUser() user: User,
-  ) {
-    return this.cutListService.completeInspection(projectId, dto, user.id)
   }
 
   // -------------------------------------------------------------------------
@@ -630,12 +570,12 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
 ### Khi nào dùng
 Khi dự án còn **\`QUOTED\`** (trước khi chủ xưởng chốt), thợ cắt được giao dự án kiểm tra cây nhôm trong kho:
 - Loại cây nào **hỏng/méo đầu** thì gọt bỏ phần đó, rồi gọi API này với \`ruleId\` của loại cây và số mm đã gọt (\`trimMm\`).
-- Loại cây nào **không hỏng** thì **không cần gọi** (mặc định \`trimMm = 0\`).
+- Loại cây nào **không hỏng** thì vẫn gọi API này với \`trimMm = 0\` để được ghi là **đã kiểm tra** (\`isInspected = true\`).
 - Số \`trimMm\` **theo từng loại cây**: mỗi lần gọi chỉ ảnh hưởng đúng loại cây ở \`ruleId\` (VD cây C3303 gọt 50mm, cây C3328 gọt 30mm thì gọi 2 lần).
 - Gọi lại để sửa số đã nhập. Nhập \`0\` để hủy.
 
 Quy trình: thợ cắt xem danh sách dự án được giao (\`GET /projects/my-assigned\`) → \`GET /projects/{projectId}/cut-list\` (lấy \`ruleId\`, \`standardLengthMm\`)
-→ kiểm tra kho → gọi API này cho từng loại cây hỏng → bấm \`POST /cut-list/inspection/complete\` để xác nhận kiểm tra xong (cây không hỏng được ghi là tốt) → chủ xưởng xem bản xem trước rồi chốt sản xuất.
+→ kiểm tra kho → gọi API này cho TỪNG loại cây (hỏng thì nhập số mm đã gọt, tốt thì nhập 0) → khi mọi loại cây đã kiểm tra (\`GET /cut-list/inspection\` trả \`completed = true\`) → chủ xưởng xem bản xem trước rồi chốt sản xuất.
 
 ### Cách tính
 Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **trừ \`trimMm\`**, rồi chạy lại thuật toán

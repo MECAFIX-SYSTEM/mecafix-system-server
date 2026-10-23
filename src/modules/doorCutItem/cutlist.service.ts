@@ -6,7 +6,7 @@
  *      bởi `buildCutItems` (cut-item-builder.ts).
  *   0b. Khi dự án còn QUOTED, thợ cắt được giao dự án kiểm tra cây nhôm trong kho. Cây loại nào bị
  *      hỏng đầu thì gọt bỏ rồi nhập số mm đã gọt (`adjustTrim`, theo TỪNG loại cây). Lưu ở ProjectProfileTrim.
- *      Thợ cắt bấm `completeInspection` để đánh dấu mọi loại cây còn lại là tốt.
+ *      Mỗi loại cây thợ cắt đều phải nhập (cây tốt nhập trimMm = 0) để được đánh dấu isInspected = true.
  *   0c. [MỚI] Dự án còn QUOTED, chủ xưởng xem bản xem trước, thấy hao phí lớn thì chỉnh LƯỠI CƯA (kerfMm)
  *      và/hoặc SỐ DƯ MONG MUỐN (pieceAllowanceMm) của TỪNG loại cây (`updateCutSettings`). Hệ thống chạy lại thuật toán.
  *      Không ưng thì `resetCutSettings`: lưỡi cưa về 3mm, số dư về theo danh mục, phần hỏng về 0mm.
@@ -33,7 +33,6 @@ import { DoorType, Prisma, ProfileRole, ProjectStatus, SupportedSwing } from '@p
 import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
-import { CompleteAluminumInspectionDto } from './dto/complete-aluminum-inspection.dto'
 import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
 import { buildCutItems } from './cut-item-builder'
@@ -588,7 +587,7 @@ export class CutListService {
 
   /**
    * Tình trạng kiểm tra cây nhôm: từng loại cây đã có dòng ProjectProfileTrim (thợ cắt đã nhập trim hoặc
-   * đã bấm "kiểm tra xong") hay chưa. Dự án QUOTED lấy loại cây từ bản xem trước, dự án đã chốt lấy từ sơ đồ đã lưu.
+   * nhập trimMm = 0 cho cây tốt) hay chưa. Dự án QUOTED lấy loại cây từ bản xem trước, dự án đã chốt lấy từ sơ đồ đã lưu.
    */
   async getInspection(projectId: string) {
     const project = await this.prisma.project.findUnique({
@@ -650,71 +649,6 @@ export class CutListService {
       lastInspectedAt,
       pendingProfiles: profiles.filter((p) => !p.isInspected),
       profiles,
-    }
-  }
-
-  /**
-   * Thợ cắt bấm "đã kiểm tra xong": các loại cây CHƯA có dòng trim được ghi nhận là tốt (trimMm = 0).
-   * Loại cây đã nhập trim giữ nguyên số. Chỉ thợ cắt được giao dự án, dự án còn QUOTED.
-   */
-  async completeInspection(projectId: string, dto: CompleteAluminumInspectionDto, userId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id: projectId },
-        select: { status: true, assignedFabricatorId: true },
-      })
-      if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.status !== ProjectStatus.QUOTED) {
-        throw new BadRequestException('Chỉ xác nhận kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
-      }
-      if (project.assignedFabricatorId !== userId) {
-        throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
-      }
-
-      const { list } = await this.buildPreview(projectId, tx)
-      if (list.length === 0) throw new BadRequestException('Dự án chưa có cây nhôm nào cần cắt')
-
-      const untouched = list.filter((r) => !r.isTrimInspected)
-      if (untouched.length > 0) {
-        await tx.projectProfileTrim.createMany({
-          data: untouched.map((r) => ({
-            projectId,
-            ruleId: r.ruleId,
-            profileCode: r.profileCode,
-            trimMm: 0,
-            note: dto.note ?? null,
-            inspectorId: userId,
-            isInspected: true,
-            inspectedAt: new Date(),
-          })),
-          skipDuplicates: true,
-        })
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId,
-          action: 'COMPLETE_ALUMINUM_INSPECTION',
-          targetEntity: 'Project',
-          targetId: projectId,
-          metaData: {
-            totalProfileTypes: list.length,
-            markedGoodProfiles: untouched.map((r) => r.profileCode),
-            trimmedProfiles: list
-              .filter((r) => r.isTrimInspected && r.trimMm > 0)
-              .map((r) => ({ profileCode: r.profileCode, trimMm: r.trimMm })),
-            note: dto.note ?? null,
-          },
-        },
-      })
-
-      return { markedGoodProfiles: untouched.map((r) => r.profileCode) }
-    }, LONG_TX_OPTIONS)
-
-    return {
-      message: 'Đã xác nhận thợ cắt kiểm tra xong cây nhôm',
-      ...result,
-      inspection: await this.getInspection(projectId),
     }
   }
 
