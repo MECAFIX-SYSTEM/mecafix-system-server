@@ -29,7 +29,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common'
-import { DoorType, Prisma, ProfileRole, ProjectStatus, SupportedSwing } from '@prisma/client'
+import { DoorType, Prisma, ProfileRole, ProjectStatus, SupportedSwing, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
@@ -542,14 +542,32 @@ export class CutListService {
 
   /**
    * Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây.
-   * Chỉ xem được SAU KHI chủ xưởng chốt sản xuất (sơ đồ chính thức đã lưu).
-   * Dự án còn SURVEYING / QUOTED thì chặn: lúc này chỉ có danh sách (findByProject) để kiểm tra nhôm.
+   *   - SHOP_OWNER: xem được từ QUOTED trở đi.
+   *       QUOTED -> bản XEM TRƯỚC tính tại chỗ (isPreview = true), không ghi DB.
+   *       Đã chốt -> sơ đồ đã lưu (isPreview = false).
+   *   - WORKSHOP_FABRICATOR / QC_INSPECTOR: CHỈ xem được khi dự án ở PRODUCTION_CONFIRMED.
+   *   - SURVEYING: không ai xem được.
    */
-  async findOne(projectId: string, ruleId: string) {
+  async findOne(projectId: string, ruleId: string, role: UserRole) {
     const status = await this.getProjectStatus(projectId)
 
-    if (!hasOfficialPlan(status)) {
-      throw new BadRequestException('Chỉ xem được sơ đồ cắt chi tiết sau khi chủ xưởng chốt sản xuất')
+    if (status === ProjectStatus.SURVEYING) {
+      throw new BadRequestException('Dự án còn đang khảo sát (SURVEYING), chưa có sơ đồ cắt')
+    }
+
+    if (role !== UserRole.SHOP_OWNER && status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+      throw new BadRequestException('Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED')
+    }
+
+    // Chủ xưởng xem khi QUOTED: tính bản xem trước tại chỗ (đã áp dụng trim + kerf / số dư đã chỉnh)
+    if (status === ProjectStatus.QUOTED) {
+      const { plans, list } = await this.buildPreview(projectId)
+      const plan = plans.find((p) => p.ruleId === ruleId)
+      const meta = list.find((l) => l.ruleId === ruleId)
+      if (!plan || !meta) {
+        throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+      }
+      return this.toPreviewDetail(plan, meta)
     }
 
     const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })

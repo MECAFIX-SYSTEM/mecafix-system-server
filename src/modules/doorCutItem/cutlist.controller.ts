@@ -13,7 +13,7 @@
  *   POST  .../rebuild            Tạo bù sơ đồ cho dự án đã chốt mà chưa có sơ đồ        (SHOP_OWNER)
  *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
+ *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER: từ QUOTED trở đi; WORKSHOP_FABRICATOR, QC_INSPECTOR: chỉ khi PRODUCTION_CONFIRMED)
  *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (QUOTED / PRODUCTION_CONFIRMED / MANUFACTURING)
  */
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Type, UseGuards } from '@nestjs/common'
@@ -511,7 +511,16 @@ phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây
     summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Chi tiết sơ đồ cắt của 1 loại cây nhôm',
     description: `
 Thợ đứng máy cắt dùng API này để xem cây nào cắt những thanh nào. QC dùng để đối chiếu thanh đã cắt với sơ đồ.
-**Chỉ xem được sau khi chủ xưởng chốt sản xuất** (PRODUCTION_CONFIRMED trở đi). Dự án còn \`SURVEYING\`/\`QUOTED\` thì trả 400; lúc này chỉ dùng \`GET /cut-list\` (danh sách) để kiểm tra nhôm.
+
+### Quyền xem theo trạng thái dự án
+| Trạng thái | SHOP_OWNER | WORKSHOP_FABRICATOR / QC_INSPECTOR |
+|---|---|---|
+| \`SURVEYING\` | 400 | 400 |
+| \`QUOTED\` | Xem được, trả **bản xem trước** (\`isPreview = true\`, \`id = null\`) | 400 |
+| \`PRODUCTION_CONFIRMED\` | Xem được (sơ đồ đã lưu) | Xem được |
+| \`MANUFACTURING\` trở đi | Xem được (sơ đồ đã lưu) | 400 |
+
+> Thợ cắt và QC **chỉ** xem được chi tiết khi dự án đang \`PRODUCTION_CONFIRMED\`. Ở các trạng thái khác chỉ dùng được \`GET /cut-list\` (danh sách).
 
 ### Response 200
 \`{ success: true, data: {...} }\`. Gồm các field như API danh sách (\`profileCode\`, \`doorType\`, \`role\`,
@@ -538,15 +547,17 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
   @ApiParam({ name: 'ruleId', description: 'ID loại cây (UUID), lấy từ API danh sách' })
   @ApiResponse({
     status: 200,
-    description: 'Sơ đồ cắt của loại cây',
+    description:
+      'Sơ đồ cắt của loại cây. Chủ xưởng xem khi QUOTED thì là bản xem trước (isPreview = true), còn lại là sơ đồ đã lưu',
     schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PLAN }),
   })
   @ApiResponse({
     status: 400,
-    description: 'projectId hoặc ruleId không phải UUID hợp lệ, hoặc dự án chưa chốt sản xuất (còn SURVEYING / QUOTED)',
+    description:
+      'projectId hoặc ruleId không phải UUID hợp lệ; dự án còn SURVEYING; hoặc thợ cắt / QC xem khi dự án không ở PRODUCTION_CONFIRMED',
     schema: errorSchema(
       400,
-      'Chỉ xem được sơ đồ cắt chi tiết sau khi chủ xưởng chốt sản xuất',
+      'Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED',
       `${BASE_PATH}/${SAMPLE_RULE_ID}`,
     ),
   })
@@ -559,8 +570,12 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
     description: 'Không tìm thấy dự án, hoặc loại cây này chưa có sơ đồ cắt',
     schema: errorSchema(404, PLAN_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}`),
   })
-  findOne(@Param('projectId', ParseUUIDPipe) projectId: string, @Param('ruleId', ParseUUIDPipe) ruleId: string) {
-    return this.cutListService.findOne(projectId, ruleId)
+  findOne(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('ruleId', ParseUUIDPipe) ruleId: string,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.findOne(projectId, ruleId, user.role)
   }
 
   // -------------------------------------------------------------------------
