@@ -241,15 +241,13 @@ model Door {
   sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
   sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
 
-  createdAt   DateTime         @default(now())
-  glassStatus GlassOrderStatus @default(PENDING)
+  createdAt DateTime @default(now())
 
   // Relations
   tasks     Task[]
   qcTickets QcTicket[]
 
   @@index([projectId])
-  @@index([projectId, glassStatus])
   @@index([variantRuleId])
 }
 
@@ -361,14 +359,14 @@ model DoorGlassItem {
   projectId String // Trỏ logic về Project.id (Luồng 1)
   doorId    String // Trỏ logic về Door.id (Luồng 1)
 
-  autoDoorLabel String // Mã Cha khớp với bên nhôm: "D01", "S01", "F01"...
-  glassLabel    String // Mã Con dán tem kính: "K-D01", "K-S01", "K-D01-F"...
-
+  autoDoorLabel     String // Mã Cha khớp với bên nhôm: "D01", "S01", "F01"...
+  glassLabel        String // Mã Con dán tem kính: "K-D01", "K-S01", "K-D01-F"...
+  status            GlassOrderStatus @default(PENDING)
   componentPosition String? // null nếu cửa đơn; "TOP", "BOTTOM"... nếu cửa chia đố
   glassType         GlassType // Tái sử dụng Enum GlassType của Luồng 1
-  widthMm           Decimal   @db.Decimal(8, 2)
-  heightMm          Decimal   @db.Decimal(8, 2)
-  quantity          Int       @default(1)
+  widthMm           Decimal          @db.Decimal(8, 2)
+  heightMm          Decimal          @db.Decimal(8, 2)
+  quantity          Int              @default(1)
 
   isActualMeasured Boolean @default(false) // Thợ đo lại thực tế sau khi ép khung
   isInstalled      Boolean @default(false) // Thợ vào kính xong thì tick = true
@@ -386,10 +384,9 @@ model GlassOrder {
   id        String @id @default(uuid())
   projectId String @unique // Trỏ logic về Project.id (Luồng 1)
 
-  status         GlassOrderStatus @default(PENDING)
   supplierName   String?
-  totalAreaM2    Decimal          @default(0) @db.Decimal(8, 2)
-  totalCost      Decimal          @default(0) @db.Decimal(12, 2)
+  totalAreaM2    Decimal @default(0) @db.Decimal(8, 2)
+  totalCost      Decimal @default(0) @db.Decimal(12, 2)
   glassSpecsJson Json // Snapshot danh sách DoorGlassItem lúc chốt gửi nhà máy
 
   createdAt DateTime @default(now())
