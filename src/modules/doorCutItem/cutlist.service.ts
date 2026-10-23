@@ -349,14 +349,17 @@ export class CutListService {
       if (project.status !== ProjectStatus.QUOTED) {
         throw new BadRequestException('Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED')
       }
+      // Bắt buộc phải giao thợ cắt và thợ cắt kiểm tra xong cây nhôm trước khi chốt
+      if (!project.assignedFabricatorId) {
+        throw new BadRequestException('Phải giao thợ cắt và thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
+      }
 
       const plans = await this.optimizeInTx(tx, projectId)
 
-      // Đã giao thợ cắt thì thợ cắt phải kiểm tra xong cây nhôm trước khi chủ xưởng chốt.
-      // Chưa giao thợ cắt thì không chặn (xưởng không có thợ cắt vẫn chốt được).
+      // Thợ cắt phải kiểm tra xong cây nhôm trước khi chủ xưởng chốt.
       const inspected = await this.loadInspectedRuleIds(tx, projectId)
       const notInspected = plans.filter((p) => !inspected.has(p.ruleId))
-      if (project.assignedFabricatorId && notInspected.length > 0) {
+      if (notInspected.length > 0) {
         throw new BadRequestException(
           `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${notInspected.length} loại cây chưa kiểm tra (${notInspected
             .map((p) => p.profileCode)
@@ -982,7 +985,7 @@ export class CutListService {
       const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
       const trimmed = await tx.projectProfileTrim.updateMany({
         where: { projectId, trimMm: { gt: 0 } },
-        data: { trimMm: 0 },
+        data: { trimMm: 0, note: null },
       })
 
       const { list } = await this.buildPreview(projectId, tx)
