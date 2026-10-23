@@ -3,28 +3,24 @@
  *
  * LUỒNG:
  *   0. Số đo từng bộ cửa (Door.componentMeasurements) được BÓC TÁCH thành các thanh nhôm cần cắt
- *      bởi `buildCutItems` (cut-item-builder.ts): khung bao theo phủ bì, cánh theo hướng mở trong/ngoài
- *      để chọn đúng mã nhôm, kèm ký hiệu bút lông (D01-KBĐ, D01-CĐ1...).
- *   0b. [MỚI] Khi dự án còn QUOTED, thợ cắt được giao dự án kiểm tra cây nhôm trong kho. Cây loại nào bị
- *      hỏng đầu thì gọt bỏ rồi nhập số mm đã gọt (`adjustTrim`, theo TỪNG loại cây). Số liệu lưu ở bảng
- *      ProjectProfileTrim (chưa có CutListPlan). Loại cây nào không hỏng thì không cần nhập (= 0).
- *      Trạng thái "đã kiểm tra" của từng loại cây = ProjectProfileTrim.isInspected (kể cả trimMm = 0 là cây tốt).
- *      Thợ cắt bấm `completeInspection` để đánh dấu mọi loại cây còn lại là tốt (tạo dòng trimMm = 0).
- *      Dự án đã giao thợ cắt thì chỉ chốt được khi mọi loại cây đã kiểm tra.
- *   1. Chủ xưởng chốt đơn: QUOTED -> PRODUCTION_CONFIRMED.
- *      `confirmProduction()` bóc tách + ghi DoorCutItem + chạy tối ưu TOÀN BỘ loại cây (có áp dụng số
- *      trim đã nhập ở bước 0b) + đổi trạng thái trong 1 transaction. Lỗi ở đâu thì không có gì bị đổi.
+ *      bởi `buildCutItems` (cut-item-builder.ts).
+ *   0b. Khi dự án còn QUOTED, thợ cắt được giao dự án kiểm tra cây nhôm trong kho. Cây loại nào bị
+ *      hỏng đầu thì gọt bỏ rồi nhập số mm đã gọt (`adjustTrim`, theo TỪNG loại cây). Lưu ở ProjectProfileTrim.
+ *      Thợ cắt bấm `completeInspection` để đánh dấu mọi loại cây còn lại là tốt.
+ *   0c. [MỚI] Dự án còn QUOTED, chủ xưởng xem bản xem trước, thấy hao phí lớn thì chỉnh LƯỠI CƯA (kerfMm)
+ *      và/hoặc SỐ DƯ MONG MUỐN (pieceAllowanceMm) của TỪNG loại cây (`updateCutSettings`). Hệ thống chạy lại thuật toán.
+ *      Không ưng thì `resetCutSettings`: lưỡi cưa về 3mm, số dư về theo danh mục, phần hỏng về 0mm.
+ *      Nơi lưu: 1 dòng CutListPlan cho loại cây đó (cột kerfMm, pieceAllowanceMm). Khi dự án còn SURVEYING / QUOTED,
+ *      dòng này CHỈ là cài đặt, KHÔNG phải sơ đồ chính thức: mọi API xem đều tính lại bản xem trước.
+ *   1. Chủ xưởng chốt đơn: QUOTED -> PRODUCTION_CONFIRMED. `confirmProduction()` bóc tách + ghi DoorCutItem + chạy tối ưu
+ *      (áp dụng trim của thợ cắt + kerf / số dư chủ xưởng đã chỉnh) + đổi trạng thái trong 1 transaction.
  *   1b. Dự án đã chuyển trạng thái bằng đường khác (chưa có sơ đồ): `rebuildPlan()` tạo bù, KHÔNG đổi trạng thái.
- *   2. Thợ cắt / chủ xưởng / QC xem danh sách loại cây cần cắt (`findByProject`) và chi tiết từng loại (`findOne`).
- *      Dự án còn QUOTED (chưa chốt) thì xem được bản XEM TRƯỚC (isPreview = true), tính tại chỗ từ số đo
- *      và số trim đã nhập, không ghi CutListPlan.
- *   3. Sau khi chốt (PRODUCTION_CONFIRMED / MANUFACTURING), thợ cắt vẫn nhập lại `trimMm` được
- *      (`adjustTrim`), chạy lại RIÊNG loại cây đó. Số liệu cũng được ghi vào ProjectProfileTrim.
+ *      Lúc này không còn đọc cài đặt đã chỉnh: kerf về 3mm, số dư theo danh mục.
+ *   2. Xem danh sách loại cây (`findByProject`) và chi tiết (`findOne`).
+ *   3. Sau khi chốt, thợ cắt vẫn nhập lại `trimMm` được (`adjustTrim`), chạy lại RIÊNG loại cây đó.
  *
  * THỨ TỰ HIỂN THỊ: Loại cửa (cửa đi -> cửa sổ -> ô fix) -> Khung bao trước, Cánh sau -> mã cây nhôm.
  * Thuật toán nằm ở cutting-optimizer.ts (hàm thuần). Service này chỉ lo DB.
- * Số dư mong muốn (ProfileProductionRule.pieceAllowanceMm) được truyền vào thuật toán và lưu vào CutListPlan.pieceAllowanceMm.
- * Sơ đồ cũ đã chốt trước khi sửa lỗi này có pieceAllowanceMm = 0: chủ xưởng gọi POST .../rebuild để tính lại.
  */
 import {
   BadRequestException,
@@ -38,6 +34,7 @@ import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
 import { CompleteAluminumInspectionDto } from './dto/complete-aluminum-inspection.dto'
+import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
 import { buildCutItems } from './cut-item-builder'
 
@@ -53,6 +50,12 @@ const TRIM_INSPECTABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ...PLA
 /** Quy hoạch động có thể chạy lâu với dự án lớn, mặc định 5s là không đủ */
 const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
 
+/**
+ * Dự án đã có sơ đồ cắt CHÍNH THỨC trong DB hay chưa.
+ * SURVEYING / QUOTED: CutListPlan (nếu có) chỉ là cài đặt lưỡi cưa / số dư chủ xưởng đã chỉnh, không phải sơ đồ chính thức.
+ */
+const hasOfficialPlan = (status: ProjectStatus) => status !== ProjectStatus.SURVEYING && status !== ProjectStatus.QUOTED
+
 /** Các cột trả cho danh sách (không gồm cuttingPatterns cho nhẹ) */
 const SUMMARY_SELECT = {
   id: true,
@@ -67,6 +70,12 @@ const SUMMARY_SELECT = {
   pieceAllowanceMm: true,
   updatedAt: true,
 } satisfies Prisma.CutListPlanSelect
+
+/** Lưỡi cưa / số dư chủ xưởng chỉnh riêng cho 1 loại cây của 1 dự án. undefined = dùng mặc định */
+interface CutSetting {
+  kerfMm?: number
+  pieceAllowanceMm?: number
+}
 
 /** Loại cây sau khi gắn thông tin phân loại (kết quả của enrich) */
 type Enriched<T> = T & {
@@ -147,6 +156,23 @@ export class CutListService {
     return new Map(rows.map((r) => [r.ruleId, Number(r.trimMm)]))
   }
 
+  /**
+   * Lưỡi cưa / số dư chủ xưởng đã chỉnh theo từng loại cây (ruleId -> setting).
+   * Đọc từ CutListPlan, CHỈ khi dự án đang QUOTED (lúc đó CutListPlan là nơi lưu cài đặt).
+   * Dự án đã chốt thì CutListPlan là sơ đồ chính thức nên không đọc như cài đặt: trả rỗng (dùng mặc định).
+   */
+  private async loadCutSettings(db: Db, projectId: string): Promise<Map<string, CutSetting>> {
+    const project = await db.project.findUnique({ where: { id: projectId }, select: { status: true } })
+    if (project?.status !== ProjectStatus.QUOTED) return new Map()
+    const rows = await db.cutListPlan.findMany({
+      where: { projectId },
+      select: { ruleId: true, kerfMm: true, pieceAllowanceMm: true },
+    })
+    return new Map(
+      rows.map((r) => [r.ruleId, { kerfMm: Number(r.kerfMm), pieceAllowanceMm: Number(r.pieceAllowanceMm) }]),
+    )
+  }
+
   /** Các loại cây thợ cắt đã kiểm tra (ProjectProfileTrim.isInspected = true) */
   private async loadInspectedRuleIds(db: Db, projectId: string): Promise<Set<string>> {
     const rows = await db.projectProfileTrim.findMany({
@@ -221,18 +247,29 @@ export class CutListService {
 
   /**
    * Chỉ TÍNH, KHÔNG ghi DB: bóc tách số đo các bộ cửa thành thanh nhôm rồi chạy tối ưu từng loại cây.
-   * Số mm hỏng/méo của từng loại cây lấy từ ProjectProfileTrim (thợ cắt nhập khi QUOTED hoặc sau khi chốt).
-   * `trimOverrides` (tùy chọn): ghi đè số trim của vài loại cây, dùng để chạy thử một số trim mới
-   * trước khi lưu (nếu thuật toán báo lỗi thì không lưu).
-   * Trả cả `items` (chi tiết cắt kèm ký hiệu) lẫn `plans` (sơ đồ cắt).
+   *   - trim (phần hỏng) lấy từ ProjectProfileTrim, `trimOverrides` ghi đè để chạy thử.
+   *   - kerf + số dư lấy theo thứ tự: `settingOverrides` (chạy thử) > cài đặt chủ xưởng đã lưu (CutListPlan khi QUOTED)
+   *     > mặc định (lưỡi 3mm, số dư theo ProfileProductionRule.pieceAllowanceMm).
    * Dùng chung cho chốt đơn (ghi lại) và xem trước khi dự án còn QUOTED (không ghi).
    */
-  private async buildPlans(db: Db, projectId: string, trimOverrides?: Map<string, number>) {
+  private async buildPlans(
+    db: Db,
+    projectId: string,
+    trimOverrides?: Map<string, number>,
+    settingOverrides?: Map<string, CutSetting>,
+  ) {
     const items = await buildCutItems(db, projectId)
 
     const trims = await this.loadTrims(db, projectId)
     if (trimOverrides) {
       for (const [ruleId, trimMm] of trimOverrides) trims.set(ruleId, trimMm)
+    }
+
+    const settings = await this.loadCutSettings(db, projectId)
+    if (settingOverrides) {
+      for (const [ruleId, override] of settingOverrides) {
+        settings.set(ruleId, { ...settings.get(ruleId), ...override })
+      }
     }
 
     // Phân loại theo từng loại cây: mỗi loại có mã và chiều dài riêng, phải tối ưu riêng
@@ -251,12 +288,15 @@ export class CutListService {
       const rule = ruleMap.get(ruleId)
       if (!rule) throw new NotFoundException(`Không tìm thấy loại cây nhôm ${ruleId} (đã bị xóa?)`)
 
-      // Số dư mong muốn của chủ xưởng cho loại cây này (bước 2 của thuật toán). 0 = chỉ cắt kín nhất
-      const allowanceMm = Number(rule.pieceAllowanceMm)
+      const setting = settings.get(ruleId)
+      // Chủ xưởng chỉnh riêng cho dự án thì dùng số đó, không thì lấy theo danh mục / mặc định
+      const allowanceMm = setting?.pieceAllowanceMm ?? Number(rule.pieceAllowanceMm)
+      const kerfMm = setting?.kerfMm ?? DEFAULT_KERF_MM
       // Phần hỏng/méo thợ cắt đã gọt bỏ ở đầu cây của loại này. Chưa nhập = 0 (cây tốt)
       const trimMm = trims.get(ruleId) ?? 0
+
       const result = optimizeCutting(this.toPieces(list), Number(rule.standardLengthMm), {
-        kerfMm: DEFAULT_KERF_MM,
+        kerfMm,
         trimMm,
         allowanceMm,
       })
@@ -268,7 +308,7 @@ export class CutListService {
         totalStockBars: result.totalStockBars,
         wastePercentage: result.wastePercentage,
         cuttingPatterns: result.cuttingPatterns as unknown as Prisma.InputJsonValue,
-        kerfMm: DEFAULT_KERF_MM,
+        kerfMm,
         trimMm,
         pieceAllowanceMm: allowanceMm, // lưu lại để adjustTrim chạy lại đúng số dư đã dùng lúc chốt
       })
@@ -285,7 +325,7 @@ export class CutListService {
   /**
    * Bóc tách + tối ưu + GHI DB (DoorCutItem và CutListPlan, ghi đè bản cũ).
    * Nhận `db` để chạy chung transaction với bước đổi trạng thái dự án.
-   * Mặc định lưỡi cưa 3mm; trimMm của từng loại cây lấy từ số thợ cắt đã nhập (chưa nhập = 0).
+   * buildPlans chạy TRƯỚC khi xóa CutListPlan nên đọc được cài đặt chủ xưởng đã chỉnh (khi QUOTED).
    */
   async optimizeInTx(db: Db, projectId: string) {
     const { plans, items } = await this.buildPlans(db, projectId)
@@ -346,6 +386,12 @@ export class CutListService {
             trimmedProfiles: plans
               .filter((p) => Number(p.trimMm) > 0)
               .map((p) => ({ profileCode: p.profileCode, trimMm: Number(p.trimMm) })),
+            // Lưỡi cưa / số dư đã dùng cho từng loại cây lúc chốt
+            cutSettings: plans.map((p) => ({
+              profileCode: p.profileCode,
+              kerfMm: Number(p.kerfMm),
+              pieceAllowanceMm: Number(p.pieceAllowanceMm),
+            })),
           },
         },
       })
@@ -363,6 +409,7 @@ export class CutListService {
   /**
    * Tạo bù / tạo lại sơ đồ cắt cho dự án ĐÃ qua bước chốt đơn (PRODUCTION_CONFIRMED hoặc MANUFACTURING).
    * KHÔNG đổi trạng thái. trimMm của từng loại cây được GIỮ theo số thợ cắt đã nhập (ProjectProfileTrim).
+   * Kerf về 3mm, số dư theo danh mục (không còn đọc cài đặt đã chỉnh lúc QUOTED).
    * Đã có thanh nào được cắt (isCut) thì chặn.
    */
   async rebuildPlan(projectId: string, userId: string) {
@@ -410,12 +457,18 @@ export class CutListService {
   // ===========================================================================
 
   /**
-   * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán (đã áp dụng số trim
-   * thợ cắt nhập), KHÔNG ghi CutListPlan, KHÔNG đổi trạng thái. Kết quả có isPreview = true, id/updatedAt/createdAt = null.
+   * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán (đã áp dụng trim thợ cắt
+   * nhập và kerf / số dư chủ xưởng chỉnh), KHÔNG ghi CutListPlan, KHÔNG đổi trạng thái.
+   * Kết quả có isPreview = true, id/updatedAt/createdAt = null.
    * Lỗi dữ liệu (thiếu cây nhôm trong danh mục, cửa chưa đo...) được ném ra thành 400 kèm mô tả rõ.
    */
-  private async buildPreview(projectId: string, db: Db = this.prisma, trimOverrides?: Map<string, number>) {
-    const { plans, items, inspectedRuleIds } = await this.buildPlans(db, projectId, trimOverrides)
+  private async buildPreview(
+    projectId: string,
+    db: Db = this.prisma,
+    trimOverrides?: Map<string, number>,
+    settingOverrides?: Map<string, CutSetting>,
+  ) {
+    const { plans, items, inspectedRuleIds } = await this.buildPlans(db, projectId, trimOverrides, settingOverrides)
 
     const pieceCounts = new Map<string, number>()
     for (const item of items) {
@@ -430,7 +483,7 @@ export class CutListService {
       profileName: p.profileName,
       totalStockBars: p.totalStockBars,
       wastePercentage: Number(p.wastePercentage),
-      kerfMm: DEFAULT_KERF_MM,
+      kerfMm: Number(p.kerfMm ?? DEFAULT_KERF_MM),
       trimMm: Number(p.trimMm ?? 0),
       pieceAllowanceMm: Number(p.pieceAllowanceMm ?? 0),
       updatedAt: null,
@@ -450,6 +503,7 @@ export class CutListService {
       id: null,
       createdAt: null,
       updatedAt: null,
+      kerfMm: Number(plan.kerfMm ?? DEFAULT_KERF_MM),
       trimMm: Number(plan.trimMm ?? 0),
       doorType: meta.doorType,
       role: meta.role,
@@ -464,39 +518,41 @@ export class CutListService {
 
   /**
    * Danh sách loại cây cần cắt của dự án, đã sắp theo thứ tự cắt.
-   *   - Đã chốt sản xuất (có sơ đồ trong DB): trả sơ đồ đã lưu, isPreview = false.
-   *   - Còn QUOTED, chưa chốt: trả bản XEM TRƯỚC tính tại chỗ (không lưu), isPreview = true.
-   *   - Còn lại (SURVEYING...): trả mảng rỗng, không phải lỗi.
+   *   - QUOTED: luôn trả bản XEM TRƯỚC tính tại chỗ (isPreview = true), đã áp dụng trim + kerf / số dư đã chỉnh.
+   *   - Đã chốt sản xuất: trả sơ đồ đã lưu, isPreview = false.
+   *   - SURVEYING: trả mảng rỗng, không phải lỗi.
    */
   async findByProject(projectId: string) {
     const status = await this.getProjectStatus(projectId)
 
-    const rows = await this.prisma.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
-    if (rows.length > 0) {
-      const saved = await this.enrich(this.prisma, rows)
-      return this.withInspection(
-        this.prisma,
-        projectId,
-        saved.map((r) => ({ ...r, isPreview: false })),
-      )
-    }
+    if (status === ProjectStatus.QUOTED) return (await this.buildPreview(projectId)).list
+    if (!hasOfficialPlan(status)) return []
 
-    if (status !== ProjectStatus.QUOTED) return []
-    return (await this.buildPreview(projectId)).list
+    const rows = await this.prisma.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
+    if (rows.length === 0) return []
+    const saved = await this.enrich(this.prisma, rows)
+    return this.withInspection(
+      this.prisma,
+      projectId,
+      saved.map((r) => ({ ...r, isPreview: false })),
+    )
   }
 
   /** Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây. Dự án còn QUOTED thì trả bản xem trước. */
   async findOne(projectId: string, ruleId: string) {
     const status = await this.getProjectStatus(projectId)
 
-    const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })
-    if (plan) return this.enrichOne(plan)
-
     if (status === ProjectStatus.QUOTED) {
       const { plans, list } = await this.buildPreview(projectId)
       const target = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (target && meta) return this.toPreviewDetail(target, meta)
+      throw new NotFoundException('Loại cây này chưa có sơ đồ cắt')
+    }
+
+    if (hasOfficialPlan(status)) {
+      const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })
+      if (plan) return this.enrichOne(plan)
     }
     throw new NotFoundException('Loại cây này chưa có sơ đồ cắt')
   }
@@ -548,11 +604,13 @@ export class CutListService {
             profileCode: r.profileCode,
             profileName: r.profileName,
           }))
-        : await this.prisma.cutListPlan.findMany({
-            where: { projectId },
-            select: { ruleId: true, profileCode: true, profileName: true },
-            orderBy: { profileCode: 'asc' },
-          })
+        : hasOfficialPlan(project.status)
+          ? await this.prisma.cutListPlan.findMany({
+              where: { projectId },
+              select: { ruleId: true, profileCode: true, profileName: true },
+              orderBy: { profileCode: 'asc' },
+            })
+          : []
 
     const trimRows = await this.prisma.projectProfileTrim.findMany({
       where: { projectId },
@@ -665,7 +723,6 @@ export class CutListService {
    * Thợ cắt nhập `trimMm` (phần hỏng/méo đã gọt bỏ ở đầu cây) cho 1 loại cây.
    * Chiều dài khả dụng = standardLengthMm - trimMm. Nhập 0 để quay về cây tốt.
    *   - Dự án QUOTED (trước khi chốt đơn): lưu vào ProjectProfileTrim, trả bản xem trước mới của loại cây đó.
-   *     Lúc chủ xưởng chốt, hệ thống dùng số này để tối ưu.
    *   - Dự án PRODUCTION_CONFIRMED / MANUFACTURING: chạy lại sơ đồ đã lưu của riêng loại cây này.
    * Chỉ thợ cắt ĐƯỢC GIAO dự án mới nhập được.
    */
@@ -830,5 +887,116 @@ export class CutListService {
       }),
     ])
     return this.enrichOne(updated)
+  }
+
+  // ===========================================================================
+  // 4. CHỦ XƯỞNG CHỈNH LƯỠI CƯA / SỐ DƯ MONG MUỐN, CHẠY LẠI THUẬT TOÁN
+  // ===========================================================================
+
+  /**
+   * Chủ xưởng chỉnh lưỡi cưa (kerfMm) và/hoặc số dư mong muốn (pieceAllowanceMm) của RIÊNG 1 loại cây,
+   * khi dự án còn QUOTED. Chạy thử thuật toán với số mới (lỗi thì không lưu), hợp lệ mới lưu rồi trả bản xem trước mới.
+   *   - Số này theo dự án, KHÔNG đổi danh mục ProfileProductionRule.
+   *   - Lưu vào 1 dòng CutListPlan của loại cây (cài đặt, không phải sơ đồ chính thức khi còn QUOTED).
+   *   - Phần hỏng thợ cắt đã nhập (trimMm) được giữ nguyên.
+   *   - Field nào không gửi thì giữ giá trị hiện tại (đã chỉnh trước đó, hoặc mặc định).
+   */
+  async updateCutSettings(projectId: string, ruleId: string, dto: UpdateCutSettingsDto, userId: string) {
+    if (dto.kerfMm === undefined && dto.pieceAllowanceMm === undefined) {
+      throw new BadRequestException('Phải truyền ít nhất một trong hai: kerfMm hoặc pieceAllowanceMm')
+    }
+    const override: CutSetting = {
+      ...(dto.kerfMm !== undefined && { kerfMm: dto.kerfMm }),
+      ...(dto.pieceAllowanceMm !== undefined && { pieceAllowanceMm: dto.pieceAllowanceMm }),
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ chỉnh lưỡi cưa / số dư khi dự án đang ở trạng thái QUOTED')
+      }
+
+      // Giá trị đã chỉnh trước đó (để ghi log), đọc trước khi ghi
+      const before = (await this.loadCutSettings(tx, projectId)).get(ruleId)
+
+      // Chạy thử với số mới: có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì
+      const { plans, list } = await this.buildPreview(projectId, tx, undefined, new Map([[ruleId, override]]))
+      const plan = plans.find((p) => p.ruleId === ruleId)
+      const meta = list.find((l) => l.ruleId === ruleId)
+      if (!plan || !meta) {
+        throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+      }
+
+      await tx.cutListPlan.upsert({
+        where: { projectId_ruleId: { projectId, ruleId } },
+        create: plan,
+        update: {
+          kerfMm: plan.kerfMm,
+          pieceAllowanceMm: plan.pieceAllowanceMm,
+          trimMm: plan.trimMm,
+          totalStockBars: plan.totalStockBars,
+          wastePercentage: plan.wastePercentage,
+          cuttingPatterns: plan.cuttingPatterns,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'UPDATE_CUT_SETTINGS',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: {
+            ruleId,
+            profileCode: plan.profileCode,
+            kerfMmBefore: before?.kerfMm ?? null,
+            pieceAllowanceMmBefore: before?.pieceAllowanceMm ?? null,
+            kerfMmAfter: Number(plan.kerfMm),
+            pieceAllowanceMmAfter: Number(plan.pieceAllowanceMm),
+            totalStockBarsAfter: plan.totalStockBars,
+            wastePercentageAfter: Number(plan.wastePercentage),
+          },
+        },
+      })
+
+      return this.toPreviewDetail(plan, meta)
+    }, LONG_TX_OPTIONS)
+  }
+
+  /**
+   * Reset sơ đồ về mặc định khi dự án còn QUOTED:
+   *   - Xóa mọi cài đặt kerf / số dư chủ xưởng đã chỉnh (lưỡi cưa về 3mm, số dư về theo danh mục).
+   *   - Đưa phần hỏng thợ cắt đã nhập về 0mm (giữ nguyên trạng thái "đã kiểm tra").
+   * Trả danh sách bản xem trước mới của cả dự án.
+   */
+  async resetCutSettings(projectId: string, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ reset sơ đồ khi dự án đang ở trạng thái QUOTED')
+      }
+
+      // QUOTED thì CutListPlan chỉ là cài đặt nên xóa hết là an toàn
+      const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
+      const trimmed = await tx.projectProfileTrim.updateMany({
+        where: { projectId, trimMm: { gt: 0 } },
+        data: { trimMm: 0 },
+      })
+
+      const { list } = await this.buildPreview(projectId, tx)
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'RESET_CUT_SETTINGS',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: { clearedSettings: cleared.count, clearedTrims: trimmed.count },
+        },
+      })
+      return list
+    }, LONG_TX_OPTIONS)
   }
 }

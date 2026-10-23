@@ -40,6 +40,7 @@ import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { CompleteAluminumInspectionDto } from './dto/complete-aluminum-inspection.dto'
+import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
 // ---------------------------------------------------------------------------
 // Dữ liệu mẫu chỉ phục vụ hiển thị Swagger (không ảnh hưởng logic chạy thật)
@@ -707,5 +708,115 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **tr
     @CurrentUser() user: User, // lấy user từ JWT để ghi AuditLog và kiểm tra thợ cắt được giao dự án
   ) {
     return this.cutListService.adjustTrim(projectId, ruleId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // POST /projects/:projectId/cut-list/reset-settings  -  Reset về mặc định
+  // -------------------------------------------------------------------------
+  @Post('reset-settings')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Reset sơ đồ cắt về mặc định (lưỡi cưa 3mm, số dư theo danh mục, phần hỏng 0mm)',
+    description: `
+Dùng khi dự án còn **\`QUOTED\`** mà chỉnh thử không ưng:
+- Xóa mọi \`kerfMm\` / \`pieceAllowanceMm\` chủ xưởng đã chỉnh: lưỡi cưa về **3mm**, số dư về giá trị trong danh mục cây nhôm.
+- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của mọi loại cây về **0mm**. Trạng thái "đã kiểm tra" của thợ cắt được giữ nguyên.
+- Chạy lại thuật toán cho toàn bộ loại cây.
+
+FE nên hỏi xác nhận trước khi gọi.
+
+### Response 201
+\`{ success: true, data: [...] }\`: danh sách loại cây (bản xem trước), cùng cấu trúc và thứ tự với \`GET /cut-list\`.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã reset và tính lại. Trả danh sách loại cây (isPreview = true)',
+    schema: successSchema(CutListPlanListEnvelopeDto, { success: true, data: SAMPLE_LIST }),
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án không ở QUOTED',
+    schema: errorSchema(400, 'Chỉ reset sơ đồ khi dự án đang ở trạng thái QUOTED', `${BASE_PATH}/reset-settings`),
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/reset-settings`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: PROJECT_NOT_FOUND,
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/reset-settings`),
+  })
+  resetSettings(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.resetCutSettings(projectId, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // PATCH /projects/:projectId/cut-list/:ruleId/settings  -  Chủ xưởng chỉnh lưỡi cưa / số dư
+  // -------------------------------------------------------------------------
+  @Patch(':ruleId/settings')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Chỉnh lưỡi cưa / số dư mong muốn của 1 loại cây, hệ thống chạy lại thuật toán',
+    description: `
+Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /cut-list\`) thấy hao phí lớn.
+Chỉ gửi field cần đổi, **ít nhất 1 trong 2**:
+- \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
+- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
+
+### Lưu ý
+- Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.
+- Hệ thống chạy thử thuật toán với số mới, hợp lệ mới lưu. Phần hỏng thợ cắt đã nhập (\`trimMm\`) được giữ nguyên.
+- Chỉnh được nhiều lần, nhiều loại cây. Khi chủ xưởng chốt sản xuất (\`POST /cut-list/confirm-production\`), hệ thống dùng đúng các số này.
+- Muốn bỏ hết số đã chỉnh thì gọi \`POST /cut-list/reset-settings\`.
+
+### Response 200
+Bản xem trước mới của loại cây (\`isPreview = true\`), cùng cấu trúc API chi tiết. \`kerfMm\`, \`pieceAllowanceMm\`, \`totalStockBars\`, \`wastePercentage\` là số sau khi tính lại.
+FE nên gọi lại \`GET /cut-list\` để cập nhật tổng số cây của cả dự án.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiParam({ name: 'ruleId', description: 'ID loại cây (UUID), lấy từ API danh sách' })
+  @ApiBody({
+    type: UpdateCutSettingsDto,
+    examples: {
+      'Đổi lưỡi cưa': { value: { kerfMm: 4 } },
+      'Đổi số dư': { value: { pieceAllowanceMm: 500 } },
+      'Đổi cả hai': { value: { kerfMm: 3.5, pieceAllowanceMm: 700 } },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã chạy lại thuật toán, trả bản xem trước mới của loại cây',
+    schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PREVIEW_TRIMMED }),
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Không gửi field nào, giá trị ngoài khoảng cho phép, dự án không ở QUOTED, hoặc có thanh dài hơn cây khả dụng',
+    schema: errorSchema(
+      400,
+      'Chỉ chỉnh lưỡi cưa / số dư khi dự án đang ở trạng thái QUOTED',
+      `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`,
+    ),
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Không tìm thấy dự án, hoặc loại cây không nằm trong danh sách cây cần cắt',
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`),
+  })
+  updateCutSettings(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('ruleId', ParseUUIDPipe) ruleId: string,
+    @Body() dto: UpdateCutSettingsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.updateCutSettings(projectId, ruleId, dto, user.id)
   }
 }

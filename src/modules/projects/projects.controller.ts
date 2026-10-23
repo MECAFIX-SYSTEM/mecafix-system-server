@@ -461,7 +461,7 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xóa hồ sơ công trình',
-    description: 'Chỉ cho phép xóa khi công trình còn ở giai đoạn SURVEYING. Đã duyệt sản xuất sẽ bị chặn.',
+    description: 'Chỉ cho phép xóa khi công trình còn giai đoạn SURVEYING. Đã duyệt sản xuất sẽ bị chặn.',
   })
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
   async remove(@Param('id') id: string, @CurrentUser() user: User) {
