@@ -540,23 +540,21 @@ export class CutListService {
     )
   }
 
-  /** Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây. Dự án còn QUOTED thì trả bản xem trước. */
+  /**
+   * Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây.
+   * Chỉ xem được SAU KHI chủ xưởng chốt sản xuất (sơ đồ chính thức đã lưu).
+   * Dự án còn SURVEYING / QUOTED thì chặn: lúc này chỉ có danh sách (findByProject) để kiểm tra nhôm.
+   */
   async findOne(projectId: string, ruleId: string) {
     const status = await this.getProjectStatus(projectId)
 
-    if (status === ProjectStatus.QUOTED) {
-      const { plans, list } = await this.buildPreview(projectId)
-      const target = plans.find((p) => p.ruleId === ruleId)
-      const meta = list.find((l) => l.ruleId === ruleId)
-      if (target && meta) return this.toPreviewDetail(target, meta)
-      throw new NotFoundException('Loại cây này chưa có sơ đồ cắt')
+    if (!hasOfficialPlan(status)) {
+      throw new BadRequestException('Chỉ xem được sơ đồ cắt chi tiết sau khi chủ xưởng chốt sản xuất')
     }
 
-    if (hasOfficialPlan(status)) {
-      const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })
-      if (plan) return this.enrichOne(plan)
-    }
-    throw new NotFoundException('Loại cây này chưa có sơ đồ cắt')
+    const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })
+    if (!plan) throw new NotFoundException('Loại cây này chưa có sơ đồ cắt')
+    return this.enrichOne(plan)
   }
 
   /** Enrich 1 loại cây nhưng `cutSequence` phải đúng vị trí trong CẢ dự án, nên lấy danh sách đầy đủ rồi chọn. */
