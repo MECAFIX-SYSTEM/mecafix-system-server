@@ -116,13 +116,12 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedProjects     Project[]        @relation("AssignedProjects")
-  fabricationProjects  Project[]        @relation("AssignedFabricatorProjects")
-  installationProjects Project[]        @relation("AssignedInstallerProjects")
-  assignedTasks        Task[]           @relation("UserTasks")
-  qcInspections        QcTicket[]       @relation("UserQcTickets")
-  expenses             ProjectExpense[] @relation("UserExpenses")
-  auditLogs            AuditLog[]       @relation("UserAuditLogs")
+  assignedProjects     Project[]  @relation("AssignedProjects")
+  fabricationProjects  Project[]  @relation("AssignedFabricatorProjects")
+  installationProjects Project[]  @relation("AssignedInstallerProjects")
+  assignedTasks        Task[]     @relation("UserTasks")
+  qcInspections        QcTicket[] @relation("UserQcTickets")
+  auditLogs            AuditLog[] @relation("UserAuditLogs")
 
   @@index([role])
 }
@@ -185,7 +184,6 @@ model Project {
   doors     Door[]
   tasks     Task[]
   qcTickets QcTicket[]
-  expenses  ProjectExpense[]
 
   @@index([status])
   @@index([assignedToId])
@@ -243,16 +241,33 @@ model Door {
   sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
   sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
 
-  createdAt   DateTime         @default(now())
-  glassStatus GlassOrderStatus @default(PENDING)
+  createdAt DateTime @default(now())
 
   // Relations
   tasks     Task[]
   qcTickets QcTicket[]
 
   @@index([projectId])
-  @@index([projectId, glassStatus])
   @@index([variantRuleId])
+}
+
+model QcTicket {
+  id             String   @id @default(uuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  doorId         String?
+  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
+  inspectorId    String
+  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
+  stage          QcStage
+  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
+  failReason     String?  @db.Text
+  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
+  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
+  createdAt      DateTime @default(now())
+
+  @@index([projectId])
+  @@index([inspectorId])
 }
 
 // luồng 2 đặt kính tối ưu vật liệu
@@ -344,14 +359,14 @@ model DoorGlassItem {
   projectId String // Trỏ logic về Project.id (Luồng 1)
   doorId    String // Trỏ logic về Door.id (Luồng 1)
 
-  autoDoorLabel String // Mã Cha khớp với bên nhôm: "D01", "S01", "F01"...
-  glassLabel    String // Mã Con dán tem kính: "K-D01", "K-S01", "K-D01-F"...
-
+  autoDoorLabel     String // Mã Cha khớp với bên nhôm: "D01", "S01", "F01"...
+  glassLabel        String // Mã Con dán tem kính: "K-D01", "K-S01", "K-D01-F"...
+  status            GlassOrderStatus @default(PENDING)
   componentPosition String? // null nếu cửa đơn; "TOP", "BOTTOM"... nếu cửa chia đố
   glassType         GlassType // Tái sử dụng Enum GlassType của Luồng 1
-  widthMm           Decimal   @db.Decimal(8, 2)
-  heightMm          Decimal   @db.Decimal(8, 2)
-  quantity          Int       @default(1)
+  widthMm           Decimal          @db.Decimal(8, 2)
+  heightMm          Decimal          @db.Decimal(8, 2)
+  quantity          Int              @default(1)
 
   isActualMeasured Boolean @default(false) // Thợ đo lại thực tế sau khi ép khung
   isInstalled      Boolean @default(false) // Thợ vào kính xong thì tick = true
@@ -369,10 +384,9 @@ model GlassOrder {
   id        String @id @default(uuid())
   projectId String @unique // Trỏ logic về Project.id (Luồng 1)
 
-  status         GlassOrderStatus @default(PENDING)
   supplierName   String?
-  totalAreaM2    Decimal          @default(0) @db.Decimal(8, 2)
-  totalCost      Decimal          @default(0) @db.Decimal(12, 2)
+  totalAreaM2    Decimal @default(0) @db.Decimal(8, 2)
+  totalCost      Decimal @default(0) @db.Decimal(12, 2)
   glassSpecsJson Json // Snapshot danh sách DoorGlassItem lúc chốt gửi nhà máy
 
   createdAt DateTime @default(now())
@@ -393,25 +407,6 @@ model AuditLog {
 
   @@index([userId])
   @@index([targetEntity, targetId])
-}
-
-model QcTicket {
-  id             String   @id @default(uuid())
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  doorId         String?
-  door           Door?    @relation(fields: [doorId], references: [id], onDelete: SetNull)
-  inspectorId    String
-  inspector      User     @relation("UserQcTickets", fields: [inspectorId], references: [id])
-  stage          QcStage
-  isPassed       Boolean  @default(false) // BLOCK tiến độ nếu false
-  failReason     String?  @db.Text
-  checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
-  evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
-  createdAt      DateTime @default(now())
-
-  @@index([projectId])
-  @@index([inspectorId])
 }
 
 // =========================================================================
@@ -446,25 +441,4 @@ model Task {
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])
-}
-
-// =========================================================================
-// 6. KIỂM ĐỊNH CHẤT LƯỢNG (QC BLOCKING) & CHI PHÍ PHÁT SINH (Luồng 3, 4, 5)
-// =========================================================================
-
-model ProjectExpense {
-  id              String      @id @default(uuid())
-  projectId       String
-  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  reportedById    String
-  reportedBy      User        @relation("UserExpenses", fields: [reportedById], references: [id])
-  expenseType     ExpenseType
-  amount          Decimal     @db.Decimal(12, 2)
-  description     String      @db.Text
-  receiptImageUrl String?
-  isApproved      Boolean     @default(false)
-  createdAt       DateTime    @default(now())
-
-  @@index([projectId])
-  @@index([reportedById])
 }

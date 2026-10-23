@@ -11,10 +11,13 @@
  *     (dư càng ít càng tốt). Số cây tối thiểu này được chốt, các bước sau KHÔNG ĐƯỢC làm tăng số cây.
  *
  *   BƯỚC 2 - SỐ DƯ MONG MUỐN CỦA CHỦ XƯỞNG (allowanceMm = pieceAllowanceMm của loại cây, VD 700mm):
- *     Trong các cách cắt vẫn dùng đúng số cây ở bước 1, ưu tiên cách có NHIỀU CÂY DƯ ĐÚNG BẰNG số mong muốn nhất.
- *     Tìm tổ hợp thanh cho dư bằng mong muốn, nhận khi phần thanh còn lại vẫn xếp được trong số cây đã chốt.
+ *     Sinh NHIỀU PHƯƠNG ÁN rồi chấm điểm, lấy phương án tốt nhất (số cây không bao giờ vượt bước 1):
+ *       A = cắt dư ít nhất (kết quả bước 1)
+ *       B = tìm tổ hợp cho dư đúng bằng mong muốn trên toàn bộ thanh
+ *       C = KẾT HỢP: khóa các cây đã kín của A, chỉ tìm tổ hợp theo mong muốn cho phần thanh còn lại
+ *     Mỗi phương án thử thêm vài cách dồn dư. Điểm: ít cây > hao phí thấp > ít đầu mẩu riêng lẻ (1 đoạn dư dài hơn 2 đoạn ngắn) > dư dồn về ít cây > nhiều cây dư đúng mong muốn.
+ *     Số tròn thì C thường thắng, số không tròn thì A hoặc B thắng; không phương án nào được tệ hơn A.
  *     "Bằng" so sánh ở mức 1mm: dư 699,5 đến 700,5 đều là 700 (xem EQUAL_TOLERANCE_MM).
- *     Cây nào không có tổ hợp bằng mong muốn thì giữ cắt kín như bước 1.
  *
  * allowanceMm = 0 thì chỉ có bước 1.
  *
@@ -353,6 +356,99 @@ function packWithAllowance(
 }
 
 // ===========================================================================
+// Bước 2 (tiếp): sinh nhiều phương án và chấm điểm
+// ===========================================================================
+
+/** Số mức "cây đã kín" tối đa thử khóa khi tạo phương án kết hợp (C) */
+const MAX_LOCK_VARIANTS = 6
+
+const offcutOf = (bar: Item[], capacity: number) => Math.max(0, capacity - sumSize(bar))
+
+interface Score {
+  bars: number
+  /** Tổng waste của các cây dư BÉ HƠN số mong muốn (đây là tử số của % hao phí) */
+  wasted: number
+  /** Số cây có đoạn dư đạt mong muốn (>= số mong muốn): mỗi cây là 1 đầu mẩu riêng lẻ phải giữ. Càng ít càng tốt */
+  leftovers: number
+  /** Số cây dư đúng bằng số mong muốn */
+  exact: number
+  /** Tổng bình phương đoạn dư: càng lớn nghĩa là dư càng dồn về ít cây */
+  sq: number
+}
+
+/** Chấm điểm 1 phương án theo đúng cách tính hao phí cuối cùng */
+function scoreBars(bars: Item[][], stockLength: number, capacity: number, allowance: number, tolerance: number): Score {
+  let wasted = 0
+  let leftovers = 0
+  let exact = 0
+  let sq = 0
+  for (const bar of bars) {
+    const offcut = offcutOf(bar, capacity)
+    const reusable = allowance > 0 && offcut >= allowance - tolerance - EPS
+    if (reusable) leftovers++
+    else wasted += stockLength - bar.reduce((sum, item) => sum + item.length, 0)
+    if (allowance > 0 && Math.abs(offcut - allowance) <= tolerance + EPS) exact++
+    sq += offcut * offcut
+  }
+  return { bars: bars.length, wasted, leftovers, exact, sq }
+}
+
+/**
+ * Thứ tự ưu tiên: ít cây hơn > hao phí thấp hơn > ÍT đầu mẩu riêng lẻ hơn > dư dồn về ít cây hơn > nhiều cây dư đúng mong muốn hơn.
+ * Hao phí bằng nhau thì 1 đoạn dư dài dùng được hơn 2 đoạn dư ngắn (VD 1 cây dư 4 tốt hơn 2 cây dư 2).
+ */
+function isBetterScore(a: Score, b: Score): boolean {
+  if (a.bars !== b.bars) return a.bars < b.bars
+  if (Math.abs(a.wasted - b.wasted) > EPS) return a.wasted < b.wasted
+  if (a.leftovers !== b.leftovers) return a.leftovers < b.leftovers
+  if (Math.abs(a.sq - b.sq) > EPS) return a.sq > b.sq
+  return a.exact > b.exact
+}
+
+/**
+ * Sinh các phương án để so sánh (đều không vượt `minBars` cây):
+ *   A  = cắt dư ít nhất (kết quả bước 1)
+ *   B  = tìm tổ hợp dư đúng mong muốn trên TOÀN BỘ thanh
+ *   C  = KẾT HỢP: giữ nguyên các cây đã kín của A (dư nhỏ), chỉ tìm tổ hợp theo mong muốn cho phần thanh còn lại.
+ *        Thử nhiều mức "kín" (dư tăng dần) vì cây thật hiếm khi dư đúng 0.
+ * Số liệu tròn thì C cho kết quả đẹp, không tròn thì phương án thắng là A hoặc B, do bước chấm điểm quyết định.
+ */
+function buildCandidates(
+  sortedDesc: Item[],
+  capacity: number,
+  allowance: number,
+  tolerance: number,
+  base: Item[][],
+  minBars: number,
+): Item[][][] {
+  const candidates: Item[][][] = [base]
+
+  const all = packWithAllowance(sortedDesc, capacity, allowance, tolerance, minBars)
+  if (all) candidates.push(all)
+
+  const tightLevels = [
+    ...new Set(
+      base
+        .map((bar) => Math.round(offcutOf(bar, capacity) * 10) / 10)
+        .filter((offcut) => offcut < allowance - tolerance - EPS),
+    ),
+  ]
+    .sort((a, b) => a - b)
+    .slice(0, MAX_LOCK_VARIANTS)
+
+  for (const level of tightLevels) {
+    const locked = base.filter((bar) => offcutOf(bar, capacity) <= level + 0.05)
+    const open = base.filter((bar) => offcutOf(bar, capacity) > level + 0.05)
+    const room = minBars - locked.length
+    if (open.length === 0 || room <= 0) continue
+    const rest = open.flat().sort((a, b) => b.size - a.size)
+    const packed = packWithAllowance(rest, capacity, allowance, tolerance, room)
+    if (packed) candidates.push([...locked, ...packed])
+  }
+  return candidates
+}
+
+// ===========================================================================
 // Hàm chính
 // ===========================================================================
 
@@ -396,16 +492,32 @@ export function optimizeCutting(
   // Thanh dài xếp trước: khi nhiều tổ hợp cùng tổng thì ưu tiên dùng thanh dài (khó xếp hơn)
   const sortedDesc = [...items].sort((a, b) => b.size - a.size)
 
-  // BƯỚC 1: hao phí thấp nhất, chốt số cây tối thiểu
-  let bars = packMinimumWaste(sortedDesc, capacity)
-  const minBars = bars.length
+  // BƯỚC 1: hao phí thấp nhất, chốt số cây tối thiểu (phương án A)
+  const baseBars = packMinimumWaste(sortedDesc, capacity)
+  const minBars = baseBars.length
 
-  // BƯỚC 2: trong số cây đã chốt, ưu tiên cây có dư đúng bằng số mong muốn
+  // BƯỚC 2: sinh nhiều phương án (A, B, C...), mỗi phương án thử thêm vài cách sắp lại,
+  // rồi CHẤM ĐIỂM và lấy phương án tốt nhất. Số cây không bao giờ vượt minBars.
+  let bars = baseBars
   if (allowance > 0 && allowance < capacity) {
-    const withAllowance = packWithAllowance(sortedDesc, capacity, allowance, tolerance, minBars)
-    if (withAllowance) bars = withAllowance
+    let bestScore = scoreBars(bars, stockLength, capacity, allowance, tolerance)
+    for (const candidate of buildCandidates(sortedDesc, capacity, allowance, tolerance, baseBars, minBars)) {
+      // Mỗi phương án: giữ nguyên, hoặc dồn dư theo mong muốn, hoặc chỉ dồn dư về cây cuối
+      for (const variant of [
+        candidate,
+        improve(candidate, capacity, allowance, tolerance),
+        improve(candidate, capacity, 0, tolerance),
+      ]) {
+        const score = scoreBars(variant, stockLength, capacity, allowance, tolerance)
+        if (isBetterScore(score, bestScore)) {
+          bars = variant
+          bestScore = score
+        }
+      }
+    }
+  } else {
+    bars = improve(bars, capacity, 0, tolerance)
   }
-  bars = improve(bars, capacity, allowance, tolerance)
   bars.sort((a, b) => sumSize(b) - sumSize(a))
 
   const cuttingPatterns: CuttingBar[] = bars.map((bar, index) => {

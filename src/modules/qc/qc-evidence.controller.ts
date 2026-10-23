@@ -2,12 +2,14 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Inject,
   Param,
   Post,
   Query,
   UploadedFile,
   UseGuards,
   UseInterceptors,
+  forwardRef,
 } from '@nestjs/common'
 import { FileInterceptor } from '@nestjs/platform-express'
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger'
@@ -17,7 +19,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { User, UserRole } from '@prisma/client'
-import { ProjectsService } from './projects.service'
+import { ProjectsService } from '../projects/projects.service'
 import { QcEvidenceCategory } from './dto/qc-evidence-category.enum'
 import { UploadQcEvidenceDto } from './dto/upload-qc-evidence.dto'
 import { QcEvidenceStorageService, QcEvidenceFile } from './qc-evidence-storage.service'
@@ -28,6 +30,7 @@ import { QcEvidenceStorageService, QcEvidenceFile } from './qc-evidence-storage.
 @ApiBearerAuth('JWT-auth')
 export class QcEvidenceController {
   constructor(
+    @Inject(forwardRef(() => ProjectsService))
     private readonly projectsService: ProjectsService,
     private readonly evidenceStorage: QcEvidenceStorageService,
   ) {}

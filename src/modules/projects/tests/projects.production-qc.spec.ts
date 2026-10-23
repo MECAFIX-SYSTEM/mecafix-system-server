@@ -3,7 +3,7 @@ import { GlassOrderStatus, ProjectStatus, QcStage, UserRole } from '@prisma/clie
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
-import { QcEvidenceStorageService } from '../qc-evidence-storage.service'
+import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
