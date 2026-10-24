@@ -12,6 +12,7 @@
  *   CutListPlanDetailEnvelopeDto   { success, data: Plan }
  */
 import { ApiProperty } from '@nestjs/swagger'
+import { CutOptimizationStrategy } from '@prisma/client'
 
 /** 1 thanh được cắt từ cây nguyên */
 export class CutListCutDto {
@@ -137,6 +138,22 @@ export class CutListPlanSummaryDto {
   supportedSwing: string | null
 
   @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 5800,
+    description:
+      'Chiều dài cây nguyên của loại cây này (mm). Thợ cắt dùng khi kiểm tra kho để biết cây dài bao nhiêu. null nếu loại cây đã bị xóa khỏi danh mục',
+  })
+  standardLengthMm: number | null
+
+  @ApiProperty({
+    example: true,
+    description:
+      'true = thợ cắt đã kiểm tra loại cây này, tức đã gọi PATCH .../:ruleId/trim (kể cả trimMm = 0); server tự ghi ProjectProfileTrim.isInspected = true, FE không gửi field này. false = chưa kiểm tra',
+  })
+  isTrimInspected: boolean
+
+  @ApiProperty({
     example: 6,
     description: 'Tổng số THANH cần cắt của loại cây này trong dự án (đã cộng quantity của từng chi tiết)',
   })
@@ -150,6 +167,13 @@ export class CutListPlanSummaryDto {
   })
   cutSequence: number
 
+  @ApiProperty({
+    enum: CutOptimizationStrategy,
+    example: CutOptimizationStrategy.MIN_STOCK_BARS,
+    description: 'Chiến lược tối ưu được dùng để tạo sơ đồ cắt',
+  })
+  optimizationStrategy: CutOptimizationStrategy
+
   @ApiProperty({ example: 2, description: 'Tổng số CÂY nguyên (5800mm) cần xuất kho của loại cây này' })
   totalStockBars: number
 
@@ -158,8 +182,7 @@ export class CutListPlanSummaryDto {
     type: Number,
     example: 24.14,
     description:
-      '% hao phí = tổng waste của các cây có đoạn dư BÉ HƠN số mong muốn của chủ xưởng (isReusableOffcut = false) ÷ (tổng số cây lấy ra × chiều dài cây nguyên) × 100. ' +
-      'Cây dư bằng hoặc hơn mong muốn là đầu mẩu giữ lại nên waste của nó không tính là hao hụt, nhưng vẫn nằm trong tổng số cây ở mẫu số',
+      '% hao hụt / tổng chiều dài cây nguyên. MIN_STOCK_BARS tính mọi offcut; PRIORITIZE_REUSABLE_OFFCUTS chỉ tính offcut nhỏ hơn pieceAllowanceMm. Không bao gồm hao lưỡi cưa.',
   })
   wastePercentage: number
 
@@ -173,7 +196,8 @@ export class CutListPlanSummaryDto {
   @ApiProperty({
     type: Number,
     example: 0,
-    description: 'Phần méo thợ cắt đã nhập cho loại cây này (mm). 0 nếu chưa nhập hoặc cây thẳng',
+    description:
+      'Phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (mm), lấy từ ProjectProfileTrim khi kiểm tra lúc dự án QUOTED. 0 nếu chưa nhập hoặc cây tốt. Đã được trừ vào kết quả tối ưu',
   })
   trimMm: number
 

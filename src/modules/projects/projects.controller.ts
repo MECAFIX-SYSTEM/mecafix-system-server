@@ -60,7 +60,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[NHÂN SỰ] Xem danh sách công trình được phân công cho mình',
     description:
-      'SURVEYOR nhận dự án được giao qua assignedToId; WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers. Response gồm thông tin project, số đo cửa hiện có, biến thể và nhân sự được giao.',
+      'SURVEYOR nhận dự án được giao qua assignedToId; WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId (kể cả khi dự án còn QUOTED để kiểm tra cây nhôm); ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers. Response gồm thông tin project, số đo cửa hiện có, biến thể và nhân sự được giao.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
@@ -83,7 +83,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Danh sách thợ cắt và tình trạng rảnh/bận',
     description:
-      'Trả các tài khoản WORKSHOP_FABRICATOR đang hoạt động, trạng thái isAvailable và các project đang ở PRODUCTION_CONFIRMED được giao cho từng thợ. Thợ được xem là bận cắt khi còn project ở PRODUCTION_CONFIRMED; sau khi QC cắt đạt và project chuyển MANUFACTURING thì không còn tính là đang bận cắt.',
+      'Trả các tài khoản WORKSHOP_FABRICATOR đang hoạt động, trạng thái isAvailable và các project đang ở QUOTED hoặc PRODUCTION_CONFIRMED được giao cho từng thợ. Thợ được xem là bận khi còn project ở QUOTED (đang kiểm tra cây nhôm) hoặc PRODUCTION_CONFIRMED (đang cắt); sau khi QC cắt đạt và project chuyển MANUFACTURING thì không còn tính là đang bận cắt.',
   })
   @ApiResponse({
     status: 200,
@@ -218,7 +218,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
     description:
-      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR. Chỉ cho phép khi project ở PRODUCTION_CONFIRMED (sau khi đã duyệt sản xuất và sẵn sàng cắt). Đây là phân công trực tiếp trên project, không tạo Task.',
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR. Cho phép khi project ở QUOTED (để thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây trước khi chủ xưởng chốt) hoặc PRODUCTION_CONFIRMED. Đây là phân công trực tiếp trên project, không tạo Task.',
   })
   @ApiBody({
     type: AssignFabricatorDto,
@@ -461,7 +461,7 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xóa hồ sơ công trình',
-    description: 'Chỉ cho phép xóa khi công trình còn ở giai đoạn SURVEYING. Đã duyệt sản xuất sẽ bị chặn.',
+    description: 'Chỉ cho phép xóa khi công trình còn giai đoạn SURVEYING. Đã duyệt sản xuất sẽ bị chặn.',
   })
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
   async remove(@Param('id') id: string, @CurrentUser() user: User) {

@@ -1,0 +1,128 @@
+import { ForbiddenException } from '@nestjs/common'
+import { ProjectStatus, UserRole } from '@prisma/client'
+import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import { PrismaService } from '../../../database/prisma.service'
+import { CutListService } from '../cutlist.service'
+
+const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
+
+describe('CutListService cut item workflow', () => {
+  const tx = {
+    project: { findUnique: mockAsync() },
+    doorCutItem: {
+      findFirst: mockAsync(),
+      updateMany: mockAsync(),
+      findUnique: mockAsync(),
+      findMany: mockAsync(),
+    },
+    door: { findMany: mockAsync() },
+    auditLog: { create: mockAsync() },
+  }
+  const prisma = {
+    ...tx,
+    $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
+  }
+  const service = new CutListService(prisma as unknown as PrismaService)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('marks a cut item complete only for the assigned fabricator', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      assignedFabricatorId: 'fabricator-1',
+    })
+    tx.doorCutItem.findFirst.mockResolvedValue({
+      id: 'item-1',
+      pieceLabel: 'D01-KBĐ',
+      profileCode: 'C3303',
+      isCut: false,
+    })
+    tx.doorCutItem.updateMany.mockResolvedValue({ count: 1 })
+    tx.doorCutItem.findUnique.mockResolvedValue({
+      id: 'item-1',
+      projectId: 'project-1',
+      pieceLabel: 'D01-KBĐ',
+      profileCode: 'C3303',
+      quantity: 2,
+      isCut: true,
+    })
+    tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
+
+    const result = await service.markCutItemComplete('project-1', 'item-1', 'fabricator-1')
+
+    expect(tx.doorCutItem.updateMany).toHaveBeenCalledWith({
+      where: { id: 'item-1', projectId: 'project-1', isCut: false },
+      data: { isCut: true },
+    })
+    expect(result.item).toEqual(expect.objectContaining({ pieceLabel: 'D01-KBĐ', quantity: 2, isCut: true }))
+    expect(tx.auditLog.create).toHaveBeenCalled()
+  })
+
+  it('denies a fabricator who is not assigned to the project', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      assignedFabricatorId: 'another-fabricator',
+    })
+
+    await expect(service.markCutItemComplete('project-1', 'item-1', 'fabricator-1')).rejects.toThrow(ForbiddenException)
+    expect(tx.doorCutItem.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('returns only cut items and includes door and component details for an assigned installer', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      name: 'Project One',
+      status: ProjectStatus.READY_TO_SHIP,
+      assignedInstallers: [{ id: 'installer-1' }],
+    })
+    tx.doorCutItem.findMany.mockResolvedValue([
+      {
+        id: 'item-1',
+        doorId: 'door-1',
+        autoDoorLabel: 'D01',
+        pieceLabel: 'D01-T-KBĐ',
+        componentPosition: 'TOP',
+        partName: 'Khung bao đứng',
+        profileCode: 'C3303',
+        profileName: 'Khung bao cửa đi',
+        cutLengthMm: { toString: () => '2100' },
+        cutAngleLeft: 45,
+        cutAngleRight: 90,
+        quantity: 1,
+        isCut: true,
+        isAssembled: false,
+      },
+    ])
+    tx.door.findMany.mockResolvedValue([
+      {
+        id: 'door-1',
+        code: 'D1',
+        doorType: 'CASEMENT_DOOR',
+        openingDirection: 'LEFT',
+        rawWidth: { toString: () => '900' },
+        rawHeight: { toString: () => '2100' },
+      },
+    ])
+
+    const result = await service.getCutItemsForAssembly('project-1', 'installer-1', UserRole.ON_SITE_INSTALLER)
+
+    expect(tx.doorCutItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { projectId: 'project-1', isCut: true } }),
+    )
+    expect(result.items[0]).toEqual(
+      expect.objectContaining({
+        pieceLabel: 'D01-T-KBĐ',
+        componentPosition: 'TOP',
+        cutLengthMm: 2100,
+        door: expect.objectContaining({ code: 'D1', rawWidthMm: 900, rawHeightMm: 2100 }),
+      }),
+    )
+  })
+})

@@ -1,15 +1,20 @@
 /**
  * cutlist.controller.ts - API CẮT NHÔM
  *
- * Việc tối ưu chạy khi chốt đơn (QUOTED -> PRODUCTION_CONFIRMED) qua POST .../confirm-production
- * (xem CutListService.confirmProduction). Không có API "chạy tối ưu" thủ công riêng.
+ * Luồng mới:
+ *   1. Dự án QUOTED: thợ cắt được giao dự án kiểm tra cây nhôm, loại nào hỏng thì gọt bỏ và nhập
+ *      số mm qua PATCH .../:ruleId/trim (theo từng loại cây). Cây không hỏng thì bỏ qua.
+ *   1b. Mỗi loại cây thợ cắt đều phải gọi PATCH .../:ruleId/trim (cây tốt nhập trimMm = 0) để được ghi là đã kiểm tra. GET .../inspection xem tình trạng.
+ *   2. Chủ xưởng xem bản xem trước (đã trừ phần hỏng) rồi chốt qua POST .../confirm-production.
+ *      Dự án đã giao thợ cắt mà thợ chưa kiểm tra xong thì không chốt được.
  *
  * Đường dẫn gốc: /api/v1/projects/:projectId/cut-list (prefix api/v1 đặt ở main.ts)
  *   POST  .../confirm-production Chốt sản xuất: tối ưu + QUOTED -> PRODUCTION_CONFIRMED (SHOP_OWNER)
  *   POST  .../rebuild            Tạo bù sơ đồ cho dự án đã chốt mà chưa có sơ đồ        (SHOP_OWNER)
+ *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   PATCH .../:ruleId/trim     Thợ cắt nhập phần méo, chạy lại (WORKSHOP_FABRICATOR)
+ *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER: từ QUOTED trở đi; WORKSHOP_FABRICATOR, QC_INSPECTOR: chỉ khi PRODUCTION_CONFIRMED)
+ *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (chỉ QUOTED)
  */
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Type, UseGuards } from '@nestjs/common'
 import {
@@ -27,11 +32,14 @@ import {
 import { User, UserRole } from '@prisma/client'
 import { CutListService } from './cutlist.service'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
+import { MarkCutItemCompleteDto } from './dto/mark-cut-item-complete.dto'
+
 import { CutListPlanDetailEnvelopeDto, CutListPlanListEnvelopeDto } from './dto/cut-list-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
+import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
 // ---------------------------------------------------------------------------
 // Dữ liệu mẫu chỉ phục vụ hiển thị Swagger (không ảnh hưởng logic chạy thật)
@@ -70,8 +78,10 @@ const summary = (o: {
   projectId: SAMPLE_PROJECT_ID,
   ruleId: SAMPLE_RULE_ID,
   isPreview: false,
+  standardLengthMm: 5800,
   kerfMm: 3,
   trimMm: 0,
+  isTrimInspected: false,
   pieceAllowanceMm: 0,
   updatedAt: SAMPLE_TIME,
   ...o,
@@ -168,6 +178,18 @@ const SAMPLE_PLAN = {
   createdAt: SAMPLE_TIME,
 }
 
+/** Bản xem trước (dự án QUOTED) sau khi thợ cắt nhập trim 50mm cho loại cây mẫu */
+const SAMPLE_PREVIEW_TRIMMED = {
+  ...SAMPLE_PLAN,
+  id: null,
+  isPreview: true,
+  isTrimInspected: true, // sau khi gọi /trim, loại cây này luôn được server đánh dấu đã kiểm tra
+  trimMm: 50,
+  createdAt: null,
+  updatedAt: null,
+  cuttingPatterns: SAMPLE_PLAN.cuttingPatterns.map((bar) => ({ ...bar, trimMm: 50 })),
+}
+
 /** Schema thành công: allOf giữ tab "Schema", example hiện dữ liệu thật cho FE xem */
 const successSchema = (model: Type<unknown>, example: unknown) => ({
   allOf: [{ $ref: getSchemaPath(model) }],
@@ -179,6 +201,7 @@ const errorSchema = (statusCode: number, message: string | string[], path: strin
 })
 
 const FORBIDDEN_MESSAGE = 'Tài khoản không đủ quyền thực hiện hành động này'
+const NOT_ASSIGNED_MESSAGE = 'Bạn không được phân công cắt nhôm cho dự án này'
 const PROJECT_NOT_FOUND = 'Không tìm thấy dự án'
 const PLAN_NOT_FOUND = 'Loại cây này chưa có sơ đồ cắt'
 
@@ -204,8 +227,15 @@ export class CutListController {
     description: `
 Bước chốt đơn của chủ xưởng. Hệ thống làm **3 việc trong 1 transaction** (lỗi ở bất kỳ bước nào thì không có gì bị đổi):
 1. Gom chi tiết cắt (\`DoorCutItem\`) của dự án, chạy thuật toán tối ưu **riêng cho từng loại cây** và lưu sơ đồ cắt.
+   Phần hỏng/méo (\`trimMm\`) mà **thợ cắt đã nhập khi dự án còn QUOTED** được trừ vào chiều dài từng loại cây tương ứng.
+   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra thì không chốt được.
 2. Đổi trạng thái dự án \`QUOTED\` → \`PRODUCTION_CONFIRMED\`.
 3. Ghi \`AuditLog\` (\`CONFIRM_PRODUCTION\`).
+
+### Quy trình khuyến nghị (dự án đã giao thợ cắt thì thợ cắt phải kiểm tra xong, xem GET /cut-list/inspection)
+1. Chủ xưởng giao thợ cắt cho dự án (\`PATCH /projects/{id}/assign-fabricator\`, cho phép khi \`QUOTED\` hoặc \`PRODUCTION_CONFIRMED\`).
+2. Thợ cắt kiểm tra cây nhôm trong kho, loại nào hỏng thì gọt bỏ và nhập qua \`PATCH /cut-list/{ruleId}/trim\`.
+3. Chủ xưởng xem \`GET /cut-list\` (bản xem trước đã trừ phần hỏng) rồi bấm chốt.
 
 ### Hao phí lưỡi cưa
 Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90° hao **3mm**, đầu cắt 45° hao **4,2mm** (3 + 1,2).
@@ -214,7 +244,9 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
 
 ### Điều kiện
 - Dự án đang ở \`QUOTED\`. Dự án ở trạng thái khác trả 400.
+- Dự án **đã giao thợ cắt** mà còn loại cây chưa kiểm tra (xem GET /cut-list/inspection) trả 400. Dự án chưa giao thợ cắt cũng trả 400.
 - Dự án đã có chi tiết cắt nhôm (do luồng bản vẽ 2D sinh ra). Chưa có thì trả 400.
+- Có thanh dài hơn chiều dài cây khả dụng (sau khi trừ phần hỏng) thì trả 400.
 
 ### Response 201
 \`{ success: true, data: [...] }\`: danh sách loại cây cần cắt, **cùng cấu trúc và thứ tự** với \`GET /projects/{projectId}/cut-list\`
@@ -279,7 +311,7 @@ hoặc cần chạy lại từ đầu sau khi chi tiết cắt thay đổi. **Kh
 - Dự án phải có chi tiết cắt nhôm, nếu không trả 400.
 
 ### Lưu ý
-- Sơ đồ cũ bị **ghi đè**. Phần méo (\`trimMm\`) đã nhập của mọi loại cây bị **đặt lại về 0**, thợ cắt cần nhập lại nếu nhôm vẫn méo.
+- Sơ đồ cũ bị **ghi đè**. Phần hỏng/méo (\`trimMm\`) được giữ từ bảng kiểm tra \`ProjectProfileTrim\` đã nhập khi dự án còn QUOTED.
 - FE nên hỏi xác nhận trước khi gọi.
 
 ### Response 201
@@ -329,7 +361,7 @@ hoặc cần chạy lại từ đầu sau khi chi tiết cắt thay đổi. **Kh
     description: `
 Sơ đồ cắt được hệ thống **tự tạo khi chốt đơn** (QUOTED → PRODUCTION_CONFIRMED).
 API này trả danh sách loại cây (khung bao, cánh...) cần cắt, **không kèm** \`cuttingPatterns\` cho nhẹ.
-Lấy \`ruleId\` từ đây để gọi API chi tiết hoặc API nhập phần méo.
+Lấy \`ruleId\` từ đây để gọi API chi tiết hoặc API nhập phần hỏng.
 
 ### Thứ tự trong danh sách (FE KHÔNG cần tự sắp xếp, cứ render theo thứ tự trả về)
 1. **Loại cửa**: cửa đi (\`CASEMENT_DOOR\`) → cửa sổ (\`CASEMENT_WINDOW\`) → ô fix (\`FIXED_WINDOW\`)
@@ -344,23 +376,25 @@ Muốn gom nhóm hiển thị (VD tiêu đề "Cửa đi", "Cửa sổ", "Ô fix
 ### Response 200
 \`{ success: true, data: [...] }\`. Mỗi phần tử gồm:
 - \`profileCode\`, \`profileName\`: **mã cây nhôm cần lấy** và tên cây.
+- \`standardLengthMm\`: chiều dài cây nguyên của loại cây này (mm). Thợ cắt dùng để biết cây dài bao nhiêu khi kiểm tra.
 - \`doorType\`: \`CASEMENT_DOOR\` (cửa đi) | \`CASEMENT_WINDOW\` (cửa sổ) | \`FIXED_WINDOW\` (ô fix).
 - \`role\`: \`FRAME\` (khung bao) | \`SASH\` (cánh).
 - \`supportedSwing\`: \`IN\` (mở trong) | \`OUT\` (mở ngoài) | \`NONE\` (dùng chung).
 - \`totalPieces\`: tổng số **thanh** cần cắt của loại cây này.
 - \`totalStockBars\`: tổng số **cây nguyên** cần xuất kho.
-- \`wastePercentage\`: % hao hụt = waste của các cây có đoạn dư **bé hơn** số mong muốn của chủ xưởng ÷ (tổng số cây lấy ra × 5800) × 100.
-  Cây dư bằng/hơn số mong muốn là đầu mẩu giữ lại (\`isReusableOffcut = true\`), không tính hao hụt nhưng vẫn nằm trong tổng số cây.
+- \`wastePercentage\`: % hao hụt trên tổng chiều dài cây nguyên. Với \`MIN_STOCK_BARS\`, tính mọi đoạn dư; với \`PRIORITIZE_REUSABLE_OFFCUTS\`, chỉ tính đoạn dư nhỏ hơn \`pieceAllowanceMm\` (đoạn đạt hoặc vượt ngưỡng được xem là giữ lại để tái sử dụng). Không bao gồm hao lưỡi cưa.
 - \`pieceAllowanceMm\`: số dư mong muốn đã dùng khi tính (lưu lúc chốt).
-- \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm). \`trimMm\`: phần méo thợ cắt đã nhập (0 nếu chưa nhập).
-- \`doorType\`, \`role\`, \`supportedSwing\` có thể là \`null\` nếu loại cây đã bị xóa khỏi danh mục (hiếm gặp), FE nên hiện "Không xác định".
+- \`kerfMm\`: bề dày lưỡi cưa đã dùng (đầu 90° hao 3mm, đầu 45° hao 4,2mm).
+- \`trimMm\`: phần hỏng/méo thợ cắt đã gọt bỏ của loại cây này (0 nếu chưa nhập). **Đã được trừ vào kết quả tối ưu**, kể cả bản xem trước.
+- \`doorType\`, \`role\`, \`supportedSwing\`, \`standardLengthMm\` có thể là \`null\` nếu loại cây đã bị xóa khỏi danh mục (hiếm gặp), FE nên hiện "Không xác định".
 
 ### Dự án chưa chốt sản xuất (QUOTED) → BẢN XEM TRƯỚC
 Dự án còn \`QUOTED\` thì API **tính tại chỗ** và trả danh sách như bình thường nhưng:
-- \`isPreview = true\`, \`id = null\`, \`updatedAt = null\` (chưa lưu vào DB, chưa đổi trạng thái).
-- Cho chủ xưởng xem trước **số cây nhôm cần lấy** và hao hụt trước khi bấm chốt.
+- \`isPreview = true\`, \`id = null\`, \`updatedAt = null\` (chưa lưu sơ đồ vào DB, chưa đổi trạng thái).
+- Cho chủ xưởng xem trước **số cây nhôm cần lấy** và hao hụt trước khi bấm chốt. Kết quả đã tính cả phần hỏng thợ cắt nhập.
+- Thợ cắt dùng danh sách này để kiểm tra kho, loại cây nào hỏng thì nhập \`trimMm\` qua \`PATCH /cut-list/{ruleId}/trim\`.
 - Sau khi gọi \`POST /cut-list/confirm-production\` thì \`isPreview = false\` và sơ đồ được lưu chính thức.
-- FE nên hiện nhãn "Tạm tính" khi \`isPreview = true\`. API nhập phần méo chỉ dùng được sau khi chốt.
+- FE nên hiện nhãn "Tạm tính" khi \`isPreview = true\`.
 
 Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa có chi tiết cắt nhôm (chưa sinh từ bản vẽ 2D) hoặc đang \`SURVEYING\`.
     `,
@@ -390,6 +424,117 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     return this.cutListService.findByProject(projectId)
   }
 
+  @Get('ready-for-assembly')
+  @Roles(UserRole.ON_SITE_INSTALLER, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[THỢ LẮP / CHỦ XƯỞNG] Lấy các thanh nhôm đã cắt để ráp theo từng bộ cửa',
+    description:
+      'Chỉ trả các DoorCutItem có isCut=true. Mỗi item gồm mã viết trên thanh (pieceLabel), vị trí, chiều dài, góc cắt, số lượng và thông tin bộ cửa. Thợ lắp chỉ xem được project được phân công; chủ xưởng được xem mọi project.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách thanh nhôm đã cắt, kèm thông tin cửa và vị trí lắp ráp' })
+  async getCutItemsForAssembly(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.getCutItemsForAssembly(projectId, user.id, user.role)
+  }
+
+  @Patch(':itemId/cut-status')
+  @Roles(UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: '[THỢ CẮT] Đánh dấu một mã thanh đã cắt xong',
+    description:
+      'Chỉ thợ cắt được phân công mới cập nhật được. Một DoorCutItem có thể đại diện nhiều thanh cùng pieceLabel; isCut=true đánh dấu toàn bộ quantity của dòng đó đã cắt. Chỉ cho đánh dấu hoàn tất, không hỗ trợ bỏ trạng thái.',
+  })
+  @ApiBody({ type: MarkCutItemCompleteDto, examples: { completed: { value: { isCut: true } } } })
+  @ApiResponse({ status: 200, description: 'Đã đánh dấu thanh/dòng thanh cắt xong' })
+  @ApiResponse({ status: 400, description: 'Project chưa ở giai đoạn sản xuất hoặc isCut không phải true' })
+  @ApiResponse({ status: 403, description: 'Thợ cắt không được phân công project' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy project hoặc item' })
+  async markCutItemComplete(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() _dto: MarkCutItemCompleteDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.markCutItemComplete(projectId, itemId, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // GET /projects/:projectId/cut-list/inspection  -  Tình trạng kiểm tra cây nhôm của thợ cắt
+  // -------------------------------------------------------------------------
+  @Get('inspection')
+  @Roles(UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Xem thợ cắt đã kiểm tra cây nhôm chưa',
+    description: `
+Trả tình trạng kiểm tra theo **từng loại cây**. Một loại cây được xem là **đã kiểm tra** khi thợ cắt đã nhập
+phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây tốt (nhập \`trimMm = 0\`).
+
+- \`completed\`: \`true\` khi mọi loại cây đều đã kiểm tra. Chủ xưởng nhìn cờ này trước khi bấm chốt sản xuất.
+- \`pendingProfiles\`: các loại cây còn chưa kiểm tra.
+- \`applicable\`: \`true\` khi dự án còn \`QUOTED\` (thợ cắt còn kiểm tra / nhập được).
+- \`assignedFabricator\`: thợ cắt được giao (\`null\` nếu chưa giao).
+
+> Dự án **đã giao thợ cắt** mà \`completed = false\` thì \`POST /cut-list/confirm-production\` trả 400. Dự án chưa giao thợ cắt cũng trả 400.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiResponse({
+    status: 200,
+    description: 'Tình trạng kiểm tra cây nhôm',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          projectId: SAMPLE_PROJECT_ID,
+          projectStatus: 'QUOTED',
+          applicable: true,
+          assignedFabricator: {
+            id: 'e5db1081-c751-4d53-9aeb-fc4709f06f32',
+            fullName: 'Nguyễn Văn A',
+            phone: '0900000000',
+          },
+          totalProfileTypes: 5,
+          inspectedProfileTypes: 3,
+          completed: false,
+          lastInspectedAt: SAMPLE_TIME,
+          pendingProfiles: [
+            {
+              ruleId: SAMPLE_RULE_ID,
+              profileCode: 'C3318',
+              profileName: 'Khung bao cửa sổ mở quay/hất',
+              isInspected: false,
+              trimMm: 0,
+              note: null,
+              inspectedAt: null,
+            },
+          ],
+          profiles: [
+            {
+              ruleId: SAMPLE_RULE_ID,
+              profileCode: 'C3303',
+              profileName: 'Cánh cửa đi mở trong',
+              isInspected: true,
+              trimMm: 50,
+              note: 'Đầu cây bị móp',
+              inspectedAt: SAMPLE_TIME,
+            },
+          ],
+        },
+      },
+    },
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/inspection`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: PROJECT_NOT_FOUND,
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/inspection`),
+  })
+  getInspection(@Param('projectId', ParseUUIDPipe) projectId: string) {
+    return this.cutListService.getInspection(projectId)
+  }
+
   // -------------------------------------------------------------------------
   // GET /projects/:projectId/cut-list/:ruleId  -  Chi tiết 1 loại cây
   // -------------------------------------------------------------------------
@@ -399,16 +544,25 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Chi tiết sơ đồ cắt của 1 loại cây nhôm',
     description: `
 Thợ đứng máy cắt dùng API này để xem cây nào cắt những thanh nào. QC dùng để đối chiếu thanh đã cắt với sơ đồ.
-Dự án còn \`QUOTED\` thì trả bản xem trước (\`isPreview = true\`, \`id\`/\`createdAt\`/\`updatedAt\` = null).
+
+### Quyền xem theo trạng thái dự án
+| Trạng thái | SHOP_OWNER | WORKSHOP_FABRICATOR / QC_INSPECTOR |
+|---|---|---|
+| \`SURVEYING\` | 400 | 400 |
+| \`QUOTED\` | Xem được, trả **bản xem trước** (\`isPreview = true\`, \`id = null\`) | 400 |
+| \`PRODUCTION_CONFIRMED\` | Xem được (sơ đồ đã lưu) | Xem được |
+| \`MANUFACTURING\` trở đi | Xem được (sơ đồ đã lưu) | 400 |
+
+> Thợ cắt và QC **chỉ** xem được chi tiết khi dự án đang \`PRODUCTION_CONFIRMED\`. Ở các trạng thái khác chỉ dùng được \`GET /cut-list\` (danh sách).
 
 ### Response 200
 \`{ success: true, data: {...} }\`. Gồm các field như API danh sách (\`profileCode\`, \`doorType\`, \`role\`,
-\`supportedSwing\`, \`totalPieces\`, \`cutSequence\`, \`totalStockBars\`...) và thêm \`cuttingPatterns[]\`.
+\`supportedSwing\`, \`standardLengthMm\`, \`totalPieces\`, \`cutSequence\`, \`totalStockBars\`, \`trimMm\`...) và thêm \`cuttingPatterns[]\`.
 
 ### Cách hiển thị \`cuttingPatterns[]\`
 Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \`barIndex\` = 1 trở đi:
 - \`barIndex\`: thứ tự cây. Cây 1 được lấp đầy nhất nên cắt trước.
-- \`stockLength\`: chiều dài cây nguyên (mm). \`trimMm\`: đầu cây bỏ đi vì méo.
+- \`stockLength\`: chiều dài cây nguyên (mm). \`trimMm\`: đầu cây bỏ đi vì hỏng/méo.
 - \`kerfLossMm\`: hao lưỡi cưa của cả cây (cộng hao 2 đầu của mọi thanh). \`offcutMm\`: đoạn dư cuối cây (có thể tận dụng).
 - \`waste\` = \`trimMm\` + \`kerfLossMm\` + \`offcutMm\`.
 - \`cuts[]\`: các thanh cắt từ cây này, gồm \`length\`, \`pieceLabel\` (mã viết bút lông),
@@ -426,13 +580,19 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
   @ApiParam({ name: 'ruleId', description: 'ID loại cây (UUID), lấy từ API danh sách' })
   @ApiResponse({
     status: 200,
-    description: 'Sơ đồ cắt của loại cây',
+    description:
+      'Sơ đồ cắt của loại cây. Chủ xưởng xem khi QUOTED thì là bản xem trước (isPreview = true), còn lại là sơ đồ đã lưu',
     schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PLAN }),
   })
   @ApiResponse({
     status: 400,
-    description: 'projectId hoặc ruleId không phải UUID hợp lệ',
-    schema: errorSchema(400, 'Validation failed (uuid is expected)', `${BASE_PATH}/abc`),
+    description:
+      'projectId hoặc ruleId không phải UUID hợp lệ; dự án còn SURVEYING; hoặc thợ cắt / QC xem khi dự án không ở PRODUCTION_CONFIRMED',
+    schema: errorSchema(
+      400,
+      'Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED',
+      `${BASE_PATH}/${SAMPLE_RULE_ID}`,
+    ),
   })
   @ApiForbiddenResponse({
     description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
@@ -443,31 +603,57 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
     description: 'Không tìm thấy dự án, hoặc loại cây này chưa có sơ đồ cắt',
     schema: errorSchema(404, PLAN_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}`),
   })
-  findOne(@Param('projectId', ParseUUIDPipe) projectId: string, @Param('ruleId', ParseUUIDPipe) ruleId: string) {
-    return this.cutListService.findOne(projectId, ruleId)
+  findOne(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('ruleId', ParseUUIDPipe) ruleId: string,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.findOne(projectId, ruleId, user.role)
   }
 
   // -------------------------------------------------------------------------
-  // PATCH /projects/:projectId/cut-list/:ruleId/trim  -  Thợ cắt nhập phần méo
+  // PATCH /projects/:projectId/cut-list/:ruleId/trim  -  Thợ cắt nhập phần hỏng
   // -------------------------------------------------------------------------
   @Patch(':ruleId/trim')
-  @Roles(UserRole.WORKSHOP_FABRICATOR) // chỉ thợ cắt nhập số méo
+  @Roles(UserRole.WORKSHOP_FABRICATOR) // chỉ thợ cắt nhập số hỏng/méo
   @ApiOperation({
-    summary: '[THỢ CẮT] Nhập phần méo của cây nhôm, hệ thống chạy lại sơ đồ cắt loại cây đó',
+    summary: '[THỢ CẮT] Kiểm tra cây nhôm, nhập phần hỏng đã gọt bỏ của 1 loại cây (theo ruleId)',
     description: `
-Nhôm nhập về bị méo đầu, thợ cắt tỉa bỏ rồi nhập số mm đã bỏ (\`trimMm\`).
-Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, 5800) **trừ \`trimMm\`**, rồi chạy lại thuật toán
-**chỉ cho loại cây này** (các loại cây khác giữ nguyên). Nhập \`0\` để quay về cây thẳng.
+### Khi nào dùng
+Chỉ khi dự án còn **\`QUOTED\`** (trước khi chủ xưởng chốt), thợ cắt được giao dự án kiểm tra cây nhôm trong kho:
+- Loại cây nào **hỏng/méo đầu** thì gọt bỏ phần đó, rồi gọi API này với \`ruleId\` của loại cây và số mm đã gọt (\`trimMm\`).
+- Loại cây nào **không hỏng** thì vẫn gọi API này với \`trimMm = 0\` để được ghi là **đã kiểm tra** (\`isInspected = true\`).
+- Số \`trimMm\` **theo từng loại cây**: mỗi lần gọi chỉ ảnh hưởng đúng loại cây ở \`ruleId\` (VD cây C3303 gọt 50mm, cây C3328 gọt 30mm thì gọi 2 lần).
+- Gọi lại để sửa số đã nhập. Nhập \`0\` để hủy.
 
-> \`trimMm\` áp dụng cho **mọi cây** của loại này trong dự án (xem như cả lô cùng méo).
+Quy trình: thợ cắt xem danh sách dự án được giao (\`GET /projects/my-assigned\`) → \`GET /projects/{projectId}/cut-list\` (lấy \`ruleId\`, \`standardLengthMm\`)
+→ kiểm tra kho → gọi API này cho TỪNG loại cây (hỏng thì nhập số mm đã gọt, tốt thì nhập 0) → khi mọi loại cây đã kiểm tra (\`GET /cut-list/inspection\` trả \`completed = true\`) → chủ xưởng xem bản xem trước rồi chốt sản xuất.
+
+### Cách tính
+Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **trừ \`trimMm\`**, rồi chạy lại thuật toán
+**chỉ cho loại cây này** (các loại cây khác giữ nguyên). \`trimMm\` áp dụng cho **mọi cây** của loại này trong dự án (xem như cả lô cùng hỏng).
 > Chạy lại có thể làm \`totalStockBars\` tăng (VD 2 → 3 cây), FE nên cập nhật lại số cây cần lấy sau khi gọi.
 
+### Hành vi theo trạng thái dự án
+| Trạng thái | Hành vi |
+|---|---|
+| \`QUOTED\` | Lưu số \`trimMm\` của loại cây (chưa có sơ đồ chính thức). Trả **bản xem trước** mới (\`isPreview = true\`). Khi chủ xưởng chốt, hệ thống dùng số này để tối ưu. |
+| \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\` | Không cho cập nhật trim; trả 400. Giá trị đã nhập khi QUOTED tiếp tục được dùng cho sơ đồ. |
+| Trạng thái khác | Trả 400. |
+
 ### Điều kiện
-- Dự án đang ở \`PRODUCTION_CONFIRMED\` hoặc \`MANUFACTURING\`.
-- Loại cây này **chưa có thanh nào được cắt** (\`isCut = true\`). Đã cắt rồi thì trả 409.
+- Tài khoản role \`WORKSHOP_FABRICATOR\` và **được chủ xưởng giao dự án này** (\`assign-fabricator\`). Không được giao trả 403.
+- Nếu sau khi trừ phần hỏng mà có thanh dài hơn cây khả dụng thì trả 400 và **không lưu**.
+
+### Đánh dấu đã kiểm tra (server tự làm)
+Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`ProjectProfileTrim\`: \`isInspected = true\`, \`inspectedAt\` (thời điểm gọi) và \`inspectorId\` (lấy từ JWT) cho loại cây này,
+**kể cả khi \`trimMm = 0\`** (cây tốt). Áp dụng cho cả dự án \`QUOTED\` lẫn \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\`.
+- **FE KHÔNG gửi \`isInspected\`**: body chỉ nhận \`trimMm\` và \`note\`, gửi field lạ trả 400.
+- Kết quả hiện ở response với tên **\`isTrimInspected = true\`** (cột DB tên \`isInspected\`; \`GET /cut-list/inspection\` trả \`isInspected\` cho từng loại cây).
+- Chủ xưởng chỉ chốt sản xuất được khi mọi loại cây đều đã được đánh dấu như vậy (\`GET /cut-list/inspection\` trả \`completed = true\`).
 
 ### Response 200
-\`{ success: true, data: {...} }\`: sơ đồ cắt mới của loại cây (cùng cấu trúc API chi tiết), \`trimMm\` đã cập nhật.
+\`{ success: true, data: {...} }\`: sơ đồ cắt mới của loại cây (cùng cấu trúc API chi tiết), \`trimMm\` đã cập nhật và \`isTrimInspected = true\`.
     `,
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
@@ -475,40 +661,39 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, 5800) **trừ
   @ApiBody({
     type: AdjustTrimDto,
     examples: {
-      'Cây méo, tỉa bỏ 50mm': { value: { trimMm: 50 } },
-      'Cây thẳng (hủy phần méo đã nhập)': { value: { trimMm: 0 } },
+      'Cây hỏng đầu, gọt bỏ 50mm': { value: { trimMm: 50, note: 'Đầu cây bị móp khi vận chuyển' } },
+      'Cây tốt (hủy phần hỏng đã nhập)': { value: { trimMm: 0 } },
     },
   })
   @ApiResponse({
     status: 200,
-    description: 'Đã chạy lại. Trả về sơ đồ cắt mới của loại cây.',
-    schema: successSchema(CutListPlanDetailEnvelopeDto, {
-      success: true,
-      data: { ...SAMPLE_PLAN, trimMm: 50 },
-    }),
+    description:
+      'Đã chạy lại. Dự án QUOTED trả bản xem trước mới của loại cây (isPreview = true); dự án đã chốt trả sơ đồ đã lưu.',
+    schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PREVIEW_TRIMMED }),
   })
   @ApiResponse({
     status: 400,
     description:
-      'Dữ liệu không hợp lệ: UUID sai, trimMm ngoài 0-500, dự án chưa ở trạng thái cho phép, hoặc có thanh dài hơn cây khả dụng.',
+      'Dữ liệu không hợp lệ: UUID sai, trimMm ngoài 0-500, dự án không ở QUOTED, hoặc có thanh dài hơn cây khả dụng.',
     schema: errorSchema(
       400,
-      'Chỉ nhập phần méo được khi dự án đang chờ sản xuất hoặc đang gia công',
+      'Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở QUOTED',
       `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`,
     ),
   })
   @ApiForbiddenResponse({
-    description: 'Tài khoản không phải WORKSHOP_FABRICATOR',
-    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`),
+    description: 'Tài khoản không phải WORKSHOP_FABRICATOR, hoặc không được giao dự án này',
+    schema: errorSchema(403, NOT_ASSIGNED_MESSAGE, `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`),
   })
   @ApiResponse({
     status: 404,
-    description: 'Không tìm thấy dự án, hoặc loại cây này chưa có sơ đồ cắt',
+    description: 'Không tìm thấy dự án, hoặc loại cây này không nằm trong danh sách cây cần cắt / chưa có sơ đồ cắt',
     schema: errorSchema(404, PLAN_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`),
   })
   @ApiResponse({
     status: 409,
-    description: 'Loại cây này đã có thanh được cắt nên không thể chạy lại sơ đồ',
+    description:
+      'Loại cây này đã có thanh được cắt nên không thể chạy lại sơ đồ, hoặc dự án vừa được chủ xưởng chốt sản xuất',
     schema: errorSchema(
       409,
       'Loại cây này đã có thanh được cắt, không thể chạy lại sơ đồ',
@@ -519,8 +704,120 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, 5800) **trừ
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('ruleId', ParseUUIDPipe) ruleId: string,
     @Body() dto: AdjustTrimDto,
-    @CurrentUser() user: User, // lấy user từ JWT để ghi AuditLog
+    @CurrentUser() user: User, // lấy user từ JWT để ghi AuditLog và kiểm tra thợ cắt được giao dự án
   ) {
     return this.cutListService.adjustTrim(projectId, ruleId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // POST /projects/:projectId/cut-list/reset-settings  -  Reset về mặc định
+  // -------------------------------------------------------------------------
+  @Post('reset-settings')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Reset sơ đồ cắt về mặc định (lưỡi cưa 3mm, số dư theo danh mục, phần hỏng 0mm)',
+    description: `
+Dùng khi dự án còn **\`QUOTED\`** mà chỉnh thử không ưng:
+- Xóa mọi \`kerfMm\` / \`pieceAllowanceMm\` chủ xưởng đã chỉnh: lưỡi cưa về **3mm**, số dư về giá trị trong danh mục cây nhôm.
+- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của mọi loại cây về **0mm**. Trạng thái "đã kiểm tra" của thợ cắt được giữ nguyên.
+- Chạy lại thuật toán cho toàn bộ loại cây.
+
+FE nên hỏi xác nhận trước khi gọi.
+
+### Response 201
+\`{ success: true, data: [...] }\`: danh sách loại cây (bản xem trước), cùng cấu trúc và thứ tự với \`GET /cut-list\`.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã reset và tính lại. Trả danh sách loại cây (isPreview = true)',
+    schema: successSchema(CutListPlanListEnvelopeDto, { success: true, data: SAMPLE_LIST }),
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án không ở QUOTED',
+    schema: errorSchema(400, 'Chỉ reset sơ đồ khi dự án đang ở trạng thái QUOTED', `${BASE_PATH}/reset-settings`),
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/reset-settings`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: PROJECT_NOT_FOUND,
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/reset-settings`),
+  })
+  resetSettings(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.resetCutSettings(projectId, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // PATCH /projects/:projectId/cut-list/:ruleId/settings  -  Chủ xưởng chỉnh thông số / chiến lược tối ưu
+  // -------------------------------------------------------------------------
+  @Patch(':ruleId/settings')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Chỉnh thông số / chiến lược tối ưu của 1 loại cây, hệ thống chạy lại thuật toán',
+    description: `
+Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /cut-list\`) thấy hao phí lớn.
+Chỉ gửi field cần đổi, ít nhất một trong các field sau:
+- \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
+- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
+- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây, rồi giảm đoạn dư lớn nhất; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên tỷ lệ cây đạt mức dư mong muốn, rồi chọn ít cây hơn và đoạn dư gần ngưỡng hơn.
+
+### Lưu ý
+- Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.
+- Hệ thống chạy thử thuật toán với số mới, hợp lệ mới lưu. Phần hỏng thợ cắt đã nhập (\`trimMm\`) được giữ nguyên.
+- Chỉnh được nhiều lần, nhiều loại cây. Khi chủ xưởng chốt sản xuất (\`POST /cut-list/confirm-production\`), hệ thống dùng đúng các số này.
+- Muốn bỏ hết số đã chỉnh thì gọi \`POST /cut-list/reset-settings\`.
+
+### Response 200
+Bản xem trước mới của loại cây (\`isPreview = true\`), cùng cấu trúc API chi tiết. \`kerfMm\`, \`pieceAllowanceMm\`, \`totalStockBars\`, \`wastePercentage\` là số sau khi tính lại.
+FE nên gọi lại \`GET /cut-list\` để cập nhật tổng số cây của cả dự án.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiParam({ name: 'ruleId', description: 'ID loại cây (UUID), lấy từ API danh sách' })
+  @ApiBody({
+    type: UpdateCutSettingsDto,
+    examples: {
+      'Đổi lưỡi cưa': { value: { kerfMm: 4 } },
+      'Đổi số dư': { value: { pieceAllowanceMm: 500 } },
+      'Chọn chiến lược': { value: { optimizationStrategy: 'PRIORITIZE_REUSABLE_OFFCUTS', pieceAllowanceMm: 500 } },
+      'Đổi cả hai': { value: { kerfMm: 3.5, pieceAllowanceMm: 700 } },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã chạy lại thuật toán, trả bản xem trước mới của loại cây',
+    schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PREVIEW_TRIMMED }),
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Không gửi field nào, giá trị ngoài khoảng cho phép, dự án không ở QUOTED, hoặc có thanh dài hơn cây khả dụng',
+    schema: errorSchema(
+      400,
+      'Chỉ chỉnh lưỡi cưa / số dư khi dự án đang ở trạng thái QUOTED',
+      `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`,
+    ),
+  })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Không tìm thấy dự án, hoặc loại cây không nằm trong danh sách cây cần cắt',
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}/settings`),
+  })
+  updateCutSettings(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('ruleId', ParseUUIDPipe) ruleId: string,
+    @Body() dto: UpdateCutSettingsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.updateCutSettings(projectId, ruleId, dto, user.id)
   }
 }
