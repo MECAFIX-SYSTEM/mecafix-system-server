@@ -4,7 +4,7 @@
  * chỉ mở cây sau khi đoạn dư của cây trước không còn đủ chứa thêm thanh nào của cây sau.
  * Rác dồn xuống cây cuối.
  */
-import { MAX_IMPROVE_PASSES, EPS } from './constants'
+import { EPS, MAX_IMPROVE_PASSES } from './constants'
 import { offcutOf, sumSize } from './helpers'
 import { packMinimumWaste } from './min-bars'
 import { Item } from './types'

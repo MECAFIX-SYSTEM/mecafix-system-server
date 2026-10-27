@@ -1,17 +1,18 @@
 /**
  * optimize-cutting.ts - Tối ưu cắt cho MỘT loại cây nhôm.
  *
- * Bước 1: xếp các thanh vào ÍT CÂY NHẤT (min-bars.ts). Dùng chung cho cả 2 chiến lược.
+ * Bước 1: xếp các thanh vào ÍT CÂY NHẤT, rồi dồn thanh vào các cây đầu cho đầy,
+ *         đoạn dư tập trung xuống cây cuối để tái sử dụng (option1.ts). Dùng chung cho cả 2 chiến lược.
  * Bước 2: tính hao phí. Khác nhau duy nhất giữa 2 chiến lược:
- *   - MIN_STOCK_BARS: mọi đoạn dư đều là hao phí.
- *   - PRIORITIZE_REUSABLE_OFFCUTS: đoạn dư >= số dư mong muốn là phôi giữ lại (không tính hao phí),
+ *   - MIN_STOCK_BARS (Option 1): mọi đoạn dư đều là hao phí.
+ *   - PRIORITIZE_REUSABLE_OFFCUTS (Option 2): đoạn dư >= số dư mong muốn là phôi giữ lại (không tính hao phí),
  *     đoạn dư < số dư mong muốn mới tính hao phí.
  */
 import { BadRequestException } from '@nestjs/common'
 import { buildResult } from './build-result'
 import { DEFAULT_KERF_MM, EPS } from './constants'
 import { endLoss, round2 } from './helpers'
-import { packMinimumWaste } from './min-bars'
+import { packOption1 } from './option1'
 import { CutPieceInput, Item, OptimizeOptions, OptimizeResult } from './types'
 
 /** Cộng hao lưỡi cưa vào từng thanh TRƯỚC khi xếp */
@@ -58,7 +59,7 @@ export function optimizeCutting(
   const sortedDesc = [...items].sort((a, b) => b.size - a.size)
 
   return buildResult({
-    bars: packMinimumWaste(sortedDesc, capacity),
+    bars: packOption1(sortedDesc, capacity), // ít cây nhất + dồn dư xuống cây cuối
     stockLength,
     capacity,
     trimMm,
