@@ -396,6 +396,14 @@ Dự án còn \`QUOTED\` thì API **tính tại chỗ** và trả danh sách nh�
 - Sau khi gọi \`POST /cut-list/confirm-production\` thì \`isPreview = false\` và sơ đồ được lưu chính thức.
 - FE nên hiện nhãn "Tạm tính" khi \`isPreview = true\`.
 
+### So sánh Option 1 / Option 2 (chỉ bản xem trước)
+Với MỖI loại cây, hệ thống **luôn chạy cả 2 option** và trả trong \`options[]\` (2 phần tử: [Option 1 \`MIN_STOCK_BARS\`, Option 2 \`PRIORITIZE_REUSABLE_OFFCUTS\`]) để chủ xưởng so sánh \`totalStockBars\`, \`wastePercentage\`, \`reusableOffcutTotalMm\` rồi chọn qua \`PATCH /cut-list/{ruleId}/settings\`.
+- \`options[i].isSelected\`: phương án đang được dùng làm sơ đồ.
+- \`options[1].isAvailable = false\` khi Option 2 **không ra được phôi nào** (đoạn dư đều nhỏ hơn \`pieceAllowanceMm\`) hoặc **chưa nhập số dư**. \`options[1].notice\` là lý do. FE làm xám Option 2, chỉ áp dụng được Option 1.
+- \`fellBackToMinBars = true\` + \`notice\`: chủ xưởng đang chọn Option 2 nhưng không khả dụng, hệ thống dùng Option 1. FE hiện banner vàng ngay tại dòng loại cây đó (thông báo theo TỪNG loại cây, không phải cả dự án).
+- Danh sách không kèm \`cuttingPatterns\` trong \`options\`; xem ở API chi tiết.
+- Sơ đồ đã chốt: \`options\`, \`fellBackToMinBars\`, \`notice\` đọc từ các cột đã lưu lúc chốt (CutListPlan).
+
 Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa có chi tiết cắt nhôm (chưa sinh từ bản vẽ 2D) hoặc đang \`SURVEYING\`.
     `,
   })
@@ -574,6 +582,9 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
 - Khung bao cửa sổ, ô fix, cánh, khung bao ngang cửa đi (45° + 45°): **8,4mm**.
 
 > Thứ tự trong \`cuts[]\` là thứ tự thanh xuất hiện trong dữ liệu, không sắp theo độ dài.
+
+### So sánh 2 option (dự án QUOTED)
+\`options[]\` có 2 phần tử, mỗi phần tử kèm \`cuttingPatterns\` riêng của phương án đó để FE vẽ so sánh. Option 2 không ra phôi thì \`options[1].isAvailable = false\` kèm \`notice\`. \`fellBackToMinBars\` / \`notice\` ở cấp ngoài cho biết chủ xưởng đang chọn Option 2 mà phải dùng Option 1. Sơ đồ đã chốt: \`options\` đọc từ DB, chỉ phương án \`isSelected\` có \`cuttingPatterns\`.
     `,
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
@@ -758,22 +769,29 @@ FE nên hỏi xác nhận trước khi gọi.
   @Patch(':ruleId/settings')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Chỉnh thông số / chiến lược tối ưu của 1 loại cây, hệ thống chạy lại thuật toán',
+    summary: '[CHỦ XƯỞNG] Chọn option tối ưu (Option 1 / Option 2) và chỉnh lưỡi cưa / số dư cho 1 loại cây',
     description: `
-Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /cut-list\`) thấy hao phí lớn.
-Chỉ gửi field cần đổi, ít nhất một trong các field sau:
+Dùng khi dự án còn **\`QUOTED\`**. Đây là API để chủ xưởng **chọn option** mình muốn cho từng loại cây.
+
+### Luồng chọn option
+1. Gọi \`GET /cut-list\`: **hệ thống tự chạy cả 2 option** cho từng loại cây và trả về trong \`options[]\` (Option 1 \`MIN_STOCK_BARS\` và Option 2 \`PRIORITIZE_REUSABLE_OFFCUTS\`), kèm số cây, % hao hụt, tổng phôi. Chủ xưởng **không nhập số liệu của option**, chỉ xem và so sánh.
+2. Option nào có \`isAvailable = false\` thì không áp dụng được (Option 2 không ra phôi, hoặc chưa có số dư), lý do nằm ở \`notice\`.
+3. Chủ xưởng chọn option bằng API này: gửi \`optimizationStrategy\` = giá trị \`strategy\` của option muốn dùng. Loại cây chưa chọn thì mặc định dùng Option 1.
+
+### Body (chỉ gửi field cần đổi, ít nhất một field)
+- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` (Option 1, ưu tiên ít cây, rồi giảm đoạn dư lớn nhất) hoặc \`PRIORITIZE_REUSABLE_OFFCUTS\` (Option 2, ưu tiên gom phôi đạt mức dư mong muốn, không tốn thêm cây so với Option 1).
+- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). Option 2 chỉ chạy khi số này lớn hơn 0.
 - \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
-- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
-- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây, rồi giảm đoạn dư lớn nhất; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên tỷ lệ cây đạt mức dư mong muốn, rồi chọn ít cây hơn và đoạn dư gần ngưỡng hơn.
 
 ### Lưu ý
 - Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.
 - Hệ thống chạy thử thuật toán với số mới, hợp lệ mới lưu. Phần hỏng thợ cắt đã nhập (\`trimMm\`) được giữ nguyên.
-- Chỉnh được nhiều lần, nhiều loại cây. Khi chủ xưởng chốt sản xuất (\`POST /cut-list/confirm-production\`), hệ thống dùng đúng các số này.
-- Muốn bỏ hết số đã chỉnh thì gọi \`POST /cut-list/reset-settings\`.
+- Chỉnh được nhiều lần, nhiều loại cây. Khi chủ xưởng chốt sản xuất (\`POST /cut-list/confirm-production\`), hệ thống dùng đúng option đã chọn cho từng loại cây.
+- Chọn Option 2 mà không khả dụng thì vẫn lưu được, nhưng \`fellBackToMinBars = true\` kèm \`notice\`, sơ đồ dùng Option 1.
+- Muốn bỏ hết số đã chỉnh và option đã chọn thì gọi \`POST /cut-list/reset-settings\`.
 
 ### Response 200
-Bản xem trước mới của loại cây (\`isPreview = true\`), cùng cấu trúc API chi tiết. \`kerfMm\`, \`pieceAllowanceMm\`, \`totalStockBars\`, \`wastePercentage\` là số sau khi tính lại.
+Bản xem trước mới của loại cây (\`isPreview = true\`), cùng cấu trúc API chi tiết. \`options[]\` có cả 2 phương án kèm \`cuttingPatterns\`, phương án đang áp dụng có \`isSelected = true\`. \`kerfMm\`, \`pieceAllowanceMm\`, \`totalStockBars\`, \`wastePercentage\` là số sau khi tính lại.
 FE nên gọi lại \`GET /cut-list\` để cập nhật tổng số cây của cả dự án.
     `,
   })
@@ -784,7 +802,10 @@ FE nên gọi lại \`GET /cut-list\` để cập nhật tổng số cây của 
     examples: {
       'Đổi lưỡi cưa': { value: { kerfMm: 4 } },
       'Đổi số dư': { value: { pieceAllowanceMm: 500 } },
-      'Chọn chiến lược': { value: { optimizationStrategy: 'PRIORITIZE_REUSABLE_OFFCUTS', pieceAllowanceMm: 500 } },
+      'Chọn Option 1 (vắt kiệt)': { value: { optimizationStrategy: 'MIN_STOCK_BARS' } },
+      'Chọn Option 2 (gom phôi, kèm số dư mong muốn)': {
+        value: { optimizationStrategy: 'PRIORITIZE_REUSABLE_OFFCUTS', pieceAllowanceMm: 500 },
+      },
       'Đổi cả hai': { value: { kerfMm: 3.5, pieceAllowanceMm: 700 } },
     },
   })

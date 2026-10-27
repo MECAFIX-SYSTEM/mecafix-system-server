@@ -6,12 +6,13 @@
  * Cấu trúc lồng nhau, từ trong ra ngoài:
  *   CutListCutDto                  1 thanh cắt
  *   CutListBarDto                  1 cây nguyên chứa nhiều thanh
+ *   CutListOptionDto               1 phương án tối ưu (Option 1 / Option 2) để chủ xưởng so sánh
  *   CutListPlanSummaryDto          1 loại cây, KHÔNG có cuttingPatterns (dùng cho danh sách)
  *   CutListPlanResponseDto         1 loại cây, CÓ cuttingPatterns (dùng cho chi tiết)
  *   CutListPlanListEnvelopeDto     { success, data: Summary[] }
  *   CutListPlanDetailEnvelopeDto   { success, data: Plan }
  */
-import { ApiProperty } from '@nestjs/swagger'
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { CutOptimizationStrategy } from '@prisma/client'
 
 /** 1 thanh được cắt từ cây nguyên */
@@ -74,6 +75,51 @@ export class CutListBarDto {
 
   @ApiProperty({ type: [CutListCutDto], description: 'Các thanh cắt từ cây này' })
   cuts: CutListCutDto[]
+}
+
+/** 1 phương án tối ưu của 1 loại cây. Bản xem trước (QUOTED) luôn có 2 phương án: [Option 1, Option 2] */
+export class CutListOptionDto {
+  @ApiProperty({
+    enum: CutOptimizationStrategy,
+    example: CutOptimizationStrategy.PRIORITIZE_REUSABLE_OFFCUTS,
+    description: 'MIN_STOCK_BARS = Option 1 (vắt kiệt) | PRIORITIZE_REUSABLE_OFFCUTS = Option 2 (gom phôi)',
+  })
+  strategy: CutOptimizationStrategy
+
+  @ApiProperty({
+    example: true,
+    description:
+      'false = phương án này không áp dụng được cho loại cây này (Option 2 không ra được phôi nào, hoặc chưa nhập ' +
+      'pieceAllowanceMm > 0), xem notice. Khi đó số liệu chỉ là của Option 1, FE nên làm xám và không cho chọn. Option 1 luôn true',
+  })
+  isAvailable: boolean
+
+  @ApiProperty({ example: false, description: 'true = phương án đang được dùng làm sơ đồ của loại cây này' })
+  isSelected: boolean
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: null,
+    description: 'Lý do không khả dụng (Option 2 không ra phôi / chưa nhập số dư), ngược lại null',
+  })
+  notice: string | null
+
+  @ApiProperty({ example: 2, description: 'Tổng số cây nguyên cần xuất kho theo phương án này' })
+  totalStockBars: number
+
+  @ApiProperty({ type: Number, example: 12.5, description: '% hao hụt theo phương án này' })
+  wastePercentage: number
+
+  @ApiProperty({ type: Number, example: 794, description: 'Tổng chiều dài phôi cất kho (mm). Option 1 luôn 0' })
+  reusableOffcutTotalMm: number
+
+  @ApiPropertyOptional({
+    type: [CutListBarDto],
+    description:
+      'Sơ đồ cắt của phương án này. CHỈ có ở API chi tiết, API danh sách không trả để cho nhẹ. Sơ đồ đã chốt: chỉ phương án isSelected có cuttingPatterns',
+  })
+  cuttingPatterns?: CutListBarDto[]
 }
 
 /** Thông tin 1 loại cây, không kèm sơ đồ cắt (dùng cho danh sách) */
@@ -173,6 +219,31 @@ export class CutListPlanSummaryDto {
     description: 'Chiến lược tối ưu được dùng để tạo sơ đồ cắt',
   })
   optimizationStrategy: CutOptimizationStrategy
+
+  @ApiProperty({
+    type: [CutListOptionDto],
+    description:
+      'So sánh 2 phương án của loại cây này. Bản xem trước (QUOTED): luôn có 2 phần tử [Option 1, Option 2]. ' +
+      'Sơ đồ đã chốt: đọc từ cột optionComparison đã lưu lúc chốt (chỉ phương án isSelected có cuttingPatterns). Option 2 không khả dụng thì options[1].isAvailable = false kèm notice',
+  })
+  options: CutListOptionDto[]
+
+  @ApiProperty({
+    example: false,
+    description:
+      'true = chủ xưởng đang chọn Option 2 (PRIORITIZE_REUSABLE_OFFCUTS) nhưng số đo công trình không cắt ra được phôi nào ' +
+      '(hoặc chưa nhập số dư), hệ thống đã dùng Option 1 (MIN_STOCK_BARS). Khi đó mọi bar có isReusableOffcut = false',
+  })
+  fellBackToMinBars: boolean
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example:
+      'Số đo công trình này không cắt ra được phôi cất kho. Hệ thống đã tự động cắt vắt kiệt để tiết kiệm tiền vật tư cho xưởng!',
+    description: 'Thông báo hiển thị cho chủ xưởng khi fellBackToMinBars = true, ngược lại null',
+  })
+  notice: string | null
 
   @ApiProperty({ example: 2, description: 'Tổng số CÂY nguyên (5800mm) cần xuất kho của loại cây này' })
   totalStockBars: number

@@ -7,20 +7,28 @@
  *   0b. Khi dự án còn QUOTED, thợ cắt được giao dự án kiểm tra cây nhôm trong kho. Cây loại nào bị
  *      hỏng đầu thì gọt bỏ rồi nhập số mm đã gọt (`adjustTrim`, theo TỪNG loại cây). Lưu ở ProjectProfileTrim.
  *      Mỗi loại cây thợ cắt đều phải nhập (cây tốt nhập trimMm = 0) để được đánh dấu isInspected = true.
- *   0c. [MỚI] Dự án còn QUOTED, chủ xưởng xem bản xem trước, thấy hao phí lớn thì chỉnh LƯỠI CƯA (kerfMm)
- *      và/hoặc SỐ DƯ MONG MUỐN (pieceAllowanceMm) của TỪNG loại cây (`updateCutSettings`). Hệ thống chạy lại thuật toán.
- *      Không ưng thì `resetCutSettings`: lưỡi cưa về 3mm, số dư về theo danh mục, phần hỏng về 0mm.
- *      Nơi lưu: 1 dòng CutListPlan cho loại cây đó (cột kerfMm, pieceAllowanceMm). Khi dự án còn SURVEYING / QUOTED,
- *      dòng này CHỈ là cài đặt, KHÔNG phải sơ đồ chính thức: mọi API xem đều tính lại bản xem trước.
+ *   0c. Dự án còn QUOTED, chủ xưởng xem bản xem trước, thấy hao phí lớn thì chỉnh LƯỠI CƯA (kerfMm)
+ *      và/hoặc SỐ DƯ MONG MUỐN (pieceAllowanceMm) và/hoặc CHIẾN LƯỢC của TỪNG loại cây (`updateCutSettings`).
+ *      Hệ thống chạy lại thuật toán. Không ưng thì `resetCutSettings`.
+ *      Nơi lưu: 1 dòng CutListPlan cho loại cây đó (cột kerfMm, pieceAllowanceMm, optimizationStrategy).
+ *      Khi dự án còn SURVEYING / QUOTED, dòng này CHỈ là cài đặt, KHÔNG phải sơ đồ chính thức:
+ *      mọi API xem đều tính lại bản xem trước.
+ *   0d. [MỚI] SO SÁNH 2 OPTION: với mỗi loại cây, bản xem trước LUÔN chạy cả Option 1 (MIN_STOCK_BARS) và
+ *      Option 2 (PRIORITIZE_REUSABLE_OFFCUTS) rồi trả cả hai trong `options[]` để chủ xưởng so sánh và chọn.
+ *      Option 2 không ra được phôi nào (đoạn dư đều nhỏ hơn số dư mong muốn) hoặc chưa nhập số dư thì
+ *      `options[1].isAvailable = false` kèm `notice`, chỉ áp dụng được Option 1.
+ *      Chủ xưởng đang chọn Option 2 mà không khả dụng thì `fellBackToMinBars = true` + `notice`,
+ *      hệ thống dùng Option 1 làm sơ đồ.
  *   1. Chủ xưởng chốt đơn: QUOTED -> PRODUCTION_CONFIRMED. `confirmProduction()` bóc tách + ghi DoorCutItem + chạy tối ưu
- *      (áp dụng trim của thợ cắt + kerf / số dư chủ xưởng đã chỉnh) + đổi trạng thái trong 1 transaction.
+ *      (áp dụng trim của thợ cắt + kerf / số dư / chiến lược chủ xưởng đã chỉnh) + đổi trạng thái trong 1 transaction.
  *   1b. Dự án đã chuyển trạng thái bằng đường khác (chưa có sơ đồ): `rebuildPlan()` tạo bù, KHÔNG đổi trạng thái.
  *      Lúc này không còn đọc cài đặt đã chỉnh: kerf về 3mm, số dư theo danh mục.
  *   2. Xem danh sách loại cây (`findByProject`) và chi tiết (`findOne`).
+ *      Sơ đồ đã chốt đọc `fellBackToMinBars`, `notice`, `options` từ các cột đã lưu trong CutListPlan.
  *   3. Sau khi chốt, trim đã nhập trong ProjectProfileTrim được giữ nguyên; API trim không còn cho sửa.
  *
  * THỨ TỰ HIỂN THỊ: Loại cửa (cửa đi -> cửa sổ -> ô fix) -> Khung bao trước, Cánh sau -> mã cây nhôm.
- * Thuật toán nằm ở cutting-optimizer.ts (hàm thuần). Service này chỉ lo DB.
+ * Thuật toán nằm ở cutting-optimizer (hàm thuần). Service này chỉ lo DB.
  */
 import {
   BadRequestException,
@@ -39,7 +47,13 @@ import {
   UserRole,
 } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
+import {
+  CutPieceInput,
+  CuttingBar,
+  DEFAULT_KERF_MM,
+  FALLBACK_NOTICE,
+  optimizeCutting,
+} from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
 import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 
@@ -72,18 +86,51 @@ const SUMMARY_SELECT = {
   wastePercentage: true,
   kerfMm: true,
   pieceAllowanceMm: true,
+  fellBackToMinBars: true,
+  notice: true,
+  optionComparison: true,
   updatedAt: true,
 } satisfies Prisma.CutListPlanSelect
 
+/** Thông báo khi chưa nhập số dư nên không chạy được Option 2 */
+const NO_ALLOWANCE_NOTICE =
+  'Chưa nhập số dư mong muốn (pieceAllowanceMm > 0) nên không chạy được Option 2 (gom phôi). Chỉ áp dụng được Option 1.'
+
 /** Lưỡi cưa / số dư chủ xưởng chỉnh riêng cho 1 loại cây của 1 dự án. undefined = dùng mặc định */
-interface CutSetting {
+export interface CutSetting {
   kerfMm?: number
   pieceAllowanceMm?: number
   optimizationStrategy?: CutOptimizationStrategy
 }
 
+/** 1 phương án tối ưu của 1 loại cây (dùng để so sánh Option 1 / Option 2) */
+export interface OptionView {
+  strategy: CutOptimizationStrategy
+  /** Option 2 không ra phôi / chưa nhập số dư thì false */
+  isAvailable: boolean
+  /** Phương án đang được dùng làm sơ đồ */
+  isSelected: boolean
+  /** Lý do không khả dụng, ngược lại null */
+  notice: string | null
+  totalStockBars: number
+  wastePercentage: number
+  reusableOffcutTotalMm: number
+  cuttingPatterns: CuttingBar[]
+}
+
+/** OptionView bỏ cuttingPatterns: dùng cho danh sách cho nhẹ */
+export type OptionSummary = Omit<OptionView, 'cuttingPatterns'>
+
+/** Chủ xưởng chọn Option 2 nhưng không khả dụng nên hệ thống dùng Option 1 */
+export interface FallbackInfo {
+  fellBackToMinBars: boolean
+  notice: string | null
+}
+/** Kết quả so sánh 2 option của 1 loại cây (ruleId) */
+export type CompareInfo = FallbackInfo & { options: OptionView[] }
+
 /** Loại cây sau khi gắn thông tin phân loại (kết quả của enrich) */
-type Enriched<T> = T & {
+export type Enriched<T> = T & {
   doorType: DoorType | null
   role: ProfileRole | null
   supportedSwing: SupportedSwing | null
@@ -94,7 +141,7 @@ type Enriched<T> = T & {
 }
 
 /** 1 dòng danh sách của bản XEM TRƯỚC (chưa lưu DB nên id và updatedAt là null) */
-interface PreviewSummaryRow {
+export interface PreviewSummaryRow {
   id: string | null
   projectId: string
   ruleId: string
@@ -109,13 +156,13 @@ interface PreviewSummaryRow {
 }
 
 /** Phần thông tin phân loại cần để dựng chi tiết bản xem trước */
-type PreviewMeta = Pick<
+export type PreviewMeta = Pick<
   Enriched<PreviewSummaryRow>,
   'doorType' | 'role' | 'supportedSwing' | 'standardLengthMm' | 'totalPieces' | 'cutSequence' | 'trimMm'
-> & { isTrimInspected: boolean }
+> & { isTrimInspected: boolean } & FallbackInfo
 
 /** Dạng chung của 1 chi tiết cắt (từ DB hoặc từ buildCutItems) đủ để bung thành thanh */
-interface CutItemLike {
+export interface CutItemLike {
   cutLengthMm: unknown
   pieceLabel: string
   cutAngleLeft?: number
@@ -129,6 +176,33 @@ const ROLE_ORDER: Record<string, number> = { FRAME: 0, SASH: 1 }
 const DOOR_TYPE_ORDER: Record<string, number> = { CASEMENT_DOOR: 0, CASEMENT_WINDOW: 1, FIXED_WINDOW: 2 }
 /** Giá trị không xác định (rule đã bị xóa) xếp cuối danh sách */
 const UNKNOWN_ORDER = 9
+
+/** Bỏ cuttingPatterns, chỉ giữ số liệu so sánh (dùng cho danh sách và cột optionComparison trong DB) */
+function toOptionSummary(option: OptionView): OptionSummary {
+  return {
+    strategy: option.strategy,
+    isAvailable: option.isAvailable,
+    isSelected: option.isSelected,
+    notice: option.notice,
+    totalStockBars: option.totalStockBars,
+    wastePercentage: option.wastePercentage,
+    reusableOffcutTotalMm: option.reusableOffcutTotalMm,
+  }
+}
+
+/**
+ * Sơ đồ ĐÃ LƯU: fellBackToMinBars, notice và options đọc thẳng từ các cột trong CutListPlan
+ * (ghi lúc chốt / lúc chủ xưởng chỉnh settings), không suy ra và không gán cứng.
+ * optionComparison null chỉ gặp ở bản ghi cũ trước khi có cột này.
+ */
+function toSavedView<T extends { optionComparison: Prisma.JsonValue | null }>(row: T) {
+  const { optionComparison, ...rest } = row
+  return {
+    ...rest,
+    isPreview: false,
+    options: (optionComparison as unknown as OptionSummary[] | null) ?? [],
+  }
+}
 
 @Injectable()
 export class CutListService {
@@ -266,6 +340,9 @@ export class CutListService {
    *   - trim (phần hỏng) lấy từ ProjectProfileTrim, `trimOverrides` ghi đè để chạy thử.
    *   - kerf + số dư lấy theo thứ tự: `settingOverrides` (chạy thử) > cài đặt chủ xưởng đã lưu (CutListPlan khi QUOTED)
    *     > mặc định (lưỡi 3mm, số dư theo ProfileProductionRule.pieceAllowanceMm).
+   *   - MỖI loại cây chạy Option 1; Option 2 chạy khi có số dư > 0. Cả hai được trả trong `compare`
+   *     để chủ xưởng so sánh. Sơ đồ chính (`plans`) dùng phương án chủ xưởng chọn; chọn Option 2 mà
+   *     không khả dụng thì dùng Option 1 và đánh dấu fellBackToMinBars.
    * Dùng chung cho chốt đơn (ghi lại) và xem trước khi dự án còn QUOTED (không ghi).
    */
   private async buildPlans(
@@ -300,6 +377,7 @@ export class CutListService {
     const ruleMap = new Map(rules.map((r) => [r.id, r]))
 
     const plans: Prisma.CutListPlanCreateManyInput[] = []
+    const compare = new Map<string, CompareInfo>()
     for (const [ruleId, list] of groups) {
       const rule = ruleMap.get(ruleId)
       if (!rule) throw new NotFoundException(`Không tìm thấy loại cây nhôm ${ruleId} (đã bị xóa?)`)
@@ -312,12 +390,56 @@ export class CutListService {
       // Phần hỏng/méo thợ cắt đã gọt bỏ ở đầu cây của loại này. Chưa nhập = 0 (cây tốt)
       const trimMm = trims.get(ruleId) ?? 0
 
-      const result = optimizeCutting(this.toPieces(list), Number(rule.standardLengthMm), {
-        kerfMm,
-        trimMm,
-        allowanceMm,
-        strategy: optimizationStrategy,
-      })
+      const pieces = this.toPieces(list)
+      const stockLength = Number(rule.standardLengthMm)
+      const base = { kerfMm, trimMm, allowanceMm }
+
+      // Luôn chạy Option 1. Option 2 chỉ chạy khi có số dư mong muốn (không có số dư thì không có gì để gom phôi)
+      const opt1 = optimizeCutting(pieces, stockLength, { ...base, strategy: 'MIN_STOCK_BARS' })
+      const opt2 =
+        allowanceMm > 0
+          ? optimizeCutting(pieces, stockLength, { ...base, strategy: 'PRIORITIZE_REUSABLE_OFFCUTS' })
+          : null
+
+      // Option 2 khả dụng khi chạy được và ra ít nhất 1 khúc phôi (không phải fallback về Option 1)
+      const option2Available = !!opt2 && !opt2.fellBackToMinBars
+      const option2Notice = !opt2 ? NO_ALLOWANCE_NOTICE : opt2.fellBackToMinBars ? FALLBACK_NOTICE : null
+
+      const wantsOption2 = optimizationStrategy === CutOptimizationStrategy.PRIORITIZE_REUSABLE_OFFCUTS
+      const useOption2 = wantsOption2 && option2Available && !!opt2
+      const result = useOption2 && opt2 ? opt2 : opt1
+      const fellBack = wantsOption2 && !option2Available
+
+      // Option 2 không khả dụng thì số liệu của nó trùng Option 1; FE dựa vào isAvailable để làm xám
+      const shownOpt2 = opt2 ?? opt1
+      const info: CompareInfo = {
+        fellBackToMinBars: fellBack,
+        notice: fellBack ? option2Notice : null,
+        options: [
+          {
+            strategy: CutOptimizationStrategy.MIN_STOCK_BARS,
+            isAvailable: true,
+            isSelected: !useOption2,
+            notice: null,
+            totalStockBars: opt1.totalStockBars,
+            wastePercentage: opt1.wastePercentage,
+            reusableOffcutTotalMm: opt1.reusableOffcutTotalMm,
+            cuttingPatterns: opt1.cuttingPatterns,
+          },
+          {
+            strategy: CutOptimizationStrategy.PRIORITIZE_REUSABLE_OFFCUTS,
+            isAvailable: option2Available,
+            isSelected: useOption2,
+            notice: option2Notice,
+            totalStockBars: shownOpt2.totalStockBars,
+            wastePercentage: shownOpt2.wastePercentage,
+            reusableOffcutTotalMm: opt2?.reusableOffcutTotalMm ?? 0,
+            cuttingPatterns: shownOpt2.cuttingPatterns,
+          },
+        ],
+      }
+      compare.set(ruleId, info)
+
       plans.push({
         projectId,
         ruleId,
@@ -329,6 +451,9 @@ export class CutListService {
         kerfMm,
         pieceAllowanceMm: allowanceMm, // lưu lại để adjustTrim chạy lại đúng số dư đã dùng lúc chốt
         optimizationStrategy,
+        fellBackToMinBars: info.fellBackToMinBars,
+        notice: info.notice,
+        optionComparison: info.options.map(toOptionSummary),
       })
     }
 
@@ -337,7 +462,7 @@ export class CutListService {
     if (trimOverrides) {
       for (const ruleId of trimOverrides.keys()) inspectedRuleIds.add(ruleId)
     }
-    return { plans, items, inspectedRuleIds }
+    return { plans, items, inspectedRuleIds, compare }
   }
 
   /**
@@ -410,23 +535,22 @@ export class CutListService {
                 profileCode: plans.find((p) => p.ruleId === ruleId)?.profileCode ?? ruleId,
                 trimMm,
               })),
-            // Lưỡi cưa / số dư đã dùng cho từng loại cây lúc chốt
+            // Lưỡi cưa / số dư / chiến lược đã dùng cho từng loại cây lúc chốt
             cutSettings: plans.map((p) => ({
               profileCode: p.profileCode,
               kerfMm: Number(p.kerfMm),
               pieceAllowanceMm: Number(p.pieceAllowanceMm),
+              optimizationStrategy: p.optimizationStrategy,
             })),
+            // Các loại cây chủ xưởng chọn Option 2 nhưng không ra phôi nên đã dùng Option 1
+            fallbackProfiles: plans.filter((p) => p.fellBackToMinBars).map((p) => p.profileCode),
           },
         },
       })
 
       const rows = await tx.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
       const saved = await this.enrich(tx, rows)
-      return this.withInspection(
-        tx,
-        projectId,
-        saved.map((r) => ({ ...r, isPreview: false })),
-      )
+      return this.withInspection(tx, projectId, saved.map(toSavedView))
     }, LONG_TX_OPTIONS)
   }
 
@@ -462,17 +586,14 @@ export class CutListService {
           metaData: {
             profileTypes: plans.length,
             totalStockBars: plans.reduce((sum, p) => sum + p.totalStockBars, 0),
+            fallbackProfiles: plans.filter((p) => p.fellBackToMinBars).map((p) => p.profileCode),
           },
         },
       })
 
       const rows = await tx.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
       const saved = await this.enrich(tx, rows)
-      return this.withInspection(
-        tx,
-        projectId,
-        saved.map((r) => ({ ...r, isPreview: false })),
-      )
+      return this.withInspection(tx, projectId, saved.map(toSavedView))
     }, LONG_TX_OPTIONS)
   }
 
@@ -484,6 +605,8 @@ export class CutListService {
    * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán (đã áp dụng trim thợ cắt
    * nhập và kerf / số dư chủ xưởng chỉnh), KHÔNG ghi CutListPlan, KHÔNG đổi trạng thái.
    * Kết quả có isPreview = true, id/updatedAt/createdAt = null.
+   * Mỗi dòng có `options` (so sánh Option 1 / Option 2, không kèm cuttingPatterns cho nhẹ).
+   * `compare` (đầy đủ cuttingPatterns của cả 2 option) dùng để dựng chi tiết.
    * Lỗi dữ liệu (thiếu cây nhôm trong danh mục, cửa chưa đo...) được ném ra thành 400 kèm mô tả rõ.
    */
   private async buildPreview(
@@ -492,7 +615,12 @@ export class CutListService {
     trimOverrides?: Map<string, number>,
     settingOverrides?: Map<string, CutSetting>,
   ) {
-    const { plans, items, inspectedRuleIds } = await this.buildPlans(db, projectId, trimOverrides, settingOverrides)
+    const { plans, items, inspectedRuleIds, compare } = await this.buildPlans(
+      db,
+      projectId,
+      trimOverrides,
+      settingOverrides,
+    )
     const trims = await this.loadTrims(db, projectId)
     if (trimOverrides) {
       for (const [ruleId, trimMm] of trimOverrides) trims.set(ruleId, trimMm)
@@ -516,19 +644,28 @@ export class CutListService {
       pieceAllowanceMm: Number(p.pieceAllowanceMm ?? 0),
       updatedAt: null,
     }))
-    const list = (await this.enrich(db, summaries, pieceCounts)).map((r) => ({
-      ...r,
-      trimMm: trims.get(r.ruleId) ?? 0,
-      isPreview: true,
-      isTrimInspected: inspectedRuleIds.has(r.ruleId),
-    }))
-    return { plans, list }
+    const list = (await this.enrich(db, summaries, pieceCounts)).map((r) => {
+      const info = compare.get(r.ruleId)
+      return {
+        ...r,
+        trimMm: trims.get(r.ruleId) ?? 0,
+        isPreview: true,
+        isTrimInspected: inspectedRuleIds.has(r.ruleId),
+        fellBackToMinBars: info?.fellBackToMinBars ?? false,
+        notice: info?.notice ?? null,
+        // Danh sách: bỏ cuttingPatterns cho nhẹ
+        options: (info?.options ?? []).map(toOptionSummary),
+      }
+    })
+    return { plans, list, compare }
   }
 
-  /** Dựng chi tiết 1 loại cây (có cuttingPatterns) của bản xem trước */
-  private toPreviewDetail(plan: Prisma.CutListPlanCreateManyInput, meta: PreviewMeta) {
+  /** Dựng chi tiết 1 loại cây (có cuttingPatterns) của bản xem trước, kèm cuttingPatterns của từng option */
+  private toPreviewDetail(plan: Prisma.CutListPlanCreateManyInput, meta: PreviewMeta, compare?: CompareInfo) {
+    const planData = { ...plan }
+    delete planData.optionComparison // snapshot nội bộ, không trả ra ngoài
     return {
-      ...plan,
+      ...planData,
       id: null,
       createdAt: null,
       updatedAt: null,
@@ -541,14 +678,18 @@ export class CutListService {
       totalPieces: meta.totalPieces,
       cutSequence: meta.cutSequence,
       isTrimInspected: meta.isTrimInspected,
+      fellBackToMinBars: meta.fellBackToMinBars,
+      notice: meta.notice,
+      options: compare?.options ?? [],
       isPreview: true,
     }
   }
 
   /**
    * Danh sách loại cây cần cắt của dự án, đã sắp theo thứ tự cắt.
-   *   - QUOTED: luôn trả bản XEM TRƯỚC tính tại chỗ (isPreview = true), đã áp dụng trim + kerf / số dư đã chỉnh.
-   *   - Đã chốt sản xuất: trả sơ đồ đã lưu, isPreview = false.
+   *   - QUOTED: luôn trả bản XEM TRƯỚC tính tại chỗ (isPreview = true), đã áp dụng trim + kerf / số dư đã chỉnh,
+   *     kèm `options` so sánh Option 1 / Option 2.
+   *   - Đã chốt sản xuất: trả sơ đồ đã lưu, isPreview = false; fellBackToMinBars / notice / options đọc từ DB.
    *   - SURVEYING: trả mảng rỗng, không phải lỗi.
    */
   async findByProject(projectId: string) {
@@ -560,11 +701,7 @@ export class CutListService {
     const rows = await this.prisma.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
     if (rows.length === 0) return []
     const saved = await this.enrich(this.prisma, rows)
-    return this.withInspection(
-      this.prisma,
-      projectId,
-      saved.map((r) => ({ ...r, isPreview: false })),
-    )
+    return this.withInspection(this.prisma, projectId, saved.map(toSavedView))
   }
 
   /** Thợ cắt đánh dấu hoàn tất một dòng DoorCutItem (toàn bộ quantity của mã thanh đó). */
@@ -699,8 +836,9 @@ export class CutListService {
   /**
    * Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây.
    *   - SHOP_OWNER: xem được từ QUOTED trở đi.
-   *       QUOTED -> bản XEM TRƯỚC tính tại chỗ (isPreview = true), không ghi DB.
-   *       Đã chốt -> sơ đồ đã lưu (isPreview = false).
+   *       QUOTED -> bản XEM TRƯỚC tính tại chỗ (isPreview = true), không ghi DB,
+   *                 `options` gồm cuttingPatterns của cả Option 1 và Option 2 để so sánh.
+   *       Đã chốt -> sơ đồ đã lưu (isPreview = false, options đọc từ DB).
    *   - WORKSHOP_FABRICATOR / QC_INSPECTOR: CHỈ xem được khi dự án ở PRODUCTION_CONFIRMED.
    *   - SURVEYING: không ai xem được.
    */
@@ -717,13 +855,13 @@ export class CutListService {
 
     // Chủ xưởng xem khi QUOTED: tính bản xem trước tại chỗ (đã áp dụng trim + kerf / số dư đã chỉnh)
     if (status === ProjectStatus.QUOTED) {
-      const { plans, list } = await this.buildPreview(projectId)
+      const { plans, list, compare } = await this.buildPreview(projectId)
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
         throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
       }
-      return this.toPreviewDetail(plan, meta)
+      return this.toPreviewDetail(plan, meta, compare.get(ruleId))
     }
 
     const plan = await this.prisma.cutListPlan.findUnique({ where: { projectId_ruleId: { projectId, ruleId } } })
@@ -732,7 +870,20 @@ export class CutListService {
   }
 
   /** Enrich 1 loại cây nhưng `cutSequence` phải đúng vị trí trong CẢ dự án, nên lấy danh sách đầy đủ rồi chọn. */
-  private async enrichOne<T extends { projectId: string; ruleId: string; profileCode: string }>(plan: T) {
+  private async enrichOne<
+    T extends {
+      projectId: string
+      ruleId: string
+      profileCode: string
+      cuttingPatterns: Prisma.JsonValue
+      optionComparison: Prisma.JsonValue | null
+    },
+  >(plan: T) {
+    const { optionComparison, ...planData } = plan
+    // options đọc từ DB; sơ đồ chi tiết chỉ lưu cho phương án đang chọn nên chỉ phương án đó có cuttingPatterns
+    const options = ((optionComparison as unknown as OptionSummary[] | null) ?? []).map((option) =>
+      option.isSelected ? { ...option, cuttingPatterns: plan.cuttingPatterns as unknown as CuttingBar[] } : option,
+    )
     const all = await this.prisma.cutListPlan.findMany({
       where: { projectId: plan.projectId },
       select: SUMMARY_SELECT,
@@ -741,7 +892,7 @@ export class CutListService {
     const meta = sequenced.find((s) => s.ruleId === plan.ruleId)
     const inspected = await this.loadInspectedRuleIds(this.prisma, plan.projectId)
     return {
-      ...plan,
+      ...planData,
       doorType: meta?.doorType ?? null,
       role: meta?.role ?? null,
       supportedSwing: meta?.supportedSwing ?? null,
@@ -750,6 +901,7 @@ export class CutListService {
       cutSequence: meta?.cutSequence ?? 0,
       trimMm: meta?.trimMm ?? 0,
       isTrimInspected: inspected.has(plan.ruleId),
+      options,
       isPreview: false,
     }
   }
@@ -861,7 +1013,11 @@ export class CutListService {
       }
 
       // Chạy thử với số trim mới (có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì)
-      const { plans, list } = await this.buildPreview(projectId, tx, new Map<string, number>([[ruleId, dto.trimMm]]))
+      const { plans, list, compare } = await this.buildPreview(
+        projectId,
+        tx,
+        new Map<string, number>([[ruleId, dto.trimMm]]),
+      )
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
@@ -912,7 +1068,7 @@ export class CutListService {
         },
       })
 
-      return this.toPreviewDetail(plan, meta)
+      return this.toPreviewDetail(plan, meta, compare.get(ruleId))
     }, LONG_TX_OPTIONS)
   }
 
@@ -927,6 +1083,8 @@ export class CutListService {
    *   - Lưu vào 1 dòng CutListPlan của loại cây (cài đặt, không phải sơ đồ chính thức khi còn QUOTED).
    *   - Phần hỏng thợ cắt đã nhập (trimMm) được giữ nguyên.
    *   - Field nào không gửi thì giữ giá trị hiện tại (đã chỉnh trước đó, hoặc mặc định).
+   *   - Response có `options` so sánh Option 1 / Option 2; chọn Option 2 mà không khả dụng thì
+   *     `fellBackToMinBars = true` kèm `notice`, sơ đồ dùng Option 1.
    */
   async updateCutSettings(projectId: string, ruleId: string, dto: UpdateCutSettingsDto, userId: string) {
     if (dto.kerfMm === undefined && dto.pieceAllowanceMm === undefined && dto.optimizationStrategy === undefined) {
@@ -949,7 +1107,7 @@ export class CutListService {
       const before = (await this.loadCutSettings(tx, projectId)).get(ruleId)
 
       // Chạy thử với số mới: có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì
-      const { plans, list } = await this.buildPreview(projectId, tx, undefined, new Map([[ruleId, override]]))
+      const { plans, list, compare } = await this.buildPreview(projectId, tx, undefined, new Map([[ruleId, override]]))
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
@@ -963,6 +1121,9 @@ export class CutListService {
           kerfMm: plan.kerfMm,
           pieceAllowanceMm: plan.pieceAllowanceMm,
           optimizationStrategy: plan.optimizationStrategy,
+          fellBackToMinBars: plan.fellBackToMinBars,
+          notice: plan.notice,
+          optionComparison: plan.optionComparison,
           totalStockBars: plan.totalStockBars,
           wastePercentage: plan.wastePercentage,
           cuttingPatterns: plan.cuttingPatterns,
@@ -986,11 +1147,12 @@ export class CutListService {
             optimizationStrategyAfter: plan.optimizationStrategy,
             totalStockBarsAfter: plan.totalStockBars,
             wastePercentageAfter: Number(plan.wastePercentage),
+            fellBackToMinBars: meta.fellBackToMinBars,
           },
         },
       })
 
-      return this.toPreviewDetail(plan, meta)
+      return this.toPreviewDetail(plan, meta, compare.get(ruleId))
     }, LONG_TX_OPTIONS)
   }
 

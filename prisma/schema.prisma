@@ -350,6 +350,9 @@ model CutListPlan {
   cuttingPatterns      Json // [{ "barIndex": 1, "stockLength": 6000, "waste": 700, "cuts": [{ "length": 2200, "pieceLabel": "D01-KBĐ" }] }]
   pieceAllowanceMm     Decimal                 @default(0) @db.Decimal(6, 2) // mong muốn dư ra bao nhiêu mm cho mỗi thanh nhôm (VD: 2mm dư ra để thợ cắt bù hao hụt)
   kerfMm               Decimal                 @default(3) @db.Decimal(4, 1) // Bề dày lưỡi cưa (mm)
+  fellBackToMinBars    Boolean                 @default(false)
+  notice               String?                 @db.Text
+  optionComparison     Json?
   createdAt            DateTime                @default(now())
   updatedAt            DateTime                @default(now()) @updatedAt
 

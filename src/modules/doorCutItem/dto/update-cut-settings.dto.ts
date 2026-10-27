@@ -16,7 +16,9 @@ export class UpdateCutSettingsDto {
   @ApiPropertyOptional({
     enum: CutOptimizationStrategy,
     example: CutOptimizationStrategy.MIN_STOCK_BARS,
-    description: 'Chiến lược tối ưu của riêng loại cây trên URL',
+    description:
+      'Option chủ xưởng chọn cho riêng loại cây trên URL. Lấy từ options[].strategy của GET /cut-list: ' +
+      'MIN_STOCK_BARS (Option 1) hoặc PRIORITIZE_REUSABLE_OFFCUTS (Option 2). Option 2 chỉ ra phôi khi pieceAllowanceMm > 0',
   })
   @IsOptional()
   @IsEnum(CutOptimizationStrategy, { message: 'optimizationStrategy không hợp lệ' })
