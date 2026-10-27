@@ -1,37 +1,32 @@
 /**
  * TẦNG 2a - OPTION 1 (MIN_STOCK_BARS, vắt kiệt).
- * Không phụ thuộc allowance. Sau khi chốt số cây tối thiểu, dàn đều đoạn dư bằng cải thiện cục bộ giữa 2 cây
- * để không có khúc dài nào nằm lại (không có phôi cất kho).
+ * Không phụ thuộc allowance. Sau khi chốt số cây tối thiểu, dồn thanh vào các cây đầu cho đầy:
+ * chỉ mở cây sau khi đoạn dư của cây trước không còn đủ chứa thêm thanh nào của cây sau.
+ * Rác dồn xuống cây cuối.
  */
 import { MAX_IMPROVE_PASSES, EPS } from './constants'
-import { lexBetter, offcutOf, sumSize } from './helpers'
+import { offcutOf, sumSize } from './helpers'
 import { packMinimumWaste } from './min-bars'
 import { Item } from './types'
 
 interface LayoutScore {
   bars: number
-  maxOffcut: number
-  offcutSquares: number
+  offcuts: number[]
 }
 
 function layoutScore(bars: Item[][], capacity: number): LayoutScore {
-  let maxOffcut = 0
-  let offcutSquares = 0
-  for (const bar of bars) {
-    const offcut = offcutOf(bar, capacity)
-    maxOffcut = Math.max(maxOffcut, offcut)
-    offcutSquares += offcut * offcut
-  }
-  return { bars: bars.length, maxOffcut, offcutSquares }
+  const offcuts = bars.map((bar) => offcutOf(bar, capacity)).sort((x, y) => x - y)
+  return { bars: bars.length, offcuts }
 }
 
-/** Ít cây, rồi đoạn dư lớn nhất nhỏ, rồi rác dàn đều */
-const layoutBetter = (a: LayoutScore, b: LayoutScore) =>
-  lexBetter([
-    [a.bars, b.bars, false],
-    [a.maxOffcut, b.maxOffcut, false],
-    [a.offcutSquares, b.offcutSquares, false],
-  ])
+const layoutBetter = (a: LayoutScore, b: LayoutScore): boolean => {
+  if (a.bars !== b.bars) return a.bars < b.bars
+  for (let i = 0; i < a.offcuts.length; i++) {
+    if (Math.abs(a.offcuts[i] - b.offcuts[i]) <= EPS) continue
+    return a.offcuts[i] < b.offcuts[i]
+  }
+  return false
+}
 
 type Bin = { items: Item[]; used: number }
 
@@ -114,7 +109,7 @@ function improve(initial: Item[][], capacity: number): Item[][] {
   return bins.map((bin) => bin.items)
 }
 
-/** OPTION 1 hoàn chỉnh: ít cây nhất, rồi dàn đều đoạn dư */
+/** OPTION 1 hoàn chỉnh: ít cây nhất, rồi vắt kiệt từng cây theo thứ tự, rác dồn xuống cây cuối */
 export function packOption1(sortedDesc: Item[], capacity: number): Item[][] {
   return improve(packMinimumWaste(sortedDesc, capacity), capacity)
 }
