@@ -10,7 +10,7 @@
  *
  * Đường dẫn gốc: /api/v1/projects/:projectId/cut-list (prefix api/v1 đặt ở main.ts)
  *   POST  .../confirm-production Chốt sản xuất: tối ưu + QUOTED -> PRODUCTION_CONFIRMED (SHOP_OWNER)
- *   POST  .../rebuild            Tạo bù sơ đồ cho dự án đã chốt mà chưa có sơ đồ        (SHOP_OWNER)
+ *   POST  .../rebuild            Đưa dự án đã chốt về QUOTED để chỉnh lại: PRODUCTION_CONFIRMED -> QUOTED (SHOP_OWNER)
  *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
  *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER: từ QUOTED trở đi; WORKSHOP_FABRICATOR, QC_INSPECTOR: chỉ khi PRODUCTION_CONFIRMED)
@@ -295,41 +295,47 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
   }
 
   // -------------------------------------------------------------------------
-  // POST /projects/:projectId/cut-list/rebuild  -  Tạo bù sơ đồ cắt
+  // POST /projects/:projectId/cut-list/rebuild  -  Đưa dự án đã chốt về QUOTED
   // -------------------------------------------------------------------------
   @Post('rebuild')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Tạo bù / tạo lại sơ đồ cắt cho dự án đã chốt sản xuất',
+    summary: '[CHỦ XƯỞNG] Đưa dự án đã chốt sản xuất về QUOTED để chỉnh lại (PRODUCTION_CONFIRMED → QUOTED)',
     description: `
-Dùng khi dự án **đã qua bước chốt đơn nhưng chưa có sơ đồ cắt** (\`GET /cut-list\` trả \`data = []\`),
-hoặc cần chạy lại từ đầu sau khi chi tiết cắt thay đổi. **Không đổi trạng thái dự án.**
+Dùng khi dự án **đã chốt sản xuất** nhưng chủ xưởng / thợ cắt cần chỉnh lại (lưỡi cưa, số dư, phần hỏng của cây nhôm) rồi chốt lại.
+Khác với \`POST /cut-list/reset-settings\`: API đó chỉ dùng khi dự án **đang QUOTED** để xóa các chỉnh sửa. API này mới là cái **đổi trạng thái** từ \`PRODUCTION_CONFIRMED\` về \`QUOTED\`.
 
 ### Điều kiện
-- Dự án đang ở \`PRODUCTION_CONFIRMED\` hoặc \`MANUFACTURING\`. Dự án \`QUOTED\` thì dùng \`POST /cut-list/confirm-production\`.
+- Dự án đang ở \`PRODUCTION_CONFIRMED\`. Trạng thái khác trả 400 (\`QUOTED\` thì không cần, \`MANUFACTURING\` trở đi không quay lại được).
 - Chưa có thanh nào được cắt (\`isCut = true\`). Đã cắt rồi trả 409.
-- Dự án phải có chi tiết cắt nhôm, nếu không trả 400.
 
-### Lưu ý
-- Sơ đồ cũ bị **ghi đè**. Phần hỏng/méo (\`trimMm\`) được giữ từ bảng kiểm tra \`ProjectProfileTrim\` đã nhập khi dự án còn QUOTED.
-- FE nên hỏi xác nhận trước khi gọi.
+### Hệ thống làm (trong 1 transaction)
+1. Đổi trạng thái \`PRODUCTION_CONFIRMED\` → \`QUOTED\`.
+2. Xóa chi tiết cắt (\`DoorCutItem\`), sẽ bóc tách lại khi chốt lại.
+3. **Giữ** lưỡi cưa / số dư / chiến lược đã dùng lúc chốt (lúc này là cài đặt của dự án QUOTED) và phần hỏng + trạng thái "đã kiểm tra" của thợ cắt.
+4. Ghi \`AuditLog\` (\`REBUILD_TO_QUOTED\`).
+
+### Sau đó
+- Thợ cắt sửa \`PATCH /cut-list/{ruleId}/trim\`, chủ xưởng sửa \`PATCH /cut-list/{ruleId}/settings\`; mỗi lần sửa hệ thống chạy lại thuật toán.
+- Muốn về số mặc định (lưỡi cưa 3mm, số dư theo danh mục cây nhôm, phần hỏng 0mm): \`POST /cut-list/reset-settings\`.
+- Xong thì \`POST /cut-list/confirm-production\` để chốt lại.
 
 ### Response 201
-\`{ success: true, data: [...] }\`: danh sách loại cây, cùng cấu trúc và thứ tự với \`GET /cut-list\`.
+\`{ success: true, data: [...] }\`: danh sách loại cây (bản xem trước, \`isPreview = true\`), cùng cấu trúc và thứ tự với \`GET /cut-list\`.
     `,
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
   @ApiResponse({
     status: 201,
-    description: 'Đã tạo lại sơ đồ. Trả danh sách loại cây cần cắt, đã sắp theo thứ tự cắt.',
+    description: 'Đã đưa dự án về QUOTED. Trả danh sách loại cây (bản xem trước)',
     schema: successSchema(CutListPlanListEnvelopeDto, { success: true, data: SAMPLE_LIST }),
   })
   @ApiResponse({
     status: 400,
-    description: 'UUID sai, dự án không ở PRODUCTION_CONFIRMED / MANUFACTURING, hoặc dự án chưa có chi tiết cắt nhôm.',
+    description: 'UUID sai hoặc dự án không ở PRODUCTION_CONFIRMED',
     schema: errorSchema(
       400,
-      'Chỉ tạo lại sơ đồ được khi dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING. Dự án QUOTED hãy dùng API chốt sản xuất',
+      'Chỉ đưa dự án về QUOTED được khi dự án đang ở PRODUCTION_CONFIRMED',
       `${BASE_PATH}/rebuild`,
     ),
   })
@@ -344,8 +350,8 @@ hoặc cần chạy lại từ đầu sau khi chi tiết cắt thay đổi. **Kh
   })
   @ApiResponse({
     status: 409,
-    description: 'Dự án đã có thanh được cắt nên không thể tạo lại sơ đồ',
-    schema: errorSchema(409, 'Dự án đã có thanh được cắt, không thể tạo lại sơ đồ', `${BASE_PATH}/rebuild`),
+    description: 'Dự án đã có thanh được cắt, hoặc trạng thái dự án vừa bị người khác thay đổi',
+    schema: errorSchema(409, 'Dự án đã có thanh được cắt, không thể đưa về QUOTED', `${BASE_PATH}/rebuild`),
   })
   rebuild(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
     return this.cutListService.rebuildPlan(projectId, user.id)
@@ -717,7 +723,7 @@ Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`Project
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Reset sơ đồ cắt về mặc định (lưỡi cưa 3mm, số dư theo danh mục, phần hỏng 0mm)',
     description: `
-Dùng khi dự án còn **\`QUOTED\`** mà chỉnh thử không ưng:
+Chỉ dùng khi dự án **đang \`QUOTED\`** (không đổi trạng thái). Dự án đã chốt muốn chỉnh lại thì gọi \`POST /cut-list/rebuild\` đưa về \`QUOTED\` trước. Dùng khi chỉnh thử không ưng:
 - Xóa mọi \`kerfMm\` / \`pieceAllowanceMm\` chủ xưởng đã chỉnh: lưỡi cưa về **3mm**, số dư về giá trị trong danh mục cây nhôm.
 - Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của mọi loại cây về **0mm**. Trạng thái "đã kiểm tra" của thợ cắt được giữ nguyên.
 - Chạy lại thuật toán cho toàn bộ loại cây.
@@ -763,8 +769,10 @@ FE nên hỏi xác nhận trước khi gọi.
 Dùng khi dự án còn **\`QUOTED\`**, sau khi xem bản xem trước (\`GET /cut-list\`) thấy hao phí lớn.
 Chỉ gửi field cần đổi, ít nhất một trong các field sau:
 - \`kerfMm\`: bề dày lưỡi cưa (0 đến 10, tối đa 1 chữ số thập phân). Mặc định 3. Đầu cắt 45° hao thêm 1,2mm.
-- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). 0 = chỉ cắt kín nhất.
-- \`optimizationStrategy\`: \`MIN_STOCK_BARS\` ưu tiên ít cây, rồi giảm đoạn dư lớn nhất; \`PRIORITIZE_REUSABLE_OFFCUTS\` ưu tiên tỷ lệ cây đạt mức dư mong muốn, rồi chọn ít cây hơn và đoạn dư gần ngưỡng hơn.
+- \`pieceAllowanceMm\`: số dư mong muốn cuối mỗi cây (0 đến 1000). **Chỉ dùng khi chọn \`PRIORITIZE_REUSABLE_OFFCUTS\`**, \`MIN_STOCK_BARS\` bỏ qua số này.
+- \`optimizationStrategy\`: cả 2 chiến lược đều xếp ra **cùng số cây ít nhất**, chỉ khác cách tính hao phí:
+  - \`MIN_STOCK_BARS\`: mọi đoạn dư cuối cây đều tính vào hao phí.
+  - \`PRIORITIZE_REUSABLE_OFFCUTS\`: đoạn dư **>= \`pieceAllowanceMm\`** là phôi giữ lại (\`isReusableOffcut = true\`, không tính hao phí); đoạn dư **< \`pieceAllowanceMm\`** mới tính vào hao phí. \`pieceAllowanceMm = 0\` thì chạy y hệt \`MIN_STOCK_BARS\`.
 
 ### Lưu ý
 - Số này áp dụng **riêng cho loại cây trên URL trong dự án này**, không đổi danh mục cây nhôm và không ảnh hưởng dự án khác.

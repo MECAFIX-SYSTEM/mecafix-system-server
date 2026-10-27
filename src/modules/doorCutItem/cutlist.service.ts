@@ -12,10 +12,9 @@
  *      Không ưng thì `resetCutSettings`: lưỡi cưa về 3mm, số dư về theo danh mục, phần hỏng về 0mm.
  *      Nơi lưu: 1 dòng CutListPlan cho loại cây đó (cột kerfMm, pieceAllowanceMm). Khi dự án còn SURVEYING / QUOTED,
  *      dòng này CHỈ là cài đặt, KHÔNG phải sơ đồ chính thức: mọi API xem đều tính lại bản xem trước.
+ *   1b. Chủ xưởng muốn chỉnh lại sau khi chốt (chưa cắt thanh nào): `rebuildPlan()` đưa PRODUCTION_CONFIRMED -> QUOTED.
  *   1. Chủ xưởng chốt đơn: QUOTED -> PRODUCTION_CONFIRMED. `confirmProduction()` bóc tách + ghi DoorCutItem + chạy tối ưu
  *      (áp dụng trim của thợ cắt + kerf / số dư chủ xưởng đã chỉnh) + đổi trạng thái trong 1 transaction.
- *   1b. Dự án đã chuyển trạng thái bằng đường khác (chưa có sơ đồ): `rebuildPlan()` tạo bù, KHÔNG đổi trạng thái.
- *      Lúc này không còn đọc cài đặt đã chỉnh: kerf về 3mm, số dư theo danh mục.
  *   2. Xem danh sách loại cây (`findByProject`) và chi tiết (`findOne`).
  *   3. Sau khi chốt, trim đã nhập trong ProjectProfileTrim được giữ nguyên; API trim không còn cho sửa.
  *
@@ -47,9 +46,6 @@ import { buildCutItems } from './cut-item-builder'
 
 /** Client dùng được cho cả PrismaService thường lẫn transaction (tx) */
 type Db = Prisma.TransactionClient
-
-/** Trạng thái dự án đã chốt: cho phép nhập số méo / tạo lại sơ đồ (chưa cắt xong thì còn chỉnh được) */
-const PLAN_EDITABLE_STATUSES: ProjectStatus[] = [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.MANUFACTURING]
 
 /** Quy hoạch động có thể chạy lâu với dự án lớn, mặc định 5s là không đủ */
 const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
@@ -163,12 +159,11 @@ export class CutListService {
   }
 
   /**
-   * Lưỡi cưa / số dư chủ xưởng đã chỉnh theo từng loại cây (ruleId -> setting).
-   * Đọc từ CutListPlan, CHỈ khi dự án đang QUOTED (lúc đó CutListPlan là nơi lưu cài đặt).
-   * Dự án đã chốt thì CutListPlan là sơ đồ chính thức nên không đọc như cài đặt: trả rỗng (dùng mặc định).
+   * Lưỡi cưa / số dư / chiến lược đã lưu theo từng loại cây (ruleId -> setting), đọc từ CutListPlan trong DB.
+   *   - Dự án QUOTED: chỉ có field chủ xưởng ĐÃ chỉnh (cột null = chưa chỉnh, buildPlans sẽ lấy theo danh mục / mặc định).
+   *   - Dự án đã chốt: dòng CutListPlan lưu đúng số đã dùng lúc chốt.
    */
   private async loadCutSettings(db: Db, projectId: string): Promise<Map<string, CutSetting>> {
-    const project = await db.project.findUnique({ where: { id: projectId }, select: { status: true } })
     const rows = await db.cutListPlan.findMany({
       where: { projectId },
       select: { ruleId: true, kerfMm: true, pieceAllowanceMm: true, optimizationStrategy: true },
@@ -178,10 +173,8 @@ export class CutListService {
         r.ruleId,
         {
           optimizationStrategy: r.optimizationStrategy,
-          ...(project?.status === ProjectStatus.QUOTED && {
-            kerfMm: Number(r.kerfMm),
-            pieceAllowanceMm: Number(r.pieceAllowanceMm),
-          }),
+          ...(r.kerfMm !== null && { kerfMm: Number(r.kerfMm) }),
+          ...(r.pieceAllowanceMm !== null && { pieceAllowanceMm: Number(r.pieceAllowanceMm) }),
         },
       ]),
     )
@@ -431,48 +424,47 @@ export class CutListService {
   }
 
   /**
-   * Tạo bù / tạo lại sơ đồ cắt cho dự án ĐÃ qua bước chốt đơn (PRODUCTION_CONFIRMED hoặc MANUFACTURING).
-   * KHÔNG đổi trạng thái. trimMm của từng loại cây được GIỮ theo số thợ cắt đã nhập (ProjectProfileTrim).
-   * Kerf về 3mm, số dư theo danh mục (không còn đọc cài đặt đã chỉnh lúc QUOTED).
-   * Đã có thanh nào được cắt (isCut) thì chặn.
+   * Đưa dự án ĐÃ CHỐT (PRODUCTION_CONFIRMED) về QUOTED để chủ xưởng / thợ cắt chỉnh lại rồi chốt lại.
+   *   - Chỉ khi chưa có thanh nào được cắt (isCut). MANUFACTURING trở đi không quay lại được.
+   *   - Xóa DoorCutItem (bóc tách lại khi chốt lại).
+   *   - CutListPlan GIỮ NGUYÊN: khi QUOTED các dòng này là cài đặt (lưỡi cưa / số dư / chiến lược đã dùng lúc chốt),
+   *     chủ xưởng sửa tiếp hoặc `resetCutSettings` để về mặc định. ProjectProfileTrim (phần hỏng, đã kiểm tra) cũng giữ.
+   * Trả bản xem trước của dự án (cùng cấu trúc `findByProject`).
    */
   async rebuildPlan(projectId: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (!PLAN_EDITABLE_STATUSES.includes(project.status)) {
-        throw new BadRequestException(
-          'Chỉ tạo lại sơ đồ được khi dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING. Dự án QUOTED hãy dùng API chốt sản xuất',
-        )
+      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+        throw new BadRequestException('Chỉ đưa dự án về QUOTED được khi dự án đang ở PRODUCTION_CONFIRMED')
       }
 
       const cutCount = await tx.doorCutItem.count({ where: { projectId, isCut: true } })
       if (cutCount > 0) {
-        throw new ConflictException('Dự án đã có thanh được cắt, không thể tạo lại sơ đồ')
+        throw new ConflictException('Dự án đã có thanh được cắt, không thể đưa về QUOTED')
       }
 
-      const plans = await this.optimizeInTx(tx, projectId)
+      // Đổi trạng thái có điều kiện: QC / người khác vừa đổi trạng thái thì không ghi đè
+      const transition = await tx.project.updateMany({
+        where: { id: projectId, status: ProjectStatus.PRODUCTION_CONFIRMED },
+        data: { status: ProjectStatus.QUOTED },
+      })
+      if (transition.count !== 1) {
+        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
+      }
+      await tx.doorCutItem.deleteMany({ where: { projectId } })
 
       await tx.auditLog.create({
         data: {
           userId,
-          action: 'REBUILD_CUT_LIST',
+          action: 'REBUILD_TO_QUOTED',
           targetEntity: 'Project',
           targetId: projectId,
-          metaData: {
-            profileTypes: plans.length,
-            totalStockBars: plans.reduce((sum, p) => sum + p.totalStockBars, 0),
-          },
+          metaData: { from: ProjectStatus.PRODUCTION_CONFIRMED, to: ProjectStatus.QUOTED },
         },
       })
 
-      const rows = await tx.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
-      const saved = await this.enrich(tx, rows)
-      return this.withInspection(
-        tx,
-        projectId,
-        saved.map((r) => ({ ...r, isPreview: false })),
-      )
+      return (await this.buildPreview(projectId, tx)).list
     }, LONG_TX_OPTIONS)
   }
 
@@ -945,7 +937,7 @@ export class CutListService {
         throw new BadRequestException('Chỉ chỉnh lưỡi cưa / số dư khi dự án đang ở trạng thái QUOTED')
       }
 
-      // Giá trị đã chỉnh trước đó (để ghi log), đọc trước khi ghi
+      // Giá trị chủ xưởng đã chỉnh trước đó (undefined = chưa chỉnh), đọc trước khi ghi
       const before = (await this.loadCutSettings(tx, projectId)).get(ruleId)
 
       // Chạy thử với số mới: có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì
@@ -956,12 +948,16 @@ export class CutListService {
         throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
       }
 
+      // Chỉ lưu field chủ xưởng ĐÃ chỉnh (lần này hoặc các lần trước). Field chưa chỉnh để null để luôn đọc lại
+      // từ danh mục cây nhôm (VD chủ xưởng đổi pieceAllowanceMm của cây thì dự án QUOTED dùng giá trị mới ngay).
+      const storedKerf = override.kerfMm ?? before?.kerfMm ?? null
+      const storedAllowance = override.pieceAllowanceMm ?? before?.pieceAllowanceMm ?? null
       await tx.cutListPlan.upsert({
         where: { projectId_ruleId: { projectId, ruleId } },
-        create: plan,
+        create: { ...plan, kerfMm: storedKerf, pieceAllowanceMm: storedAllowance },
         update: {
-          kerfMm: plan.kerfMm,
-          pieceAllowanceMm: plan.pieceAllowanceMm,
+          kerfMm: storedKerf,
+          pieceAllowanceMm: storedAllowance,
           optimizationStrategy: plan.optimizationStrategy,
           totalStockBars: plan.totalStockBars,
           wastePercentage: plan.wastePercentage,
