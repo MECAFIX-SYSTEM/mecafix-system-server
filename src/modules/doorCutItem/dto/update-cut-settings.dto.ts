@@ -16,7 +16,8 @@ export class UpdateCutSettingsDto {
   @ApiPropertyOptional({
     enum: CutOptimizationStrategy,
     example: CutOptimizationStrategy.MIN_STOCK_BARS,
-    description: 'Chiến lược tối ưu của riêng loại cây trên URL',
+    description:
+      'Cả 2 chiến lược đều ra số cây ít nhất, chỉ khác cách tính hao phí. MIN_STOCK_BARS: mọi đoạn dư là hao phí. PRIORITIZE_REUSABLE_OFFCUTS: đoạn dư >= pieceAllowanceMm là phôi giữ lại (không tính hao phí), đoạn dư nhỏ hơn mới tính hao phí',
   })
   @IsOptional()
   @IsEnum(CutOptimizationStrategy, { message: 'optimizationStrategy không hợp lệ' })
@@ -39,7 +40,8 @@ export class UpdateCutSettingsDto {
     example: 500,
     minimum: 0,
     maximum: MAX_ALLOWANCE_MM,
-    description: 'Số dư mong muốn cuối mỗi cây (mm) cho RIÊNG loại cây trên URL. 0 = chỉ cắt kín nhất',
+    description:
+      'Số dư mong muốn cuối mỗi cây (mm) cho RIÊNG loại cây trên URL. Chỉ dùng với PRIORITIZE_REUSABLE_OFFCUTS: đoạn dư >= số này là phôi giữ lại, nhỏ hơn thì tính hao phí. 0 = không dùng',
   })
   @IsOptional()
   @Type(() => Number)

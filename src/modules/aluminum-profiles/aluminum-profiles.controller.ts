@@ -317,7 +317,7 @@ Chỉ gửi các field cần đổi. Ràng buộc được kiểm tra lại trê
 - Đổi \`system\` sang \`XINGFA_65\` thì \`customSystemName\` tự về \`null\`. Đổi sang \`OTHER_SYSTEM\` thì phải có \`customSystemName\` (gửi kèm hoặc đã có sẵn).
 - **Số thanh tự tính lại:** \`verticalQty\` / \`horizontalQty\` không nhận từ client. Khi đổi \`doorType\` hoặc \`role\`, server tính lại (khung bao cửa đi = 2 đứng + 1 ngang, còn lại = 2 đứng + 2 ngang). FE dùng giá trị trong response để cập nhật giao diện.
 - Đổi \`profileCode\` sẽ tự trim + viết hoa và kiểm tra trùng với cây khác.
-- Đổi \`pieceAllowanceMm\` (0 đến 1000) **không tự đổi** sơ đồ cắt của dự án đã chốt (giữ giá trị đã lưu). Muốn áp dụng thì gọi \`POST /projects/{projectId}/cut-list/rebuild\`. Dự án còn \`QUOTED\` thì bản xem trước dùng giá trị mới ngay.
+- Đổi \`pieceAllowanceMm\` (0 đến 1000) **không tự đổi** sơ đồ cắt của dự án đã chốt (giữ giá trị đã lưu). Muốn áp dụng thì gọi \`POST /projects/{projectId}/cut-list/rebuild\` đưa dự án về \`QUOTED\`, rồi \`POST .../reset-settings\` để dùng số mới từ danh mục, và chốt lại. Dự án còn \`QUOTED\` thì bản xem trước dùng giá trị mới ngay.
 
 ### Response 200
 Bản ghi sau khi cập nhật, bọc trong \`{ success: true, data: {...} }\`.
