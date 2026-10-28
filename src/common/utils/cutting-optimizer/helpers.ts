@@ -1,7 +1,4 @@
-/**
- * Hàm nhỏ dùng chung. Hao lưỡi cưa (endLoss) và quy ước "đoạn dư đạt phôi" (isReusable) nằm ở đây
- * để mọi nơi dùng đúng MỘT định nghĩa.
- */
+/** Hàm nhỏ dùng chung. Hao lưỡi cưa (endLoss) và quy ước "đoạn dư là phôi" (isReusable) chỉ định nghĩa ở đây. */
 
 import { Item } from './types'
 import { ANGLE_45_EXTRA_LOSS_MM, EPS } from './constants'
@@ -17,14 +14,5 @@ export function endLoss(angle: number, kerfMm: number): number {
   return kerfMm + (angle === 90 ? 0 : ANGLE_45_EXTRA_LOSS_MM)
 }
 
-/** Đoạn dư có đạt mức phôi cất kho không. So sánh chặt, không dung sai */
+/** Đoạn dư đạt số dư mong muốn thì là phôi giữ lại. allowance = 0 nghĩa là không dùng */
 export const isReusable = (offcut: number, allowance: number) => allowance > 0 && offcut >= allowance - EPS
-
-/** So sánh theo thứ tự ưu tiên (lexicographic): true nếu bên trái tốt hơn. Mỗi phần tử: [a, b, caoHơnLàTốt] */
-export function lexBetter(priorities: [number, number, boolean][]): boolean {
-  for (const [a, b, higherIsBetter] of priorities) {
-    if (Math.abs(a - b) <= EPS) continue
-    return higherIsBetter ? a > b : a < b
-  }
-  return false
-}
