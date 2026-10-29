@@ -14,7 +14,16 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
-import { AluminumSystem, GlassOrderStatus, GlassType, Prisma, ProjectStatus, QcStage, UserRole } from '@prisma/client'
+import {
+  AluminumSystem,
+  GlassOrderStatus,
+  GlassType,
+  Prisma,
+  ProjectStatus,
+  QcItemStatus,
+  QcStage,
+  UserRole,
+} from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
@@ -35,6 +44,9 @@ import {
  * Cũng là các trạng thái mà thợ cắt được tính là "đang bận" với dự án đó.
  */
 const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.PRODUCTION_CONFIRMED]
+
+/** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
+const MAX_LABELS_IN_MESSAGE = 10
 
 @Injectable()
 export class ProjectsService {
@@ -784,8 +796,69 @@ export class ProjectsService {
     })
   }
 
+  // ===========================================================================
+  // QC SẢN XUẤT
+  // ===========================================================================
+
+  /** Mọi dòng DoorCutItem phải đã cắt (isCut) và QC duyệt đạt (PASSED) */
+  private async assertAllCutItemsQcPassed(db: Prisma.TransactionClient, projectId: string) {
+    const total = await db.doorCutItem.count({ where: { projectId } })
+    if (total === 0) throw new BadRequestException('Dự án chưa có chi tiết cắt nhôm nào để QC.')
+
+    const notPassedWhere: Prisma.DoorCutItemWhereInput = {
+      projectId,
+      OR: [{ isCut: false }, { qcStatus: { not: QcItemStatus.PASSED } }],
+    }
+    const notPassedCount = await db.doorCutItem.count({ where: notPassedWhere })
+    if (notPassedCount > 0) {
+      const rows = await db.doorCutItem.findMany({
+        where: notPassedWhere,
+        select: { pieceLabel: true },
+        orderBy: { pieceLabel: 'asc' },
+        take: MAX_LABELS_IN_MESSAGE,
+      })
+      const more = notPassedCount > rows.length ? ` và ${notPassedCount - rows.length} thanh khác` : ''
+      throw new BadRequestException(
+        `Còn ${notPassedCount} dòng thanh chưa cắt xong hoặc chưa được QC duyệt đạt: ${rows
+          .map((r) => r.pieceLabel)
+          .join(', ')}${more}`,
+      )
+    }
+  }
+
+  /** Mọi thanh đã ráp (isAssembled) và mọi bộ cửa QC khung đạt (Door.frameQcStatus = PASSED) */
+  private async assertAllFramesReady(db: Prisma.TransactionClient, projectId: string) {
+    const [totalItems, unassembled] = await Promise.all([
+      db.doorCutItem.count({ where: { projectId } }),
+      db.doorCutItem.count({ where: { projectId, isAssembled: false } }),
+    ])
+    if (totalItems === 0) throw new BadRequestException('Dự án chưa có chi tiết cắt nhôm nào.')
+    if (unassembled > 0) {
+      throw new BadRequestException(`Còn ${unassembled} dòng thanh nhôm chưa được thợ lắp ráp xong.`)
+    }
+
+    const doorsNotPassed = await db.door.findMany({
+      where: { projectId, frameQcStatus: { not: QcItemStatus.PASSED } },
+      select: { code: true },
+      orderBy: { code: 'asc' },
+    })
+    if (doorsNotPassed.length > 0) {
+      const shown = doorsNotPassed
+        .slice(0, MAX_LABELS_IN_MESSAGE)
+        .map((d) => d.code)
+        .join(', ')
+      throw new BadRequestException(
+        `Còn ${doorsNotPassed.length} bộ cửa chưa QC khung đạt: ${shown}${
+          doorsNotPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''
+        }`,
+      )
+    }
+  }
+
   /**
-   * QC kiểm tra kích thước các thanh nhôm sau khi thợ cắt hoàn tất.
+   * QC chốt công đoạn cắt của cả project.
+   *   - Đạt: bắt buộc MỌI dòng thanh đã cắt và QC từng thanh PASSED (qua API cut-list/items/.../qc), rồi chuyển MANUFACTURING.
+   *   - Không đạt: ghi biên bản lỗi cấp project (lý do + ảnh), project giữ PRODUCTION_CONFIRMED.
    */
   async submitCuttingQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
@@ -801,6 +874,9 @@ export class ProjectsService {
       if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
         throw new BadRequestException('Chỉ kiểm tra công đoạn cắt khi project ở trạng thái PRODUCTION_CONFIRMED.')
       }
+
+      // Chỉ cho đạt khi MỌI thanh nhôm đã cắt xong và được QC duyệt đạt từng thanh
+      if (dto.isPassed) await this.assertAllCutItemsQcPassed(tx, id)
 
       const ticket = await tx.qcTicket.create({
         data: {
@@ -847,26 +923,63 @@ export class ProjectsService {
   }
 
   /**
-   * QC lưu kết quả kiểm tra khung sau khi thợ lắp hoàn thành.
+   * QC kiểm tra khung của MỘT bộ cửa sau khi thợ lắp ráp xong.
+   *   - Đạt: Door.frameQcStatus = PASSED.
+   *   - Lỗi: Door.frameQcStatus = REJECTED (+ lý do), mọi thanh của bộ về isAssembled = false để thợ lắp ráp lại.
+   * Mỗi lần ghi 1 QcTicket (doorId). Mọi bộ PASSED là một điều kiện để READY_TO_SHIP.
    */
-  async submitFrameQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
-    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.FRAME_INSTALLATION, dto.evidenceKeys ?? [])
+  async submitDoorFrameQc(projectId: string, doorId: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(
+      projectId,
+      QcEvidenceCategory.FRAME_INSTALLATION,
+      dto.evidenceKeys ?? [],
+    )
     return this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id },
-        select: { id: true, code: true, status: true },
+      const door = await tx.door.findFirst({
+        where: { id: doorId, projectId },
+        select: { id: true, code: true, project: { select: { code: true, status: true } } },
       })
-
-      if (!project) {
-        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      if (!door) {
+        throw new NotFoundException('Không tìm thấy bộ cửa trong công trình')
       }
-      if (project.status !== ProjectStatus.MANUFACTURING) {
+      if (door.project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ kiểm tra khung sau lắp ráp khi project ở trạng thái MANUFACTURING.')
+      }
+
+      const [totalLines, unassembledLines] = await Promise.all([
+        tx.doorCutItem.count({ where: { projectId, doorId } }),
+        tx.doorCutItem.count({ where: { projectId, doorId, isAssembled: false } }),
+      ])
+      if (totalLines === 0) {
+        throw new BadRequestException(`Bộ cửa ${door.code} chưa có thanh nhôm nào.`)
+      }
+      if (unassembledLines > 0) {
+        throw new BadRequestException(
+          `Bộ cửa ${door.code} còn ${unassembledLines} dòng thanh chưa được thợ lắp báo ráp xong.`,
+        )
+      }
+
+      await tx.door.update({
+        where: { id: doorId },
+        data: {
+          frameQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+          frameQcCheckedAt: new Date(),
+          frameQcCheckedById: inspectorId,
+          frameQcFailReason: dto.isPassed ? null : dto.failReason,
+        },
+      })
+      if (!dto.isPassed) {
+        // Trả về cho thợ lắp ráp lại
+        await tx.doorCutItem.updateMany({
+          where: { projectId, doorId },
+          data: { isAssembled: false, assembledAt: null, assembledById: null },
+        })
       }
 
       const ticket = await tx.qcTicket.create({
         data: {
-          projectId: id,
+          projectId,
+          doorId,
           inspectorId,
           stage: QcStage.FRAME_INSTALLATION_INSPECTION,
           isPassed: dto.isPassed,
@@ -882,18 +995,90 @@ export class ProjectsService {
           action: dto.isPassed ? 'QC_FRAME_INSTALLATION_PASSED' : 'QC_FRAME_INSTALLATION_REJECTED',
           targetEntity: 'QcTicket',
           targetId: ticket.id,
-          metaData: { projectId: id, projectCode: project.code },
+          metaData: { projectId, projectCode: door.project.code, doorId, doorCode: door.code },
         },
       })
 
+      const doorsNotPassed = await tx.door.count({
+        where: { projectId, frameQcStatus: { not: QcItemStatus.PASSED } },
+      })
       return {
         message: dto.isPassed
-          ? 'QC khung đạt; project đủ điều kiện xét READY_TO_SHIP sau khi kính được kiểm tra đạt.'
-          : 'QC khung chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, cần yêu cầu thợ lắp sửa lại.',
-        qcTicket: ticket,
-        projectStatus: project.status,
+          ? `QC khung bộ cửa ${door.code} đạt.`
+          : `QC khung bộ cửa ${door.code} chưa đạt; đã ghi nhận lỗi và trả thợ lắp ráp lại.`,
+        doorId,
+        doorCode: door.code,
+        frameQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+        qcTicketId: ticket.id,
+        remainingDoorsNotPassed: doorsNotPassed,
+        allFramesPassed: doorsNotPassed === 0,
       }
     })
+  }
+
+  /** Tiến độ ráp và QC khung theo từng bộ cửa */
+  async getFrameStatus(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, code: true, status: true },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const [doors, items] = await Promise.all([
+      this.prisma.door.findMany({
+        where: { projectId: id },
+        orderBy: { code: 'asc' },
+        select: {
+          id: true,
+          code: true,
+          doorType: true,
+          frameQcStatus: true,
+          frameQcCheckedAt: true,
+          frameQcFailReason: true,
+        },
+      }),
+      this.prisma.doorCutItem.findMany({
+        where: { projectId: id },
+        select: { doorId: true, isAssembled: true },
+      }),
+    ])
+
+    const linesByDoor = new Map<string, { total: number; assembled: number }>()
+    for (const item of items) {
+      const stat = linesByDoor.get(item.doorId) ?? { total: 0, assembled: 0 }
+      stat.total += 1
+      if (item.isAssembled) stat.assembled += 1
+      linesByDoor.set(item.doorId, stat)
+    }
+
+    const doorRows = doors.map((door) => {
+      const stat = linesByDoor.get(door.id) ?? { total: 0, assembled: 0 }
+      return {
+        doorId: door.id,
+        doorCode: door.code,
+        doorType: door.doorType,
+        totalLines: stat.total,
+        assembledLines: stat.assembled,
+        isAssembled: stat.total > 0 && stat.assembled === stat.total,
+        frameQcStatus: door.frameQcStatus,
+        frameQcCheckedAt: door.frameQcCheckedAt,
+        frameQcFailReason: door.frameQcFailReason,
+      }
+    })
+
+    return {
+      project,
+      summary: {
+        totalDoors: doorRows.length,
+        assembledDoors: doorRows.filter((d) => d.isAssembled).length,
+        framePassedDoors: doorRows.filter((d) => d.frameQcStatus === QcItemStatus.PASSED).length,
+        frameRejectedDoors: doorRows.filter((d) => d.frameQcStatus === QcItemStatus.REJECTED).length,
+        allFramesPassed: doorRows.length > 0 && doorRows.every((d) => d.frameQcStatus === QcItemStatus.PASSED),
+      },
+      doors: doorRows,
+    }
   }
 
   /**
@@ -1127,7 +1312,7 @@ export class ProjectsService {
   }
 
   /**
-   * Chuyển project sang READY_TO_SHIP sau khi QC khung và toàn bộ kính đều đạt.
+   * Chuyển project sang READY_TO_SHIP sau khi mọi bộ cửa QC khung đạt và toàn bộ kính đã DELIVERED.
    */
   async markReadyToShip(id: string, inspectorId: string) {
     return this.prisma.$transaction(async (tx) => {
@@ -1142,15 +1327,7 @@ export class ProjectsService {
         throw new BadRequestException('Chỉ chuyển READY_TO_SHIP khi project đang ở trạng thái MANUFACTURING.')
       }
 
-      const frameInspection = await tx.qcTicket.findFirst({
-        where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
-        orderBy: { createdAt: 'desc' },
-        select: { isPassed: true },
-      })
-
-      if (!frameInspection?.isPassed) {
-        throw new BadRequestException('Khung chưa có kết quả QC gần nhất là đạt; cần kiểm tra/sửa lại trước.')
-      }
+      await this.assertAllFramesReady(tx, id)
       await this.assertGlassDelivered(tx, id)
 
       const transition = await tx.project.updateMany({
@@ -1242,25 +1419,11 @@ export class ProjectsService {
     }
 
     if (nextStatus === ProjectStatus.MANUFACTURING) {
-      const latestCuttingInspection = await this.prisma.qcTicket.findFirst({
-        where: { projectId: id, stage: QcStage.CUTTING_INSPECTION },
-        orderBy: { createdAt: 'desc' },
-        select: { isPassed: true },
-      })
-      if (!latestCuttingInspection?.isPassed) {
-        throw new BadRequestException('QC cắt chưa có kết quả kiểm tra gần nhất là đạt.')
-      }
+      await this.assertAllCutItemsQcPassed(this.prisma, id)
     }
 
     if (nextStatus === ProjectStatus.READY_TO_SHIP) {
-      const latestFrameInspection = await this.prisma.qcTicket.findFirst({
-        where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
-        orderBy: { createdAt: 'desc' },
-        select: { isPassed: true },
-      })
-      if (!latestFrameInspection?.isPassed) {
-        throw new BadRequestException('QC khung chưa có kết quả kiểm tra gần nhất là đạt.')
-      }
+      await this.assertAllFramesReady(this.prisma, id)
       await this.assertGlassDelivered(this.prisma, id)
     }
 

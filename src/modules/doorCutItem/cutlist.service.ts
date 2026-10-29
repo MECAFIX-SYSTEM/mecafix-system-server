@@ -1,22 +1,18 @@
 /**
- * cutlist.service.ts - NGHIỆP VỤ TỐI ƯU CẮT NHÔM CHO DỰ ÁN
+ * cutlist.service.ts - NGHIỆP VỤ TỐI ƯU CẮT NHÔM + CẮT / QC / RÁP TỪNG THANH
  *
  * LUỒNG:
- *   0. Số đo từng bộ cửa (Door.componentMeasurements) được BÓC TÁCH thành các thanh nhôm cần cắt
- *      bởi `buildCutItems` (cut-item-builder.ts).
- *   0b. Khi dự án còn QUOTED, thợ cắt được giao dự án kiểm tra cây nhôm trong kho. Cây loại nào bị
- *      hỏng đầu thì gọt bỏ rồi nhập số mm đã gọt (`adjustTrim`, theo TỪNG loại cây). Lưu ở ProjectProfileTrim.
- *      Mỗi loại cây thợ cắt đều phải nhập (cây tốt nhập trimMm = 0) để được đánh dấu isInspected = true.
- *   0c. [MỚI] Dự án còn QUOTED, chủ xưởng xem bản xem trước, thấy hao phí lớn thì chỉnh LƯỠI CƯA (kerfMm)
- *      và/hoặc SỐ DƯ MONG MUỐN (pieceAllowanceMm) của TỪNG loại cây (`updateCutSettings`). Hệ thống chạy lại thuật toán.
- *      Không ưng thì `resetCutSettings`: lưỡi cưa về 3mm, số dư về theo danh mục, phần hỏng về 0mm.
- *      Nơi lưu: 1 dòng CutListPlan cho loại cây đó (cột kerfMm, pieceAllowanceMm). Khi dự án còn SURVEYING / QUOTED,
- *      dòng này CHỈ là cài đặt, KHÔNG phải sơ đồ chính thức: mọi API xem đều tính lại bản xem trước.
- *   1b. Chủ xưởng muốn chỉnh lại sau khi chốt (chưa cắt thanh nào): `rebuildPlan()` đưa PRODUCTION_CONFIRMED -> QUOTED.
- *   1. Chủ xưởng chốt đơn: QUOTED -> PRODUCTION_CONFIRMED. `confirmProduction()` bóc tách + ghi DoorCutItem + chạy tối ưu
- *      (áp dụng trim của thợ cắt + kerf / số dư chủ xưởng đã chỉnh) + đổi trạng thái trong 1 transaction.
- *   2. Xem danh sách loại cây (`findByProject`) và chi tiết (`findOne`).
- *   3. Sau khi chốt, trim đã nhập trong ProjectProfileTrim được giữ nguyên; API trim không còn cho sửa.
+ *   0. Số đo từng bộ cửa được BÓC TÁCH thành các thanh nhôm cần cắt bởi `buildCutItems`.
+ *   0b. Dự án QUOTED: thợ cắt được giao kiểm tra cây nhôm, nhập phần hỏng theo từng loại cây (`adjustTrim`).
+ *   0c. Dự án QUOTED: chủ xưởng chỉnh lưỡi cưa / số dư / chiến lược (`updateCutSettings`, `resetCutSettings`).
+ *   1. Chủ xưởng chốt: QUOTED -> PRODUCTION_CONFIRMED (`confirmProduction`). Ghi DoorCutItem + CutListPlan.
+ *   1b. Chưa cắt thanh nào thì `rebuildPlan()` đưa về QUOTED.
+ *   2. PRODUCTION_CONFIRMED - THỢ CẮT: `listCutItems` lấy từng thanh (itemId) -> `markCutItemComplete` / `bulkMarkCutItems`.
+ *   3. PRODUCTION_CONFIRMED - QC: `qcCutItem` / `bulkQcPassCutItems`.
+ *        Đạt: qcStatus = PASSED. Lỗi: qcStatus = REJECTED, isCut = false, reworkCount + 1 (trả thợ cắt cắt lại).
+ *      Khi mọi thanh PASSED, QC gọi POST /projects/:id/qc/cutting để sang MANUFACTURING (ProjectsService).
+ *   4. MANUFACTURING - THỢ LẮP: `getCutItemsForAssembly` (gom theo bộ cửa) -> `markDoorAssembled`.
+ *      QC khung từng bộ cửa nằm ở ProjectsService (`submitDoorFrameQc`).
  *
  * THỨ TỰ HIỂN THỊ: Loại cửa (cửa đi -> cửa sổ -> ô fix) -> Khung bao trước, Cánh sau -> mã cây nhôm.
  * Thuật toán nằm ở cutting-optimizer.ts (hàm thuần). Service này chỉ lo DB.
@@ -34,6 +30,8 @@ import {
   Prisma,
   ProfileRole,
   ProjectStatus,
+  QcItemStatus,
+  QcStage,
   SupportedSwing,
   UserRole,
 } from '@prisma/client'
@@ -41,6 +39,10 @@ import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
 import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
+import { QcCutItemDto } from './dto/qc-cut-item.dto'
+import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
+import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
+import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 
 import { buildCutItems } from './cut-item-builder'
 
@@ -49,6 +51,9 @@ type Db = Prisma.TransactionClient
 
 /** Quy hoạch động có thể chạy lâu với dự án lớn, mặc định 5s là không đủ */
 const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
+
+/** Số mã thanh tối đa hiện trong thông báo lỗi */
+const MAX_LABELS_IN_MESSAGE = 10
 
 /**
  * Dự án đã có sơ đồ cắt CHÍNH THỨC trong DB hay chưa.
@@ -128,13 +133,29 @@ const UNKNOWN_ORDER = 9
 
 @Injectable()
 export class CutListService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly evidenceStorage: QcEvidenceStorageService,
+  ) {}
 
   /** Báo 404 nếu dự án không tồn tại, ngược lại trả trạng thái dự án (chỉ lấy cột status cho nhẹ) */
   private async getProjectStatus(projectId: string): Promise<ProjectStatus> {
     const project = await this.prisma.project.findUnique({ where: { id: projectId }, select: { status: true } })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
     return project.status
+  }
+
+  /** Thợ cắt chỉ được xem / thao tác dự án được giao. Role khác bỏ qua (đã có @Roles ở controller). */
+  private async assertFabricatorAssigned(projectId: string, userId: string, role: UserRole) {
+    if (role !== UserRole.WORKSHOP_FABRICATOR) return
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { assignedFabricatorId: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (project.assignedFabricatorId !== userId) {
+      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
   }
 
   /** Bung quantity: 1 dòng chi tiết có quantity = 2 thành 2 thanh riêng, kèm góc cắt để tính hao lưỡi cưa */
@@ -259,7 +280,6 @@ export class CutListService {
    *   - trim (phần hỏng) lấy từ ProjectProfileTrim, `trimOverrides` ghi đè để chạy thử.
    *   - kerf + số dư lấy theo thứ tự: `settingOverrides` (chạy thử) > cài đặt chủ xưởng đã lưu (CutListPlan khi QUOTED)
    *     > mặc định (lưỡi 3mm, số dư theo ProfileProductionRule.pieceAllowanceMm).
-   * Dùng chung cho chốt đơn (ghi lại) và xem trước khi dự án còn QUOTED (không ghi).
    */
   private async buildPlans(
     db: Db,
@@ -298,11 +318,9 @@ export class CutListService {
       if (!rule) throw new NotFoundException(`Không tìm thấy loại cây nhôm ${ruleId} (đã bị xóa?)`)
 
       const setting = settings.get(ruleId)
-      // Chủ xưởng chỉnh riêng cho dự án thì dùng số đó, không thì lấy theo danh mục / mặc định
       const allowanceMm = setting?.pieceAllowanceMm ?? Number(rule.pieceAllowanceMm)
       const kerfMm = setting?.kerfMm ?? DEFAULT_KERF_MM
       const optimizationStrategy = setting?.optimizationStrategy ?? CutOptimizationStrategy.MIN_STOCK_BARS
-      // Phần hỏng/méo thợ cắt đã gọt bỏ ở đầu cây của loại này. Chưa nhập = 0 (cây tốt)
       const trimMm = trims.get(ruleId) ?? 0
 
       const result = optimizeCutting(this.toPieces(list), Number(rule.standardLengthMm), {
@@ -320,7 +338,7 @@ export class CutListService {
         wastePercentage: result.wastePercentage,
         cuttingPatterns: result.cuttingPatterns as unknown as Prisma.InputJsonValue,
         kerfMm,
-        pieceAllowanceMm: allowanceMm, // lưu lại để adjustTrim chạy lại đúng số dư đã dùng lúc chốt
+        pieceAllowanceMm: allowanceMm,
         optimizationStrategy,
       })
     }
@@ -335,7 +353,6 @@ export class CutListService {
 
   /**
    * Bóc tách + tối ưu + GHI DB (DoorCutItem và CutListPlan, ghi đè bản cũ).
-   * Nhận `db` để chạy chung transaction với bước đổi trạng thái dự án.
    * buildPlans chạy TRƯỚC khi xóa CutListPlan nên đọc được cài đặt chủ xưởng đã chỉnh (khi QUOTED).
    */
   async optimizeInTx(db: Db, projectId: string) {
@@ -360,23 +377,28 @@ export class CutListService {
       if (project.status !== ProjectStatus.QUOTED) {
         throw new BadRequestException('Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED')
       }
-      // Bắt buộc phải giao thợ cắt và thợ cắt kiểm tra xong cây nhôm trước khi chốt
       if (!project.assignedFabricatorId) {
         throw new BadRequestException('Phải giao thợ cắt và thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
       }
 
-      const plans = await this.optimizeInTx(tx, projectId)
-
-      // Thợ cắt phải kiểm tra xong cây nhôm trước khi chủ xưởng chốt.
-      const inspected = await this.loadInspectedRuleIds(tx, projectId)
-      const notInspected = plans.filter((p) => !inspected.has(p.ruleId))
-      if (notInspected.length > 0) {
+      // Kiểm tra thợ cắt đã kiểm xong cây nhôm TRƯỚC khi chạy tối ưu (tốn kém)
+      const requiredRuleIds = [...new Set((await buildCutItems(tx, projectId)).map((item) => item.ruleId))]
+      const inspectedBefore = await this.loadInspectedRuleIds(tx, projectId)
+      const missingRuleIds = requiredRuleIds.filter((ruleId) => !inspectedBefore.has(ruleId))
+      if (missingRuleIds.length > 0) {
+        const missingRules = await tx.profileProductionRule.findMany({
+          where: { id: { in: missingRuleIds } },
+          select: { profileCode: true },
+          orderBy: { profileCode: 'asc' },
+        })
         throw new BadRequestException(
-          `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${notInspected.length} loại cây chưa kiểm tra (${notInspected
-            .map((p) => p.profileCode)
+          `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${missingRuleIds.length} loại cây chưa kiểm tra (${missingRules
+            .map((r) => r.profileCode)
             .join(', ')})`,
         )
       }
+
+      const plans = await this.optimizeInTx(tx, projectId)
 
       // Đổi trạng thái có điều kiện: 2 người bấm chốt cùng lúc thì chỉ 1 người thành công
       const transition = await tx.project.updateMany({
@@ -395,15 +417,13 @@ export class CutListService {
           metaData: {
             profileTypes: plans.length,
             totalStockBars: plans.reduce((sum, p) => sum + p.totalStockBars, 0),
-            fabricatorInspected: notInspected.length === 0,
-            // Các loại cây thợ cắt đã gọt phần hỏng trước khi chốt
+            fabricatorInspected: true,
             trimmedProfiles: Array.from((await this.loadTrims(tx, projectId)).entries())
               .filter(([, trimMm]) => trimMm > 0)
               .map(([ruleId, trimMm]) => ({
                 profileCode: plans.find((p) => p.ruleId === ruleId)?.profileCode ?? ruleId,
                 trimMm,
               })),
-            // Lưỡi cưa / số dư đã dùng cho từng loại cây lúc chốt
             cutSettings: plans.map((p) => ({
               profileCode: p.profileCode,
               kerfMm: Number(p.kerfMm),
@@ -427,9 +447,7 @@ export class CutListService {
    * Đưa dự án ĐÃ CHỐT (PRODUCTION_CONFIRMED) về QUOTED để chủ xưởng / thợ cắt chỉnh lại rồi chốt lại.
    *   - Chỉ khi chưa có thanh nào được cắt (isCut). MANUFACTURING trở đi không quay lại được.
    *   - Xóa DoorCutItem (bóc tách lại khi chốt lại).
-   *   - CutListPlan GIỮ NGUYÊN: khi QUOTED các dòng này là cài đặt (lưỡi cưa / số dư / chiến lược đã dùng lúc chốt),
-   *     chủ xưởng sửa tiếp hoặc `resetCutSettings` để về mặc định. ProjectProfileTrim (phần hỏng, đã kiểm tra) cũng giữ.
-   * Trả bản xem trước của dự án (cùng cấu trúc `findByProject`).
+   *   - CutListPlan và ProjectProfileTrim GIỮ NGUYÊN.
    */
   async rebuildPlan(projectId: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
@@ -444,7 +462,6 @@ export class CutListService {
         throw new ConflictException('Dự án đã có thanh được cắt, không thể đưa về QUOTED')
       }
 
-      // Đổi trạng thái có điều kiện: QC / người khác vừa đổi trạng thái thì không ghi đè
       const transition = await tx.project.updateMany({
         where: { id: projectId, status: ProjectStatus.PRODUCTION_CONFIRMED },
         data: { status: ProjectStatus.QUOTED },
@@ -469,14 +486,12 @@ export class CutListService {
   }
 
   // ===========================================================================
-  // 2. XEM (THỢ CẮT + CHỦ XƯỞNG)
+  // 2. XEM SƠ ĐỒ CẮT (THỢ CẮT + CHỦ XƯỞNG + QC)
   // ===========================================================================
 
   /**
-   * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán (đã áp dụng trim thợ cắt
-   * nhập và kerf / số dư chủ xưởng chỉnh), KHÔNG ghi CutListPlan, KHÔNG đổi trạng thái.
+   * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán, KHÔNG ghi DB.
    * Kết quả có isPreview = true, id/updatedAt/createdAt = null.
-   * Lỗi dữ liệu (thiếu cây nhôm trong danh mục, cửa chưa đo...) được ném ra thành 400 kèm mô tả rõ.
    */
   private async buildPreview(
     projectId: string,
@@ -539,11 +554,11 @@ export class CutListService {
 
   /**
    * Danh sách loại cây cần cắt của dự án, đã sắp theo thứ tự cắt.
-   *   - QUOTED: luôn trả bản XEM TRƯỚC tính tại chỗ (isPreview = true), đã áp dụng trim + kerf / số dư đã chỉnh.
-   *   - Đã chốt sản xuất: trả sơ đồ đã lưu, isPreview = false.
-   *   - SURVEYING: trả mảng rỗng, không phải lỗi.
+   *   - QUOTED: bản XEM TRƯỚC (isPreview = true). Đã chốt: sơ đồ đã lưu. SURVEYING: mảng rỗng.
+   *   - Thợ cắt chỉ xem được dự án được giao.
    */
-  async findByProject(projectId: string) {
+  async findByProject(projectId: string, userId: string, role: UserRole) {
+    await this.assertFabricatorAssigned(projectId, userId, role)
     const status = await this.getProjectStatus(projectId)
 
     if (status === ProjectStatus.QUOTED) return (await this.buildPreview(projectId)).list
@@ -559,144 +574,14 @@ export class CutListService {
     )
   }
 
-  /** Thợ cắt đánh dấu hoàn tất một dòng DoorCutItem (toàn bộ quantity của mã thanh đó). */
-  async markCutItemComplete(projectId: string, itemId: string, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id: projectId },
-        select: { id: true, code: true, status: true, assignedFabricatorId: true },
-      })
-      if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.assignedFabricatorId !== userId) {
-        throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
-      }
-      const cuttableStatuses: ProjectStatus[] = [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.MANUFACTURING]
-      if (!cuttableStatuses.includes(project.status)) {
-        throw new BadRequestException(
-          'Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING.',
-        )
-      }
-
-      const item = await tx.doorCutItem.findFirst({
-        where: { id: itemId, projectId },
-        select: { id: true, pieceLabel: true, profileCode: true, isCut: true },
-      })
-      if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
-
-      if (!item.isCut) {
-        const updated = await tx.doorCutItem.updateMany({
-          where: { id: itemId, projectId, isCut: false },
-          data: { isCut: true },
-        })
-        if (updated.count > 0) {
-          await tx.auditLog.create({
-            data: {
-              userId,
-              action: 'MARK_ALUMINUM_CUT',
-              targetEntity: 'DoorCutItem',
-              targetId: itemId,
-              metaData: {
-                projectId,
-                projectCode: project.code,
-                pieceLabel: item.pieceLabel,
-                profileCode: item.profileCode,
-              },
-            },
-          })
-        }
-      }
-
-      const current = await tx.doorCutItem.findUnique({
-        where: { id: itemId },
-        select: { id: true, projectId: true, pieceLabel: true, profileCode: true, quantity: true, isCut: true },
-      })
-      return { message: 'Đã cập nhật trạng thái cắt', item: current }
-    })
-  }
-
-  /** Thợ lắp xem các dòng nhôm đã cắt, kèm thông tin bộ cửa/vị trí để ráp. */
-  async getCutItemsForAssembly(projectId: string, userId: string, role: UserRole) {
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        status: true,
-        assignedInstallers: { select: { id: true } },
-      },
-    })
-    if (!project) throw new NotFoundException('Không tìm thấy dự án')
-
-    if (
-      role === UserRole.ON_SITE_INSTALLER &&
-      !project.assignedInstallers.some((installer) => installer.id === userId)
-    ) {
-      throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
-    }
-    const assemblyStatuses: ProjectStatus[] = [
-      ProjectStatus.MANUFACTURING,
-      ProjectStatus.READY_TO_SHIP,
-      ProjectStatus.INSTALLING,
-    ]
-    if (!assemblyStatuses.includes(project.status)) {
-      throw new BadRequestException(
-        'Chỉ xem thanh nhôm để lắp khi dự án ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING.',
-      )
-    }
-
-    const cutItems = await this.prisma.doorCutItem.findMany({
-      where: { projectId, isCut: true },
-      orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }, { pieceLabel: 'asc' }],
-      select: {
-        id: true,
-        doorId: true,
-        autoDoorLabel: true,
-        pieceLabel: true,
-        componentPosition: true,
-        partName: true,
-        profileCode: true,
-        profileName: true,
-        cutLengthMm: true,
-        cutAngleLeft: true,
-        cutAngleRight: true,
-        quantity: true,
-        isCut: true,
-        isAssembled: true,
-      },
-    })
-
-    const doors = cutItems.length
-      ? await this.prisma.door.findMany({
-          where: { id: { in: [...new Set(cutItems.map((item) => item.doorId))] }, projectId },
-          select: { id: true, code: true, doorType: true, openingDirection: true, rawWidth: true, rawHeight: true },
-        })
-      : []
-    const doorById = new Map(doors.map((door) => [door.id, door]))
-
-    return {
-      project: { id: project.id, code: project.code, name: project.name, status: project.status },
-      totalItems: cutItems.length,
-      items: cutItems.map((item) => {
-        const door = doorById.get(item.doorId)
-        return {
-          ...item,
-          cutLengthMm: Number(item.cutLengthMm),
-          door: door ? { ...door, rawWidthMm: Number(door.rawWidth), rawHeightMm: Number(door.rawHeight) } : null,
-        }
-      }),
-    }
-  }
-
   /**
    * Chi tiết sơ đồ cắt (cuttingPatterns) của 1 loại cây.
    *   - SHOP_OWNER: xem được từ QUOTED trở đi.
-   *       QUOTED -> bản XEM TRƯỚC tính tại chỗ (isPreview = true), không ghi DB.
-   *       Đã chốt -> sơ đồ đã lưu (isPreview = false).
-   *   - WORKSHOP_FABRICATOR / QC_INSPECTOR: CHỈ xem được khi dự án ở PRODUCTION_CONFIRMED.
+   *   - WORKSHOP_FABRICATOR (được giao) / QC_INSPECTOR: CHỈ xem được khi dự án ở PRODUCTION_CONFIRMED.
    *   - SURVEYING: không ai xem được.
    */
-  async findOne(projectId: string, ruleId: string, role: UserRole) {
+  async findOne(projectId: string, ruleId: string, userId: string, role: UserRole) {
+    await this.assertFabricatorAssigned(projectId, userId, role)
     const status = await this.getProjectStatus(projectId)
 
     if (status === ProjectStatus.SURVEYING) {
@@ -707,7 +592,6 @@ export class CutListService {
       throw new BadRequestException('Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED')
     }
 
-    // Chủ xưởng xem khi QUOTED: tính bản xem trước tại chỗ (đã áp dụng trim + kerf / số dư đã chỉnh)
     if (status === ProjectStatus.QUOTED) {
       const { plans, list } = await this.buildPreview(projectId)
       const plan = plans.find((p) => p.ruleId === ruleId)
@@ -750,11 +634,7 @@ export class CutListService {
   // 2b. TÌNH TRẠNG KIỂM TRA CÂY NHÔM CỦA THỢ CẮT
   // ===========================================================================
 
-  /**
-   * Tình trạng kiểm tra cây nhôm: từng loại cây đã có dòng ProjectProfileTrim (thợ cắt đã nhập trim hoặc
-   * nhập trimMm = 0 cho cây tốt) hay chưa. Dự án QUOTED lấy loại cây từ bản xem trước, dự án đã chốt lấy từ sơ đồ đã lưu.
-   */
-  async getInspection(projectId: string) {
+  async getInspection(projectId: string, userId: string, role: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       select: {
@@ -763,6 +643,9 @@ export class CutListService {
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (role === UserRole.WORKSHOP_FABRICATOR && project.assignedFabricator?.id !== userId) {
+      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
 
     const profileTypes =
       project.status === ProjectStatus.QUOTED
@@ -804,12 +687,10 @@ export class CutListService {
     return {
       projectId,
       projectStatus: project.status,
-      /** true khi dự án còn QUOTED: lúc này thợ cắt còn kiểm tra / nhập được */
       applicable: project.status === ProjectStatus.QUOTED,
       assignedFabricator: project.assignedFabricator,
       totalProfileTypes: profiles.length,
       inspectedProfileTypes: inspectedCount,
-      /** true khi mọi loại cây đều đã kiểm tra */
       completed: profiles.length > 0 && inspectedCount === profiles.length,
       lastInspectedAt,
       pendingProfiles: profiles.filter((p) => !p.isInspected),
@@ -821,12 +702,6 @@ export class CutListService {
   // 3. THỢ CẮT NHẬP PHẦN HỎNG / MÉO, CHẠY LẠI RIÊNG 1 LOẠI CÂY
   // ===========================================================================
 
-  /**
-   * Thợ cắt nhập `trimMm` (phần hỏng/méo đã gọt bỏ ở đầu cây) cho 1 loại cây.
-   * Chiều dài khả dụng = standardLengthMm - trimMm. Nhập 0 để quay về cây tốt.
-   *   - Chỉ dự án QUOTED (trước khi chốt đơn) mới được nhập; lưu vào ProjectProfileTrim và trả bản xem trước.
-   * Chỉ thợ cắt ĐƯỢC GIAO dự án mới nhập được.
-   */
   async adjustTrim(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -843,16 +718,13 @@ export class CutListService {
     return this.adjustTrimBeforeConfirm(projectId, ruleId, dto, userId)
   }
 
-  /** QUOTED: kiểm tra kho trước khi chốt đơn. Chạy thử thuật toán với số mới, hợp lệ mới lưu. */
   private async adjustTrimBeforeConfirm(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
     return this.prisma.$transaction(async (tx) => {
-      // Kiểm tra lại trong transaction: chủ xưởng có thể vừa bấm chốt
       const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
       if (current?.status !== ProjectStatus.QUOTED) {
         throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
       }
 
-      // Chạy thử với số trim mới (có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì)
       const { plans, list } = await this.buildPreview(projectId, tx, new Map<string, number>([[ruleId, dto.trimMm]]))
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
@@ -912,14 +784,6 @@ export class CutListService {
   // 4. CHỦ XƯỞNG CHỈNH LƯỠI CƯA / SỐ DƯ MONG MUỐN, CHẠY LẠI THUẬT TOÁN
   // ===========================================================================
 
-  /**
-   * Chủ xưởng chỉnh lưỡi cưa, số dư mong muốn và/hoặc strategy của RIÊNG 1 loại cây,
-   * khi dự án còn QUOTED. Chạy thử thuật toán với số mới (lỗi thì không lưu), hợp lệ mới lưu rồi trả bản xem trước mới.
-   *   - Số này theo dự án, KHÔNG đổi danh mục ProfileProductionRule.
-   *   - Lưu vào 1 dòng CutListPlan của loại cây (cài đặt, không phải sơ đồ chính thức khi còn QUOTED).
-   *   - Phần hỏng thợ cắt đã nhập (trimMm) được giữ nguyên.
-   *   - Field nào không gửi thì giữ giá trị hiện tại (đã chỉnh trước đó, hoặc mặc định).
-   */
   async updateCutSettings(projectId: string, ruleId: string, dto: UpdateCutSettingsDto, userId: string) {
     if (dto.kerfMm === undefined && dto.pieceAllowanceMm === undefined && dto.optimizationStrategy === undefined) {
       throw new BadRequestException('Phải truyền ít nhất một field: kerfMm, pieceAllowanceMm hoặc optimizationStrategy')
@@ -937,10 +801,8 @@ export class CutListService {
         throw new BadRequestException('Chỉ chỉnh lưỡi cưa / số dư khi dự án đang ở trạng thái QUOTED')
       }
 
-      // Giá trị chủ xưởng đã chỉnh trước đó (undefined = chưa chỉnh), đọc trước khi ghi
       const before = (await this.loadCutSettings(tx, projectId)).get(ruleId)
 
-      // Chạy thử với số mới: có thanh dài hơn cây khả dụng thì ném 400 và không lưu gì
       const { plans, list } = await this.buildPreview(projectId, tx, undefined, new Map([[ruleId, override]]))
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
@@ -948,8 +810,6 @@ export class CutListService {
         throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
       }
 
-      // Chỉ lưu field chủ xưởng ĐÃ chỉnh (lần này hoặc các lần trước). Field chưa chỉnh để null để luôn đọc lại
-      // từ danh mục cây nhôm (VD chủ xưởng đổi pieceAllowanceMm của cây thì dự án QUOTED dùng giá trị mới ngay).
       const storedKerf = override.kerfMm ?? before?.kerfMm ?? null
       const storedAllowance = override.pieceAllowanceMm ?? before?.pieceAllowanceMm ?? null
       await tx.cutListPlan.upsert({
@@ -990,12 +850,6 @@ export class CutListService {
     }, LONG_TX_OPTIONS)
   }
 
-  /**
-   * Reset sơ đồ về mặc định khi dự án còn QUOTED:
-   *   - Xóa mọi cài đặt kerf / số dư chủ xưởng đã chỉnh (lưỡi cưa về 3mm, số dư về theo danh mục).
-   *   - Đưa phần hỏng thợ cắt đã nhập về 0mm (giữ nguyên trạng thái "đã kiểm tra").
-   * Trả danh sách bản xem trước mới của cả dự án.
-   */
   async resetCutSettings(projectId: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
@@ -1004,7 +858,6 @@ export class CutListService {
         throw new BadRequestException('Chỉ reset sơ đồ khi dự án đang ở trạng thái QUOTED')
       }
 
-      // QUOTED thì CutListPlan chỉ là cài đặt nên xóa hết là an toàn
       const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
       const trimmed = await tx.projectProfileTrim.updateMany({
         where: { projectId, trimMm: { gt: 0 } },
@@ -1024,5 +877,545 @@ export class CutListService {
       })
       return list
     }, LONG_TX_OPTIONS)
+  }
+
+  // ===========================================================================
+  // 5. CẮT TỪNG THANH (DoorCutItem): THỢ CẮT LẤY DANH SÁCH, ĐÁNH DẤU CẮT XONG
+  // ===========================================================================
+
+  /**
+   * Danh sách từng thanh cần cắt (DoorCutItem) kèm itemId và trạng thái cắt / QC.
+   * Thợ cắt (được giao), QC và chủ xưởng dùng. Chỉ khi dự án đã chốt sản xuất.
+   */
+  async listCutItems(projectId: string, userId: string, role: UserRole) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, code: true, status: true, assignedFabricatorId: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (role === UserRole.WORKSHOP_FABRICATOR && project.assignedFabricatorId !== userId) {
+      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
+    if (!hasOfficialPlan(project.status)) {
+      throw new BadRequestException('Dự án chưa chốt sản xuất, chưa có danh sách thanh cắt')
+    }
+
+    const items = await this.prisma.doorCutItem.findMany({
+      where: { projectId },
+      orderBy: [{ profileCode: 'asc' }, { autoDoorLabel: 'asc' }, { pieceLabel: 'asc' }],
+      select: {
+        id: true,
+        doorId: true,
+        autoDoorLabel: true,
+        pieceLabel: true,
+        componentPosition: true,
+        partName: true,
+        profileCode: true,
+        profileName: true,
+        cutLengthMm: true,
+        cutAngleLeft: true,
+        cutAngleRight: true,
+        quantity: true,
+        isCut: true,
+        cutAt: true,
+        reworkCount: true,
+        qcStatus: true,
+        qcFailReason: true,
+        isAssembled: true,
+      },
+    })
+
+    const qcPassed = items.filter((i) => i.qcStatus === QcItemStatus.PASSED).length
+    return {
+      project: { id: project.id, code: project.code, status: project.status },
+      summary: {
+        totalLines: items.length,
+        cutLines: items.filter((i) => i.isCut).length,
+        readyForQcLines: items.filter((i) => i.isCut && i.qcStatus === QcItemStatus.PENDING).length,
+        qcPassedLines: qcPassed,
+        qcRejectedLines: items.filter((i) => i.qcStatus === QcItemStatus.REJECTED).length,
+        allCutQcPassed: items.length > 0 && qcPassed === items.length,
+      },
+      items: items.map((item) => ({ ...item, cutLengthMm: Number(item.cutLengthMm) })),
+    }
+  }
+
+  /** Dự án phải PRODUCTION_CONFIRMED và thợ cắt phải là người được giao */
+  private async loadCuttableProject(tx: Db, projectId: string, userId: string) {
+    const project = await tx.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, code: true, status: true, assignedFabricatorId: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (project.assignedFabricatorId !== userId) {
+      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
+    if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+      throw new BadRequestException('Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED.')
+    }
+    return project
+  }
+
+  /** Dự án phải PRODUCTION_CONFIRMED để QC từng thanh */
+  private async loadQcCuttableProject(tx: Db, projectId: string) {
+    const project = await tx.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, code: true, status: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+      throw new BadRequestException('Chỉ QC thanh cắt khi dự án ở PRODUCTION_CONFIRMED')
+    }
+    return project
+  }
+
+  /** Số dòng thanh chưa cắt hoặc chưa được QC duyệt đạt */
+  private countNotQcPassed(tx: Db, projectId: string) {
+    return tx.doorCutItem.count({
+      where: { projectId, OR: [{ isCut: false }, { qcStatus: { not: QcItemStatus.PASSED } }] },
+    })
+  }
+
+  /** Thợ cắt đánh dấu hoàn tất một dòng DoorCutItem (toàn bộ quantity của mã thanh đó). */
+  async markCutItemComplete(projectId: string, itemId: string, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await this.loadCuttableProject(tx, projectId, userId)
+
+      const item = await tx.doorCutItem.findFirst({
+        where: { id: itemId, projectId },
+        select: { id: true, pieceLabel: true, profileCode: true, isCut: true },
+      })
+      if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
+
+      if (!item.isCut) {
+        const updated = await tx.doorCutItem.updateMany({
+          where: { id: itemId, projectId, isCut: false },
+          data: {
+            isCut: true,
+            cutAt: new Date(),
+            cutById: userId,
+            // Thanh từng bị QC trả về: cắt lại xong thì về PENDING để QC kiểm lại
+            qcStatus: QcItemStatus.PENDING,
+            qcFailReason: null,
+          },
+        })
+        if (updated.count > 0) {
+          await tx.auditLog.create({
+            data: {
+              userId,
+              action: 'MARK_ALUMINUM_CUT',
+              targetEntity: 'DoorCutItem',
+              targetId: itemId,
+              metaData: {
+                projectId,
+                projectCode: project.code,
+                pieceLabel: item.pieceLabel,
+                profileCode: item.profileCode,
+              },
+            },
+          })
+        }
+      }
+
+      const current = await tx.doorCutItem.findUnique({
+        where: { id: itemId },
+        select: {
+          id: true,
+          projectId: true,
+          pieceLabel: true,
+          profileCode: true,
+          quantity: true,
+          isCut: true,
+          cutAt: true,
+          qcStatus: true,
+          reworkCount: true,
+        },
+      })
+      return { message: 'Đã cập nhật trạng thái cắt', item: current }
+    })
+  }
+
+  /** Thợ cắt đánh dấu nhiều dòng thanh đã cắt xong trong 1 lần gọi */
+  async bulkMarkCutItems(projectId: string, dto: BulkItemIdsDto, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await this.loadCuttableProject(tx, projectId, userId)
+
+      const items = await tx.doorCutItem.findMany({
+        where: { id: { in: dto.itemIds }, projectId },
+        select: { id: true, isCut: true },
+      })
+      if (items.length !== dto.itemIds.length) {
+        const found = new Set(items.map((i) => i.id))
+        const missing = dto.itemIds.filter((id) => !found.has(id))
+        throw new BadRequestException(
+          `Các itemId sau không thuộc dự án: ${missing.slice(0, MAX_LABELS_IN_MESSAGE).join(', ')}`,
+        )
+      }
+
+      const todoIds = items.filter((i) => !i.isCut).map((i) => i.id)
+      if (todoIds.length > 0) {
+        await tx.doorCutItem.updateMany({
+          where: { id: { in: todoIds }, projectId, isCut: false },
+          data: {
+            isCut: true,
+            cutAt: new Date(),
+            cutById: userId,
+            qcStatus: QcItemStatus.PENDING,
+            qcFailReason: null,
+          },
+        })
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: 'BULK_MARK_ALUMINUM_CUT',
+            targetEntity: 'Project',
+            targetId: projectId,
+            metaData: { projectCode: project.code, itemIds: todoIds },
+          },
+        })
+      }
+
+      const remainingUncut = await tx.doorCutItem.count({ where: { projectId, isCut: false } })
+      return {
+        message: 'Đã cập nhật trạng thái cắt',
+        updatedLines: todoIds.length,
+        alreadyCutLines: items.length - todoIds.length,
+        remainingUncutLines: remainingUncut,
+      }
+    })
+  }
+
+  // ===========================================================================
+  // 6. QC TỪNG THANH SAU KHI CẮT (PRODUCTION_CONFIRMED)
+  // ===========================================================================
+
+  /**
+   * QC duyệt 1 thanh đã cắt.
+   *   - Đạt: qcStatus = PASSED.
+   *   - Lỗi: qcStatus = REJECTED, isCut = false (trả thợ cắt cắt lại), reworkCount + 1; bắt buộc failReason + ảnh.
+   * Mỗi lần ghi 1 QcTicket (cutItemId). Khi mọi thanh PASSED, QC gọi POST /projects/:id/qc/cutting để sang MANUFACTURING.
+   */
+  async qcCutItem(projectId: string, itemId: string, dto: QcCutItemDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
+
+    return this.prisma.$transaction(async (tx) => {
+      await this.loadQcCuttableProject(tx, projectId)
+
+      const item = await tx.doorCutItem.findFirst({ where: { id: itemId, projectId } })
+      if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
+      if (!item.isCut) {
+        throw new BadRequestException(`Thanh ${item.pieceLabel} chưa được thợ cắt đánh dấu đã cắt`)
+      }
+
+      const common = { qcCheckedAt: new Date(), qcCheckedById: inspectorId }
+      const result = await tx.doorCutItem.updateMany({
+        where: { id: itemId, projectId, isCut: true },
+        data: dto.isPassed
+          ? { ...common, qcStatus: QcItemStatus.PASSED, qcFailReason: null }
+          : {
+              ...common,
+              qcStatus: QcItemStatus.REJECTED,
+              qcFailReason: dto.failReason,
+              isCut: false,
+              cutAt: null,
+              cutById: null,
+              reworkCount: { increment: 1 },
+            },
+      })
+      if (result.count !== 1) throw new ConflictException('Thanh vừa thay đổi, hãy tải lại và thử lại')
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          doorId: item.doorId,
+          cutItemId: item.id,
+          inspectorId,
+          stage: QcStage.CUTTING_INSPECTION,
+          isPassed: dto.isPassed,
+          failReason: dto.failReason,
+          checkItems: {
+            pieceLabel: item.pieceLabel,
+            profileCode: item.profileCode,
+            cutLengthMm: Number(item.cutLengthMm),
+            quantity: item.quantity,
+          },
+          evidenceImages: dto.evidenceKeys ?? [],
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_CUT_ITEM_PASSED' : 'QC_CUT_ITEM_REJECTED',
+          targetEntity: 'DoorCutItem',
+          targetId: itemId,
+          metaData: { projectId, pieceLabel: item.pieceLabel, qcTicketId: ticket.id },
+        },
+      })
+
+      const remaining = await this.countNotQcPassed(tx, projectId)
+      return {
+        message: dto.isPassed
+          ? `Thanh ${item.pieceLabel} đạt`
+          : `Thanh ${item.pieceLabel} không đạt, đã trả thợ cắt cắt lại`,
+        itemId,
+        qcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+        qcTicketId: ticket.id,
+        remainingNotPassedLines: remaining,
+        allCutQcPassed: remaining === 0,
+      }
+    })
+  }
+
+  /** QC duyệt ĐẠT nhiều thanh cùng lúc (mọi thanh phải đã được thợ cắt đánh dấu cắt xong). Ghi 1 QcTicket tổng. */
+  async bulkQcPassCutItems(projectId: string, dto: BulkItemIdsDto, inspectorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.loadQcCuttableProject(tx, projectId)
+
+      const items = await tx.doorCutItem.findMany({
+        where: { id: { in: dto.itemIds }, projectId },
+        select: { id: true, pieceLabel: true, isCut: true },
+      })
+      if (items.length !== dto.itemIds.length) {
+        const found = new Set(items.map((i) => i.id))
+        const missing = dto.itemIds.filter((id) => !found.has(id))
+        throw new BadRequestException(
+          `Các itemId sau không thuộc dự án: ${missing.slice(0, MAX_LABELS_IN_MESSAGE).join(', ')}`,
+        )
+      }
+      const notCut = items.filter((i) => !i.isCut)
+      if (notCut.length > 0) {
+        throw new BadRequestException(
+          `Các thanh sau chưa được thợ cắt đánh dấu đã cắt: ${notCut
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .map((i) => i.pieceLabel)
+            .join(', ')}${notCut.length > MAX_LABELS_IN_MESSAGE ? '...' : ''}`,
+        )
+      }
+
+      const result = await tx.doorCutItem.updateMany({
+        where: { id: { in: dto.itemIds }, projectId, isCut: true },
+        data: {
+          qcStatus: QcItemStatus.PASSED,
+          qcFailReason: null,
+          qcCheckedAt: new Date(),
+          qcCheckedById: inspectorId,
+        },
+      })
+      if (result.count !== dto.itemIds.length) {
+        throw new ConflictException('Trạng thái thanh vừa thay đổi, hãy tải lại và thử lại')
+      }
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          inspectorId,
+          stage: QcStage.CUTTING_INSPECTION,
+          isPassed: true,
+          checkItems: { bulkPassedItemIds: dto.itemIds, count: dto.itemIds.length },
+          evidenceImages: [],
+        },
+      })
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: 'QC_CUT_ITEMS_BULK_PASSED',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: { count: dto.itemIds.length, qcTicketId: ticket.id },
+        },
+      })
+
+      const remaining = await this.countNotQcPassed(tx, projectId)
+      return {
+        message: `Đã duyệt đạt ${dto.itemIds.length} dòng thanh`,
+        passedLines: dto.itemIds.length,
+        qcTicketId: ticket.id,
+        remainingNotPassedLines: remaining,
+        allCutQcPassed: remaining === 0,
+      }
+    })
+  }
+
+  // ===========================================================================
+  // 7. THỢ LẮP: LẤY THANH THEO TỪNG BỘ CỬA, ĐÁNH DẤU RÁP XONG (MANUFACTURING)
+  // ===========================================================================
+
+  /** Thợ lắp / QC / chủ xưởng xem các thanh đã cắt, GOM THEO TỪNG BỘ CỬA, kèm mã thanh để ráp đúng. */
+  async getCutItemsForAssembly(projectId: string, userId: string, role: UserRole) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        assignedInstallers: { select: { id: true } },
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+
+    if (
+      role === UserRole.ON_SITE_INSTALLER &&
+      !project.assignedInstallers.some((installer) => installer.id === userId)
+    ) {
+      throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
+    }
+    const assemblyStatuses: ProjectStatus[] = [
+      ProjectStatus.MANUFACTURING,
+      ProjectStatus.READY_TO_SHIP,
+      ProjectStatus.INSTALLING,
+    ]
+    if (!assemblyStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        'Chỉ xem thanh nhôm để lắp khi dự án ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING.',
+      )
+    }
+
+    const [cutItems, doors] = await Promise.all([
+      this.prisma.doorCutItem.findMany({
+        where: { projectId, isCut: true },
+        orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }, { pieceLabel: 'asc' }],
+        select: {
+          id: true,
+          doorId: true,
+          autoDoorLabel: true,
+          pieceLabel: true,
+          componentPosition: true,
+          partName: true,
+          profileCode: true,
+          profileName: true,
+          cutLengthMm: true,
+          cutAngleLeft: true,
+          cutAngleRight: true,
+          quantity: true,
+          isCut: true,
+          isAssembled: true,
+        },
+      }),
+      this.prisma.door.findMany({
+        where: { projectId },
+        orderBy: { code: 'asc' },
+        select: {
+          id: true,
+          code: true,
+          doorType: true,
+          openingDirection: true,
+          rawWidth: true,
+          rawHeight: true,
+          quantity: true,
+          frameQcStatus: true,
+          frameQcFailReason: true,
+        },
+      }),
+    ])
+
+    const itemsByDoor = new Map<string, typeof cutItems>()
+    for (const item of cutItems) {
+      const list = itemsByDoor.get(item.doorId)
+      if (list) list.push(item)
+      else itemsByDoor.set(item.doorId, [item])
+    }
+
+    const doorGroups = doors.map((door) => {
+      const items = itemsByDoor.get(door.id) ?? []
+      const assembledLines = items.filter((i) => i.isAssembled).length
+      return {
+        doorId: door.id,
+        doorCode: door.code,
+        doorType: door.doorType,
+        openingDirection: door.openingDirection,
+        rawWidthMm: Number(door.rawWidth),
+        rawHeightMm: Number(door.rawHeight),
+        frameQcStatus: door.frameQcStatus,
+        frameQcFailReason: door.frameQcFailReason,
+        totalLines: items.length,
+        assembledLines,
+        isAssembled: items.length > 0 && assembledLines === items.length,
+        items: items.map((item) => ({ ...item, cutLengthMm: Number(item.cutLengthMm) })),
+      }
+    })
+
+    return {
+      project: { id: project.id, code: project.code, name: project.name, status: project.status },
+      totalDoors: doorGroups.length,
+      assembledDoors: doorGroups.filter((d) => d.isAssembled).length,
+      totalItems: cutItems.length,
+      doors: doorGroups,
+    }
+  }
+
+  /**
+   * Thợ lắp đánh dấu ráp xong MỘT bộ cửa (mọi dòng thanh của bộ đó isAssembled = true).
+   * Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại.
+   */
+  async markDoorAssembled(projectId: string, doorId: string, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, code: true, status: true, assignedInstallers: { select: { id: true } } },
+      })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (!project.assignedInstallers.some((installer) => installer.id === userId)) {
+        throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
+      }
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ đánh dấu ráp khung khi dự án ở MANUFACTURING.')
+      }
+
+      const door = await tx.door.findFirst({
+        where: { id: doorId, projectId },
+        select: { id: true, code: true, frameQcStatus: true },
+      })
+      if (!door) throw new NotFoundException('Không tìm thấy bộ cửa trong dự án')
+      if (door.frameQcStatus === QcItemStatus.PASSED) {
+        throw new BadRequestException(`Bộ cửa ${door.code} đã được QC khung đạt, không cần ráp lại.`)
+      }
+
+      const notReady = await tx.doorCutItem.count({
+        where: { projectId, doorId, OR: [{ isCut: false }, { qcStatus: { not: QcItemStatus.PASSED } }] },
+      })
+      if (notReady > 0) {
+        throw new BadRequestException(`Bộ cửa ${door.code} còn ${notReady} dòng thanh chưa cắt hoặc chưa QC đạt.`)
+      }
+
+      const updated = await tx.doorCutItem.updateMany({
+        where: { projectId, doorId },
+        data: { isAssembled: true, assembledAt: new Date(), assembledById: userId },
+      })
+      if (updated.count === 0) throw new BadRequestException(`Bộ cửa ${door.code} chưa có thanh nhôm nào để ráp.`)
+
+      if (door.frameQcStatus === QcItemStatus.REJECTED) {
+        await tx.door.update({
+          where: { id: doorId },
+          data: { frameQcStatus: QcItemStatus.PENDING, frameQcFailReason: null },
+        })
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'MARK_DOOR_ASSEMBLED',
+          targetEntity: 'Door',
+          targetId: doorId,
+          metaData: { projectId, projectCode: project.code, doorCode: door.code, lines: updated.count },
+        },
+      })
+
+      const unassembledDoors = await tx.door
+        .count({
+          where: { projectId, cutItems: undefined } as never,
+        })
+        .catch(() => 0)
+      void unassembledDoors
+
+      return {
+        message: `Đã đánh dấu ráp xong bộ cửa ${door.code}, chờ QC khung`,
+        doorId,
+        doorCode: door.code,
+        assembledLines: updated.count,
+        frameQcStatus: QcItemStatus.PENDING,
+      }
+    })
   }
 }

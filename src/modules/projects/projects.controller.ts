@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody } from '@nestjs/swagger'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
@@ -259,15 +259,15 @@ export class ProjectsController {
   @Post(':id/qc/cutting')
   @Roles(UserRole.QC_INSPECTOR)
   @ApiOperation({
-    summary: '[QC] Ghi nhận kiểm tra kích thước nhôm sau khi cắt',
+    summary: '[QC] Chốt kiểm tra công đoạn cắt của cả project (đạt → MANUFACTURING)',
     description:
-      'QC đối chiếu thực tế bằng thước với danh sách cut-list của luồng 2. Nếu không đạt, bắt buộc gửi failReason và URL ảnh minh chứng; project giữ PRODUCTION_CONFIRMED để thợ cắt làm lại và QC có thể kiểm tra lại bằng lần gửi mới. Nếu đạt, hệ thống ghi biên bản và tự chuyển project sang MANUFACTURING.',
+      'Quy trình: thợ cắt đánh dấu từng thanh đã cắt (PATCH /cut-list/{itemId}/cut-status), QC duyệt từng thanh (PATCH /cut-list/items/{itemId}/qc hoặc POST /cut-list/items/bulk-qc-pass). **isPassed = true**: bắt buộc mọi dòng thanh đã cắt và QC đạt, nếu còn thanh chưa đạt trả 400 kèm danh sách mã thanh; hệ thống ghi biên bản và tự chuyển project sang MANUFACTURING. **isPassed = false**: bắt buộc failReason và ảnh minh chứng; ghi biên bản lỗi cấp project, project giữ PRODUCTION_CONFIRMED. Thanh lỗi cụ thể nên được trả bằng PATCH /cut-list/items/{itemId}/qc để thợ cắt biết thanh nào cần cắt lại.',
   })
   @ApiBody({
     type: SubmitWorkshopQcDto,
     examples: {
       passed: {
-        summary: 'Cắt đạt',
+        summary: 'Cắt đạt (mọi thanh đã QC đạt)',
         value: {
           isPassed: true,
           checkItems: { measurementsMatchCutList: true, allRequiredPiecesChecked: true },
@@ -285,19 +285,25 @@ export class ProjectsController {
     },
   })
   @ApiResponse({ status: 200, description: 'Đã lưu biên bản QC; project tự chuyển MANUFACTURING nếu đạt' })
-  @ApiResponse({ status: 400, description: 'Project không ở PRODUCTION_CONFIRMED hoặc dữ liệu QC không hợp lệ' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Project không ở PRODUCTION_CONFIRMED, dữ liệu QC không hợp lệ, hoặc còn thanh chưa cắt / chưa QC đạt khi isPassed = true',
+  })
   async submitCuttingQc(@Param('id') id: string, @Body() dto: SubmitWorkshopQcDto, @CurrentUser() user: User) {
     return this.projectsService.submitCuttingQc(id, dto, user.id)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')
-  @Post(':id/qc/frame-installation')
+  @Post(':id/qc/frame-installation/doors/:doorId')
   @Roles(UserRole.QC_INSPECTOR)
   @ApiOperation({
-    summary: '[QC] Ghi nhận kiểm tra khung sau khi thợ lắp hoàn thành',
+    summary: '[QC] Kiểm tra khung của MỘT bộ cửa sau khi thợ lắp ráp xong (đạt / lỗi kèm ảnh)',
     description:
-      'QC kiểm tra thực tế khung đã lắp và đối chiếu bản 2D. API lưu từng lần kiểm tra; lần không đạt bắt buộc có lý do và ảnh minh chứng để chủ xưởng xem lịch sử, thợ lắp sửa lại rồi QC gửi lần kiểm tra mới. Lần đạt mới nhất là điều kiện chuyển READY_TO_SHIP.',
+      'QC kiểm tra thực tế khung đã ráp và đối chiếu bản 2D. Chỉ khi project ở MANUFACTURING và thợ lắp đã báo ráp xong bộ cửa (PATCH /cut-list/doors/{doorId}/assembled). **Đạt**: Door.frameQcStatus = PASSED. **Lỗi**: bắt buộc failReason + evidenceKeys; frameQcStatus = REJECTED, mọi thanh của bộ về isAssembled = false để thợ lắp ráp lại; ráp lại xong thợ lắp báo lại và bộ về PENDING chờ QC kiểm lại. Mỗi lần ghi 1 biên bản QC (QcTicket, doorId) để chủ xưởng xem lịch sử. Mọi bộ PASSED là điều kiện để PATCH /qc/ready-to-ship.',
   })
+  @ApiParam({ name: 'id', description: 'ID project (UUID)' })
+  @ApiParam({ name: 'doorId', description: 'ID bộ cửa, lấy từ GET /projects/{projectId}/cut-list/ready-for-assembly' })
   @ApiBody({
     type: SubmitWorkshopQcDto,
     examples: {
@@ -316,10 +322,51 @@ export class ProjectsController {
       },
     },
   })
-  @ApiResponse({ status: 200, description: 'Đã lưu kết quả QC khung' })
-  @ApiResponse({ status: 400, description: 'Project không ở MANUFACTURING hoặc dữ liệu QC không hợp lệ' })
-  async submitFrameQc(@Param('id') id: string, @Body() dto: SubmitWorkshopQcDto, @CurrentUser() user: User) {
-    return this.projectsService.submitFrameQc(id, dto, user.id)
+  @ApiResponse({
+    status: 201,
+    description: 'Đã lưu kết quả QC khung của bộ cửa',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'QC khung bộ cửa D1 đạt.',
+          doorId: 'd6ff18a2-50d5-4176-82d2-64122744ca6f',
+          doorCode: 'D1',
+          frameQcStatus: 'PASSED',
+          qcTicketId: 'ticket-uuid',
+          remainingDoorsNotPassed: 2,
+          allFramesPassed: false,
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Project không ở MANUFACTURING, bộ cửa chưa ráp xong, thiếu lý do/ảnh hoặc ảnh không thuộc project',
+  })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy bộ cửa trong công trình' })
+  async submitDoorFrameQc(
+    @Param('id') id: string,
+    @Param('doorId') doorId: string,
+    @Body() dto: SubmitWorkshopQcDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.submitDoorFrameQc(id, doorId, dto, user.id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Get(':id/qc/frame-status')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Xem tiến độ ráp và QC khung theo từng bộ cửa',
+    description:
+      'Trả từng bộ cửa: số dòng thanh, số dòng đã ráp, isAssembled, frameQcStatus (PENDING | PASSED | REJECTED), lý do lỗi gần nhất; kèm summary và allFramesPassed. QC dùng để biết bộ nào đã ráp xong chờ kiểm.',
+  })
+  @ApiParam({ name: 'id', description: 'ID project (UUID)' })
+  @ApiResponse({ status: 200, description: 'Tiến độ ráp và QC khung' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy project' })
+  async getFrameStatus(@Param('id') id: string) {
+    return this.projectsService.getFrameStatus(id)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')
@@ -386,10 +433,10 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[QC] Chuyển project sang READY_TO_SHIP sau khi kiểm tra khung và kính',
     description:
-      'Chỉ chuyển khi project đang MANUFACTURING, kết quả QC khung mới nhất là đạt, dự án đã chốt đơn kính và mọi DoorGlassItem.status đều DELIVERED. Nếu một trong các điều kiện chưa thỏa, API trả 400 và không đổi trạng thái.',
+      'Chỉ chuyển khi project đang MANUFACTURING, mọi thanh đã ráp, **mọi bộ cửa có frameQcStatus = PASSED** (xem GET /qc/frame-status), dự án đã chốt đơn kính và mọi DoorGlassItem.status đều DELIVERED. Nếu một trong các điều kiện chưa thỏa, API trả 400 và không đổi trạng thái.',
   })
   @ApiResponse({ status: 200, description: 'Project đã chuyển sang READY_TO_SHIP' })
-  @ApiResponse({ status: 400, description: 'QC khung hoặc QC kính chưa đạt' })
+  @ApiResponse({ status: 400, description: 'QC khung (còn bộ chưa đạt) hoặc QC kính chưa đạt' })
   async markReadyToShip(@Param('id') id: string, @CurrentUser() user: User) {
     return this.projectsService.markReadyToShip(id, user.id)
   }
@@ -400,7 +447,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[QC / CHỦ XƯỞNG] Xem lịch sử QC sản xuất và kính',
     description:
-      'Trả các biên bản QC cắt, QC khung, QC kính theo thời gian giảm dần, gồm lý do lỗi, hạng mục kiểm tra, object key ảnh minh chứng và người kiểm tra. Để xem ảnh trong bucket private, gọi GET /projects/{id}/qc/evidence-url?key={objectKey} để nhận URL có thời hạn.',
+      'Trả các biên bản QC cắt (từng thanh, hàng loạt, cấp project), QC khung (từng bộ cửa), QC kính theo thời gian giảm dần, gồm lý do lỗi, hạng mục kiểm tra, object key ảnh minh chứng và người kiểm tra. Biên bản có cutItemId là QC từng thanh; có doorId là QC theo bộ cửa. Để xem ảnh trong bucket private, gọi GET /projects/{id}/qc/evidence-url?key={objectKey} để nhận URL có thời hạn.',
   })
   @ApiResponse({ status: 200, description: 'Lịch sử QC sản xuất và trạng thái đơn kính' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy project' })
@@ -439,7 +486,7 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @ApiOperation({
     summary: 'Cập nhật trạng thái tiến độ công trình (FSM Engine)',
     description:
-      'Chỉ dùng cho các bước tiến độ hợp lệ. Luồng 3 dùng các endpoint QC chuyên biệt: QC cắt đạt mới chuyển MANUFACTURING; READY_TO_SHIP yêu cầu lần QC khung mới nhất đạt và mọi tấm kính (DoorGlassItem.status) đã DELIVERED. Endpoint này cũng áp dụng các chốt chặn tương ứng và không thể bỏ qua kết quả QC.',
+      'Chỉ dùng cho các bước tiến độ hợp lệ. Luồng 3 dùng các endpoint QC chuyên biệt: MANUFACTURING yêu cầu mọi thanh nhôm đã cắt và QC đạt; READY_TO_SHIP yêu cầu mọi bộ cửa QC khung đạt và mọi tấm kính (DoorGlassItem.status) đã DELIVERED. Endpoint này áp dụng đúng các chốt chặn đó và không thể bỏ qua kết quả QC.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async updateStatus(@Param('id') id: string, @Body() dto: UpdateProjectStatusDto, @CurrentUser() user: User) {
