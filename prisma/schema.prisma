@@ -118,16 +118,6 @@ enum QcItemStatus {
   REJECTED // QC lỗi, chờ làm lại
 }
 
-enum NotificationType {
-  PROJECT_ASSIGNED
-  STATUS_CHANGED
-  QC_REJECTED
-  QC_PASSED
-  CUT_LIST_READY
-  GLASS_ORDER_READY
-  GENERAL
-}
-
 model User {
   id           String   @id @default(uuid())
   phone        String   @unique
@@ -145,30 +135,7 @@ model User {
   qcInspections        QcTicket[] @relation("UserQcTickets")
   auditLogs            AuditLog[] @relation("UserAuditLogs")
 
-  notifications Notification[]
-
   @@index([role])
-}
-
-// 3. Thêm Model Notification mới
-model Notification {
-  id            String           @id @default(uuid())
-  userId        String
-  title         String           @db.VarChar(255)
-  content       String           @db.Text
-  type          NotificationType @default(GENERAL)
-  referenceType String?          @db.VarChar(50) // "Project", "QcTicket", "DoorCutItem", "DoorGlassItem"
-  referenceId   String? // ID thực thể liên quan để điều hướng
-  isRead        Boolean          @default(false)
-  readAt        DateTime?
-  createdAt     DateTime         @default(now())
-  updatedAt     DateTime         @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId, isRead, createdAt(sort: Desc)])
-  @@index([userId, createdAt(sort: Desc)])
-  @@map("notifications")
 }
 
 model AluminumProfile {

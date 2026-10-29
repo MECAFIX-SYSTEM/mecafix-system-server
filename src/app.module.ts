@@ -1,3 +1,4 @@
+import { NotificationsModule } from './modules/notifications/notifications.module'
 import { CutListModule } from './modules/doorCutItem/cutlist.module'
 import { Module } from '@nestjs/common'
 import { PrismaModule } from './database/prisma.module'
@@ -12,6 +13,7 @@ import { QcModule } from './modules/qc/qc.module'
 
 @Module({
   imports: [
+    NotificationsModule,
     CutListModule,
     Door2DModule,
     DoorVariantsModule,
