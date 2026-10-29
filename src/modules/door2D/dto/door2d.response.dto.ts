@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { DoorType } from '@prisma/client'
+import { DoorType, QcItemStatus } from '@prisma/client'
 
 /** Số đo từng khoang (chỉ có với cửa chia đố) */
 export class Door2DComponentDto {
@@ -26,6 +26,107 @@ export class Door2DComponentDto {
 
   @ApiProperty({ example: 2010, description: 'Chiều cao kính lý thuyết của khoang (mm)' })
   glassHeight: number
+}
+
+/** 1 dòng thanh nhôm của bộ cửa */
+export class Door2DAluminumItemDto {
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: 'aa10c5fd-42db-4a12-b110-a9af887c1006',
+    description: 'DoorCutItem.id. null khi là bản xem trước (aluminum.isPreview = true)',
+  })
+  id: string | null
+
+  @ApiProperty({ example: 'D02-KBĐ', description: 'Mã viết bút lông lên thanh nhôm' })
+  pieceLabel: string
+
+  @ApiProperty({ example: 'Khung bao đứng', description: 'Vị trí thanh trên bản vẽ 2D' })
+  partName: string
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: null,
+    description: 'null nếu cửa đơn; TOP / BOTTOM / LEFT / CENTER / RIGHT... nếu cửa chia đố',
+  })
+  componentPosition: string | null
+
+  @ApiProperty({ example: 'C3328', description: 'Mã cây nhôm' })
+  profileCode: string
+
+  @ApiProperty({ example: 'Khung bao cửa đi', description: 'Tên cây nhôm' })
+  profileName: string
+
+  @ApiProperty({ example: 2200, description: 'Chiều dài cắt của 1 thanh (mm)' })
+  cutLengthMm: number
+
+  @ApiProperty({ example: 45, description: 'Góc cắt đầu trái: 45 = vát, 90 = vuông' })
+  cutAngleLeft: number
+
+  @ApiProperty({ example: 90, description: 'Góc cắt đầu phải: 45 = vát, 90 = vuông' })
+  cutAngleRight: number
+
+  @ApiProperty({ example: 2, description: 'Số thanh cần cắt của dòng này (đã nhân số lượng bộ cửa)' })
+  quantity: number
+
+  @ApiProperty({
+    type: Boolean,
+    nullable: true,
+    example: false,
+    description: 'Thợ cắt đã cắt chưa. null khi xem trước',
+  })
+  isCut: boolean | null
+
+  @ApiProperty({
+    enum: QcItemStatus,
+    nullable: true,
+    example: QcItemStatus.PENDING,
+    description: 'Trạng thái QC thanh: PENDING | PASSED | REJECTED. null khi xem trước',
+  })
+  qcStatus: QcItemStatus | null
+
+  @ApiProperty({
+    type: Boolean,
+    nullable: true,
+    example: false,
+    description: 'Thợ lắp đã ráp chưa. null khi xem trước',
+  })
+  isAssembled: boolean | null
+}
+
+/** Tổng hợp số thanh theo từng loại cây nhôm */
+export class Door2DAluminumProfileDto {
+  @ApiProperty({ example: 'C3328' })
+  profileCode: string
+
+  @ApiProperty({ example: 'Khung bao cửa đi' })
+  profileName: string
+
+  @ApiProperty({ example: 3, description: 'Số thanh của loại cây này trong bộ cửa' })
+  totalPieces: number
+}
+
+/** Bóc tách nhôm của 1 bộ cửa */
+export class Door2DAluminumDto {
+  @ApiProperty({
+    example: true,
+    description:
+      'true = bản XEM TRƯỚC (dự án còn QUOTED, tính tại chỗ, chưa lưu DB). false = bóc tách chính thức đã lưu khi chốt sản xuất',
+  })
+  isPreview: boolean
+
+  @ApiProperty({ example: 7, description: 'Tổng số THANH nhôm cần cho bộ cửa này' })
+  totalPieces: number
+
+  @ApiProperty({ type: [Door2DAluminumProfileDto], description: 'Tổng hợp số thanh theo loại cây' })
+  profiles: Door2DAluminumProfileDto[]
+
+  @ApiProperty({
+    type: [Door2DAluminumItemDto],
+    description: 'Chi tiết từng thanh, đã sắp theo khoang (TOP → BOTTOM), khung bao trước, cánh sau',
+  })
+  items: Door2DAluminumItemDto[]
 }
 
 export class Door2DResponseDto {
@@ -78,4 +179,12 @@ export class Door2DResponseDto {
     description: 'Số đo phủ bì + cánh + kính theo từng khoang. null với cửa chưa đo.',
   })
   components: Door2DComponentDto[] | null
+
+  @ApiPropertyOptional({
+    type: Door2DAluminumDto,
+    nullable: true,
+    description:
+      'Bóc tách nhôm của bộ cửa (cần bao nhiêu thanh, loại nào, dài bao nhiêu). null khi dự án còn SURVEYING, bộ cửa chưa đo đủ, hoặc danh mục cây nhôm chưa khai báo đủ.',
+  })
+  aluminum: Door2DAluminumDto | null
 }

@@ -8,8 +8,12 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
+  Optional,
+  forwardRef,
 } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
+import { NotificationsService } from '../notifications/notifications.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
@@ -168,7 +172,12 @@ function getComponentEnvelope(components: DoorRuleComponent[], measurements: Doo
 
 @Injectable()
 export class DoorsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
+  ) {}
 
   /**
    * Tạo bộ cửa mới:
@@ -249,7 +258,7 @@ export class DoorsService {
     const totalDoorPrice = singleDoorPrice * qty
 
     // 5. Lưu cửa và cập nhật tổng diện tích, tổng tiền dự án
-    const door = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const newDoor = await tx.door.create({
         data: {
           projectId: dto.projectId,
@@ -279,18 +288,24 @@ export class DoorsService {
       const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
       const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
 
+      const isComplete = isSurveyProjectComplete(allDoors)
       // Cập nhật thông tin cho Project và chuyển sang trạng thái QUOTED
       await tx.project.update({
         where: { id: dto.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
+          status: isComplete ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
         },
       })
 
-      return newDoor
+      return { newDoor, isComplete }
     })
+
+    const door = result.newDoor
+    if (result.isComplete && project.status === ProjectStatus.SURVEYING) {
+      void this.notificationsService?.notifySurveyCompleted(project.code, dto.projectId).catch(() => undefined)
+    }
 
     // 7. Ghi AuditLog
     await this.prisma.auditLog.create({
@@ -674,6 +689,10 @@ export class DoorsService {
         metaData: auditMetaData,
       },
     })
+
+    if (updateResult.projectStatus === ProjectStatus.QUOTED && door.project.status === ProjectStatus.SURVEYING) {
+      void this.notificationsService?.notifySurveyCompleted(door.project.code, door.projectId).catch(() => undefined)
+    }
 
     const exactAreaM2 = calculateDoorAreaM2(updatedDoor)
     return {

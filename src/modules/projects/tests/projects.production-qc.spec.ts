@@ -18,8 +18,13 @@ describe('ProjectsService production QC flow', () => {
       count: mockAsync(),
       updateMany: mockAsync(),
     },
+    doorCutItem: {
+      count: mockAsync(),
+      findMany: mockAsync(),
+    },
     doorGlassItem: {
       findMany: mockAsync(),
+      count: mockAsync(),
     },
     qcTicket: {
       create: mockAsync(),
@@ -59,6 +64,20 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.door.count.mockResolvedValue(0)
+    tx.door.findMany.mockResolvedValue([])
+    tx.doorCutItem.count.mockImplementation((args?: { where?: Record<string, unknown> }) => {
+      if (args?.where?.OR || args?.where?.isAssembled === false) {
+        return Promise.resolve(0)
+      }
+      return Promise.resolve(1)
+    })
+    tx.doorCutItem.findMany.mockResolvedValue([])
+    tx.doorGlassItem.count.mockImplementation((args?: { where?: Record<string, unknown> }) => {
+      if (args?.where?.status) {
+        return Promise.resolve(0)
+      }
+      return Promise.resolve(1)
+    })
     tx.qcTicket.create.mockResolvedValue({ id: 'qc-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
   })
@@ -109,6 +128,12 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.qcTicket.findFirst.mockResolvedValueOnce({ isPassed: true })
     tx.door.count.mockResolvedValue(1)
+    tx.doorGlassItem.count.mockImplementation((args?: { where?: Record<string, unknown> }) => {
+      if (args?.where?.status) {
+        return Promise.resolve(1)
+      }
+      return Promise.resolve(1)
+    })
     tx.glassOrder.findUnique.mockResolvedValue({ status: GlassOrderStatus.DELIVERED })
 
     await expect(service.markReadyToShip('project-1', 'qc-user-1')).rejects.toThrow(BadRequestException)

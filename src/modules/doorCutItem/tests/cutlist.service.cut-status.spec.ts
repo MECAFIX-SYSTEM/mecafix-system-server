@@ -3,6 +3,7 @@ import { ProjectStatus, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { CutListService } from '../cutlist.service'
+import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
@@ -14,6 +15,7 @@ describe('CutListService cut item workflow', () => {
       updateMany: mockAsync(),
       findUnique: mockAsync(),
       findMany: mockAsync(),
+      count: mockAsync(),
     },
     door: { findMany: mockAsync() },
     auditLog: { create: mockAsync() },
@@ -22,7 +24,8 @@ describe('CutListService cut item workflow', () => {
     ...tx,
     $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   }
-  const service = new CutListService(prisma as unknown as PrismaService)
+  const evidenceStorage = {} as unknown as QcEvidenceStorageService
+  const service = new CutListService(prisma as unknown as PrismaService, evidenceStorage)
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -56,7 +59,13 @@ describe('CutListService cut item workflow', () => {
 
     expect(tx.doorCutItem.updateMany).toHaveBeenCalledWith({
       where: { id: 'item-1', projectId: 'project-1', isCut: false },
-      data: { isCut: true },
+      data: expect.objectContaining({
+        isCut: true,
+        cutById: 'fabricator-1',
+        cutAt: expect.any(Date),
+        qcStatus: 'PENDING',
+        qcFailReason: null,
+      }),
     })
     expect(result.item).toEqual(expect.objectContaining({ pieceLabel: 'D01-KBĐ', quantity: 2, isCut: true }))
     expect(tx.auditLog.create).toHaveBeenCalled()
@@ -116,12 +125,18 @@ describe('CutListService cut item workflow', () => {
     expect(tx.doorCutItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { projectId: 'project-1', isCut: true } }),
     )
-    expect(result.items[0]).toEqual(
+    expect(result.doors[0].items[0]).toEqual(
       expect.objectContaining({
         pieceLabel: 'D01-T-KBĐ',
         componentPosition: 'TOP',
         cutLengthMm: 2100,
-        door: expect.objectContaining({ code: 'D1', rawWidthMm: 900, rawHeightMm: 2100 }),
+      }),
+    )
+    expect(result.doors[0]).toEqual(
+      expect.objectContaining({
+        doorCode: 'D1',
+        rawWidthMm: 900,
+        rawHeightMm: 2100,
       }),
     )
   })
