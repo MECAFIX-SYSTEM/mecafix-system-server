@@ -6,7 +6,7 @@ import { Notification, NotificationDocument } from './schemas/notification.schem
 import { CreateNotificationDto } from './dto/create-notification.dto'
 import { QueryNotificationDto } from './dto/query-notification.dto'
 import { UserRole } from '@prisma/client'
-import { PrismaService } from 'src/database/prisma.service'
+import { PrismaService } from '../../database/prisma.service'
 
 @Injectable()
 export class NotificationsService {
@@ -31,7 +31,11 @@ export class NotificationsService {
       isRead: false,
     })
 
-    const result = doc.toObject()
+    const result = {
+      ...doc.toObject(),
+      _id: doc._id.toString(),
+      id: doc._id.toString(),
+    }
     this.gateway.emitToUser(userId, result)
     return result
   }
@@ -62,11 +66,17 @@ export class NotificationsService {
 
     const insertedDocs = await this.notificationModel.insertMany(documents)
 
-    insertedDocs.forEach((doc) => {
-      this.gateway.emitToUser(doc.userId, doc.toObject())
+    const mappedDocs = insertedDocs.map((doc) => ({
+      ...doc.toObject(),
+      _id: doc._id.toString(),
+      id: doc._id.toString(),
+    }))
+
+    mappedDocs.forEach((doc) => {
+      this.gateway.emitToUser(doc.userId, doc)
     })
 
-    return insertedDocs
+    return mappedDocs
   }
 
   /**
@@ -87,8 +97,14 @@ export class NotificationsService {
       this.notificationModel.countDocuments({ userId, isRead: false }).exec(),
     ])
 
+    const mappedItems = items.map((item) => ({
+      ...item,
+      _id: item._id.toString(),
+      id: item._id.toString(),
+    }))
+
     return {
-      items,
+      items: mappedItems,
       meta: {
         total,
         page,
@@ -124,7 +140,11 @@ export class NotificationsService {
       throw new NotFoundException('Thông báo không tồn tại hoặc không thuộc quyền sở hữu')
     }
 
-    return updated
+    return {
+      ...updated,
+      _id: updated._id.toString(),
+      id: updated._id.toString(),
+    }
   }
 
   /**

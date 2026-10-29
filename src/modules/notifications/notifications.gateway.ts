@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
 import { ConfigService } from '@nestjs/config'
 import { UserRole } from '@prisma/client'
+import { PrismaService } from '../../database/prisma.service'
 
 interface AuthenticatedSocket extends Socket {
   data: {
@@ -28,6 +29,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
@@ -42,28 +44,37 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       const payload = await this.jwtService.verifyAsync<{
         sub?: string
         id?: string
-        role: UserRole
+        role?: UserRole
       }>(token, {
         secret: this.configService.get<string>('JWT_SECRET'),
       })
 
       const userId = payload.sub || payload.id
-      const userRole = payload.role
-
       if (!userId) {
         client.disconnect()
         return
       }
 
-      client.data = { userId, role: userRole }
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, role: true, isActive: true },
+      })
 
-      // Đưa user vào room cá nhân và room theo phân quyền
-      await client.join(`user_${userId}`)
-      if (userRole) {
-        await client.join(`role_${userRole}`)
+      if (!user || !user.isActive) {
+        this.logger.warn(`Client ${client.id} bị từ chối: Tài khoản không hợp lệ hoặc đã bị khóa`)
+        client.disconnect()
+        return
       }
 
-      this.logger.log(`Socket kết nối: ${client.id} | User: ${userId} (${userRole})`)
+      client.data = { userId: user.id, role: user.role }
+
+      // Đưa user vào room cá nhân và room theo phân quyền
+      await client.join(`user_${user.id}`)
+      if (user.role) {
+        await client.join(`role_${user.role}`)
+      }
+
+      this.logger.log(`Socket kết nối: ${client.id} | User: ${user.id} (${user.role})`)
     } catch (error: unknown) {
       const err = error as Error
       this.logger.error(`Handshake JWT lỗi với socket ${client.id}: ${err.message}`)
@@ -84,14 +95,19 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   private extractToken(client: Socket): string | null {
-    if (client.handshake.auth?.token) {
-      const token = client.handshake.auth.token as string
+    if (client.handshake.auth?.token && typeof client.handshake.auth.token === 'string') {
+      const token = client.handshake.auth.token
       return token.startsWith('Bearer ') ? token.slice(7) : token
     }
 
     const authHeader = client.handshake.headers?.authorization
-    if (authHeader && authHeader.startsWith('Bearer ')) {
+    if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       return authHeader.split(' ')[1]
+    }
+
+    const queryToken = client.handshake.query?.token
+    if (queryToken && typeof queryToken === 'string') {
+      return queryToken.startsWith('Bearer ') ? queryToken.slice(7) : queryToken
     }
 
     return null

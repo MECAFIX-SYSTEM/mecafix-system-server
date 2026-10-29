@@ -6,6 +6,7 @@ import {
   BadRequestException,
   Inject,
   forwardRef,
+  Optional,
 } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
@@ -29,6 +30,8 @@ import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
+import { NotificationsService } from '../notifications/notifications.service'
+import { NotificationType } from '../notifications/schemas/notification.schema'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
@@ -54,6 +57,9 @@ export class ProjectsService {
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => QcEvidenceStorageService))
     private readonly evidenceStorage: QcEvidenceStorageService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   async ensureProjectExists(id: string) {
@@ -567,6 +573,16 @@ export class ProjectsService {
       },
     })
 
+    void this.notificationsService
+      ?.sendToUser(dto.surveyorId, {
+        title: 'Được phân công khảo sát công trình',
+        content: `Bạn đã được phân công khảo sát đo đạc cho công trình ${project.code}.`,
+        type: NotificationType.PROJECT_ASSIGNED,
+        referenceType: 'Project',
+        referenceId: id,
+      })
+      .catch(() => undefined)
+
     return {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
       project: updatedProject,
@@ -579,7 +595,7 @@ export class ProjectsService {
    * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id },
         select: { id: true, code: true, status: true },
@@ -631,13 +647,25 @@ export class ProjectsService {
 
       return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject }
     })
+
+    void this.notificationsService
+      ?.sendToUser(dto.fabricatorId, {
+        title: 'Được phân công gia công xưởng',
+        content: `Bạn được phân công phụ trách gia công cho dự án ${result.project.code}.`,
+        type: NotificationType.PROJECT_ASSIGNED,
+        referenceType: 'Project',
+        referenceId: id,
+      })
+      .catch(() => undefined)
+
+    return result
   }
 
   /**
    * [CHỦ XƯỞNG] Giao một dự án cho một nhóm thợ lắp.
    */
   async assignInstallers(id: string, dto: AssignInstallersDto, shopOwnerId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id },
         select: { id: true, code: true, status: true },
@@ -704,6 +732,20 @@ export class ProjectsService {
 
       return { message: 'Đã giao dự án cho nhóm thợ lắp', project: updatedProject }
     })
+
+    for (const installerId of dto.installerIds) {
+      void this.notificationsService
+        ?.sendToUser(installerId, {
+          title: 'Được phân công lắp đặt hiện trường',
+          content: `Bạn được phân công vào đội lắp đặt công trình ${result.project.code}.`,
+          type: NotificationType.PROJECT_ASSIGNED,
+          referenceType: 'Project',
+          referenceId: id,
+        })
+        .catch(() => undefined)
+    }
+
+    return result
   }
 
   /**
@@ -862,7 +904,7 @@ export class ProjectsService {
    */
   async submitCuttingQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id },
         select: { id: true, code: true, status: true },
@@ -918,8 +960,37 @@ export class ProjectsService {
           : 'QC phần cắt chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, project vẫn ở PRODUCTION_CONFIRMED.',
         qcTicket: ticket,
         projectStatus,
+        projectCode: project.code,
       }
     })
+
+    if (dto.isPassed) {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC cắt nhôm đạt',
+          content: `Công đoạn cắt nhôm dự án ${result.projectCode} đã đạt kiểm định. Trạng thái chuyển sang MANUFACTURING.`,
+          type: NotificationType.QC_PASSED,
+          referenceType: 'Project',
+          referenceId: id,
+        })
+        .catch(() => undefined)
+    } else {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR], {
+          title: 'QC cắt nhôm chưa đạt',
+          content: `Công đoạn cắt nhôm dự án ${result.projectCode} không đạt: ${dto.failReason || 'Có thanh nhôm sai kích thước'}.`,
+          type: NotificationType.QC_REJECTED,
+          referenceType: 'Project',
+          referenceId: id,
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: result.message,
+      qcTicket: result.qcTicket,
+      projectStatus: result.projectStatus,
+    }
   }
 
   /**
@@ -934,7 +1005,7 @@ export class ProjectsService {
       QcEvidenceCategory.FRAME_INSTALLATION,
       dto.evidenceKeys ?? [],
     )
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const door = await tx.door.findFirst({
         where: { id: doorId, projectId },
         select: { id: true, code: true, project: { select: { code: true, status: true } } },
@@ -1012,8 +1083,41 @@ export class ProjectsService {
         qcTicketId: ticket.id,
         remainingDoorsNotPassed: doorsNotPassed,
         allFramesPassed: doorsNotPassed === 0,
+        projectCode: door.project.code,
       }
     })
+
+    if (dto.isPassed) {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC khung bộ cửa đạt',
+          content: `Khung bộ cửa ${result.doorCode} của công trình ${result.projectCode} đã đạt QC.`,
+          type: NotificationType.QC_PASSED,
+          referenceType: 'Door',
+          referenceId: doorId,
+        })
+        .catch(() => undefined)
+    } else {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR], {
+          title: 'QC khung bộ cửa chưa đạt',
+          content: `Khung bộ cửa ${result.doorCode} của công trình ${result.projectCode} chưa đạt: ${dto.failReason || 'Cần kiểm tra lại lắp ghép'}.`,
+          type: NotificationType.QC_REJECTED,
+          referenceType: 'Door',
+          referenceId: doorId,
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: result.message,
+      doorId: result.doorId,
+      doorCode: result.doorCode,
+      frameQcStatus: result.frameQcStatus,
+      qcTicketId: result.qcTicketId,
+      remainingDoorsNotPassed: result.remainingDoorsNotPassed,
+      allFramesPassed: result.allFramesPassed,
+    }
   }
 
   /** Tiến độ ráp và QC khung theo từng bộ cửa */
@@ -1450,6 +1554,16 @@ export class ProjectsService {
         targetId: id,
       },
     })
+
+    void this.notificationsService
+      ?.sendToRoles([UserRole.SHOP_OWNER], {
+        title: 'Cập nhật trạng thái dự án',
+        content: `Dự án ${project.code} đã chuyển trạng thái sang ${nextStatus}.`,
+        type: NotificationType.STATUS_CHANGED,
+        referenceType: 'Project',
+        referenceId: id,
+      })
+      .catch(() => undefined)
 
     return updated
   }

@@ -5,7 +5,7 @@ import { NotificationsController } from './notifications.controller'
 import { NotificationsService } from './notifications.service'
 import { NotificationsGateway } from './notifications.gateway'
 import { Notification, NotificationSchema } from './schemas/notification.schema'
-import { PrismaModule } from 'src/database/prisma.module'
+import { PrismaModule } from '../../database/prisma.module'
 
 @Module({
   imports: [

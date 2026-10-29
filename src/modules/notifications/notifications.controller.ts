@@ -3,10 +3,10 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagg
 import { NotificationsService } from './notifications.service'
 import { QueryNotificationDto } from './dto/query-notification.dto'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
-import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard'
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 
-@ApiTags('notifications')
-@ApiBearerAuth()
+@ApiTags('Thông báo (Notifications)')
+@ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard)
 @Controller('notifications')
 export class NotificationsController {
