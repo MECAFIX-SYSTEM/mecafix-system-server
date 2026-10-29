@@ -112,6 +112,12 @@ enum GlassOrderStatus {
   DELIVERED // Kính đã giao về xưởng
 }
 
+enum QcItemStatus {
+  PENDING // Chưa kiểm
+  PASSED // QC đạt
+  REJECTED // QC lỗi, chờ làm lại
+}
+
 model User {
   id           String   @id @default(uuid())
   phone        String   @unique
@@ -247,6 +253,11 @@ model Door {
   sashWidth  Decimal @default(0) @db.Decimal(8, 2) // mm cánh ngang (0 = vách Fix, không có cánh)
   sashHeight Decimal @default(0) @db.Decimal(8, 2) // mm cánh cao (0 = vách Fix, không có cánh)
 
+  frameQcStatus      QcItemStatus @default(PENDING)
+  frameQcCheckedAt   DateTime?
+  frameQcCheckedById String?
+  frameQcFailReason  String?      @db.Text
+
   createdAt DateTime @default(now())
 
   // Relations
@@ -271,7 +282,9 @@ model QcTicket {
   checkItems     Json // { "cornerSeamOk": true, "nivoLevelOk": false, "siliconeOk": true }
   evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
   createdAt      DateTime @default(now())
+  cutItemId      String?
 
+  @@index([cutItemId])
   @@index([projectId])
   @@index([inspectorId])
 }
@@ -324,13 +337,28 @@ model DoorCutItem {
   cutAngleRight     Int     @default(45)
   quantity          Int // Số lượng thanh cần cắt
 
-  // --- TRẠNG THÁI TƯƠNG TÁC TRÊN ĐIỆN THOẠI CỦA THỢ ---
-  isCut       Boolean @default(false) // Thợ cắt tick sau khi cắt & ghi bút lông xong
-  isAssembled Boolean @default(false) // Thợ lắp tick sau khi đã bấm góc/ráp xong
+  // --- Thợ cắt ---
+  isCut       Boolean   @default(false)
+  cutAt       DateTime?
+  cutById     String? // User.id (thợ cắt, từ JWT)
+  reworkCount Int       @default(0) // số lần bị QC trả về cắt lại
+
+  // --- QC duyệt cắt từng thanh ---
+  qcStatus      QcItemStatus @default(PENDING)
+  qcCheckedAt   DateTime?
+  qcCheckedById String?
+  qcFailReason  String?      @db.Text // lý do lần lỗi gần nhất (lịch sử đầy đủ nằm ở QcTicket)
+
+  // --- Thợ lắp ---
+  isAssembled   Boolean   @default(false)
+  assembledAt   DateTime?
+  assembledById String?
 
   createdAt DateTime @default(now())
 
-  @@index([projectId])
+  @@index([projectId, isCut])
+  @@index([projectId, qcStatus])
+  @@index([projectId, isAssembled])
   @@index([doorId])
   @@index([autoDoorLabel])
 }
