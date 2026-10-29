@@ -1,20 +1,26 @@
 /**
- * cutlist.controller.ts - API CẮT NHÔM
+ * cutlist.controller.ts - API CẮT NHÔM + CẮT / QC / RÁP TỪNG THANH
  *
- * Luồng mới:
- *   1. Dự án QUOTED: thợ cắt được giao dự án kiểm tra cây nhôm, loại nào hỏng thì gọt bỏ và nhập
- *      số mm qua PATCH .../:ruleId/trim (theo từng loại cây). Cây không hỏng thì bỏ qua.
- *   1b. Mỗi loại cây thợ cắt đều phải gọi PATCH .../:ruleId/trim (cây tốt nhập trimMm = 0) để được ghi là đã kiểm tra. GET .../inspection xem tình trạng.
- *   2. Chủ xưởng xem bản xem trước (đã trừ phần hỏng) rồi chốt qua POST .../confirm-production.
- *      Dự án đã giao thợ cắt mà thợ chưa kiểm tra xong thì không chốt được.
+ * Đường dẫn gốc: /api/v1/projects/:projectId/cut-list
  *
- * Đường dẫn gốc: /api/v1/projects/:projectId/cut-list (prefix api/v1 đặt ở main.ts)
- *   POST  .../confirm-production Chốt sản xuất: tối ưu + QUOTED -> PRODUCTION_CONFIRMED (SHOP_OWNER)
- *   POST  .../rebuild            Đưa dự án đã chốt về QUOTED để chỉnh lại: PRODUCTION_CONFIRMED -> QUOTED (SHOP_OWNER)
- *   GET   .../inspection       Tình trạng kiểm tra cây nhôm    (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   GET   ...                  Danh sách loại cây cần cắt      (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
- *   GET   .../:ruleId          Chi tiết sơ đồ cắt 1 loại cây   (SHOP_OWNER: từ QUOTED trở đi; WORKSHOP_FABRICATOR, QC_INSPECTOR: chỉ khi PRODUCTION_CONFIRMED)
- *   PATCH .../:ruleId/trim     Thợ cắt nhập phần hỏng của 1 loại cây (chỉ QUOTED)
+ * QUOTED:
+ *   PATCH :ruleId/trim            Thợ cắt kiểm cây, nhập phần hỏng       (WORKSHOP_FABRICATOR)
+ *   PATCH :ruleId/settings        Chủ xưởng chỉnh lưỡi cưa / số dư        (SHOP_OWNER)
+ *   POST  reset-settings          Reset về mặc định                       (SHOP_OWNER)
+ *   GET   inspection              Tình trạng kiểm tra cây nhôm            (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
+ *   POST  confirm-production      Chốt sản xuất                           (SHOP_OWNER)
+ * PRODUCTION_CONFIRMED:
+ *   POST  rebuild                 Đưa về QUOTED (chưa cắt thanh nào)       (SHOP_OWNER)
+ *   GET   items                   Danh sách từng thanh (itemId)           (WORKSHOP_FABRICATOR, QC_INSPECTOR, SHOP_OWNER)
+ *   PATCH :itemId/cut-status      Thợ cắt đánh dấu 1 thanh đã cắt         (WORKSHOP_FABRICATOR)
+ *   POST  items/bulk-cut-status   Thợ cắt đánh dấu nhiều thanh            (WORKSHOP_FABRICATOR)
+ *   PATCH items/:itemId/qc        QC 1 thanh                              (QC_INSPECTOR)
+ *   POST  items/bulk-qc-pass      QC đạt nhiều thanh                      (QC_INSPECTOR)
+ * MANUFACTURING:
+ *   GET   ready-for-assembly      Thanh theo từng bộ cửa để ráp           (ON_SITE_INSTALLER, SHOP_OWNER, QC_INSPECTOR)
+ *   PATCH doors/:doorId/assembled Thợ lắp báo ráp xong 1 bộ cửa           (ON_SITE_INSTALLER)
+ *
+ * LƯU Ý THỨ TỰ KHAI BÁO: các route tĩnh (items, inspection, ready-for-assembly) phải đứng TRƯỚC `@Get(':ruleId')`.
  */
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Type, UseGuards } from '@nestjs/common'
 import {
@@ -33,6 +39,8 @@ import { User, UserRole } from '@prisma/client'
 import { CutListService } from './cutlist.service'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
 import { MarkCutItemCompleteDto } from './dto/mark-cut-item-complete.dto'
+import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
+import { QcCutItemDto } from './dto/qc-cut-item.dto'
 
 import { CutListPlanDetailEnvelopeDto, CutListPlanListEnvelopeDto } from './dto/cut-list-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -46,6 +54,8 @@ import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 // ---------------------------------------------------------------------------
 const SAMPLE_PROJECT_ID = 'f0e1d2c3-b4a5-6978-8695-a4b3c2d1e0f9'
 const SAMPLE_RULE_ID = 'b2c3d4e5-f6a7-8b9c-0d1e-2f3a4b5c6d7e'
+const SAMPLE_ITEM_ID = 'aa10c5fd-42db-4a12-b110-a9af887c1006'
+const SAMPLE_DOOR_ID = 'd6ff18a2-50d5-4176-82d2-64122744ca6f'
 const SAMPLE_TIME = '2026-10-20T08:30:00.000Z'
 const BASE_PATH = `/api/v1/projects/${SAMPLE_PROJECT_ID}/cut-list`
 
@@ -183,7 +193,7 @@ const SAMPLE_PREVIEW_TRIMMED = {
   ...SAMPLE_PLAN,
   id: null,
   isPreview: true,
-  isTrimInspected: true, // sau khi gọi /trim, loại cây này luôn được server đánh dấu đã kiểm tra
+  isTrimInspected: true,
   trimMm: 50,
   createdAt: null,
   updatedAt: null,
@@ -228,7 +238,7 @@ export class CutListController {
 Bước chốt đơn của chủ xưởng. Hệ thống làm **3 việc trong 1 transaction** (lỗi ở bất kỳ bước nào thì không có gì bị đổi):
 1. Gom chi tiết cắt (\`DoorCutItem\`) của dự án, chạy thuật toán tối ưu **riêng cho từng loại cây** và lưu sơ đồ cắt.
    Phần hỏng/méo (\`trimMm\`) mà **thợ cắt đã nhập khi dự án còn QUOTED** được trừ vào chiều dài từng loại cây tương ứng.
-   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra thì không chốt được.
+   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra thì không chốt được (kiểm tra trước khi chạy tối ưu).
 2. Đổi trạng thái dự án \`QUOTED\` → \`PRODUCTION_CONFIRMED\`.
 3. Ghi \`AuditLog\` (\`CONFIRM_PRODUCTION\`).
 
@@ -252,7 +262,7 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
 \`{ success: true, data: [...] }\`: danh sách loại cây cần cắt, **cùng cấu trúc và thứ tự** với \`GET /projects/{projectId}/cut-list\`
 (cửa đi → cửa sổ → ô fix, khung bao trước cánh sau). FE có thể dùng luôn, không cần gọi lại GET.
 
-> Trước khi chốt, \`GET /cut-list\` đã cho xem trước kết quả (\`isPreview = true\`). Sau khi chốt, kết quả giống hệt nhưng được lưu (\`isPreview = false\`).
+> Sau khi chốt, thợ cắt lấy từng thanh qua \`GET /cut-list/items\`.
 > Chỉ gọi được **1 lần** cho mỗi dự án vì sau đó trạng thái không còn là \`QUOTED\`. Gọi lần 2 trả 400.
     `,
   })
@@ -265,7 +275,7 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
   @ApiResponse({
     status: 400,
     description:
-      'UUID sai, dự án không ở trạng thái QUOTED, dự án chưa có chi tiết cắt nhôm, hoặc có thanh dài hơn cây nhôm.',
+      'UUID sai, dự án không ở trạng thái QUOTED, chưa giao thợ cắt / thợ cắt chưa kiểm xong cây, dự án chưa có chi tiết cắt nhôm, hoặc có thanh dài hơn cây nhôm.',
     schema: errorSchema(
       400,
       'Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED',
@@ -367,7 +377,9 @@ Khác với \`POST /cut-list/reset-settings\`: API đó chỉ dùng khi dự án
     description: `
 Sơ đồ cắt được hệ thống **tự tạo khi chốt đơn** (QUOTED → PRODUCTION_CONFIRMED).
 API này trả danh sách loại cây (khung bao, cánh...) cần cắt, **không kèm** \`cuttingPatterns\` cho nhẹ.
-Lấy \`ruleId\` từ đây để gọi API chi tiết hoặc API nhập phần hỏng.
+Lấy \`ruleId\` từ đây để gọi API chi tiết hoặc API nhập phần hỏng. **Thợ cắt chỉ xem được dự án được giao** (không thì 403).
+
+> Muốn lấy **từng thanh** (itemId) để đánh dấu đã cắt thì dùng \`GET /cut-list/items\`.
 
 ### Thứ tự trong danh sách (FE KHÔNG cần tự sắp xếp, cứ render theo thứ tự trả về)
 1. **Loại cửa**: cửa đi (\`CASEMENT_DOOR\`) → cửa sổ (\`CASEMENT_WINDOW\`) → ô fix (\`FIXED_WINDOW\`)
@@ -418,7 +430,8 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     schema: errorSchema(400, 'Validation failed (uuid is expected)', '/api/v1/projects/abc/cut-list'),
   })
   @ApiForbiddenResponse({
-    description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
+    description:
+      'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR; hoặc thợ cắt không được giao dự án này',
     schema: errorSchema(403, FORBIDDEN_MESSAGE, BASE_PATH),
   })
   @ApiResponse({
@@ -426,32 +439,205 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     description: PROJECT_NOT_FOUND,
     schema: errorSchema(404, PROJECT_NOT_FOUND, BASE_PATH),
   })
-  findByProject(@Param('projectId', ParseUUIDPipe) projectId: string) {
-    return this.cutListService.findByProject(projectId)
+  findByProject(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.findByProject(projectId, user.id, user.role)
   }
 
-  @Get('ready-for-assembly')
-  @Roles(UserRole.ON_SITE_INSTALLER, UserRole.SHOP_OWNER)
+  // -------------------------------------------------------------------------
+  // GET /projects/:projectId/cut-list/items  -  Danh sách từng thanh (itemId)  [MỚI]
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Get('items')
+  @Roles(UserRole.WORKSHOP_FABRICATOR, UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[THỢ LẮP / CHỦ XƯỞNG] Lấy các thanh nhôm đã cắt để ráp theo từng bộ cửa',
-    description:
-      'Chỉ trả các DoorCutItem có isCut=true. Mỗi item gồm mã viết trên thanh (pieceLabel), vị trí, chiều dài, góc cắt, số lượng và thông tin bộ cửa. Thợ lắp chỉ xem được project được phân công; chủ xưởng được xem mọi project.',
+    summary: '[THỢ CẮT / QC / CHỦ XƯỞNG] Danh sách từng thanh cần cắt kèm itemId, trạng thái cắt và QC',
+    description: `
+Trả các dòng \`DoorCutItem\` của dự án đã chốt sản xuất (từ \`PRODUCTION_CONFIRMED\` trở đi). Thợ cắt chỉ xem được dự án được giao.
+
+- **Thợ cắt**: lấy \`itemId\` ở đây để gọi \`PATCH /cut-list/{itemId}/cut-status\` hoặc \`POST /cut-list/items/bulk-cut-status\`.
+  Dòng có \`qcStatus = REJECTED\` là thanh QC trả về (xem \`qcFailReason\`, \`reworkCount\`), cần cắt lại.
+- **QC**: dòng \`isCut = true\` và \`qcStatus = PENDING\` là thanh chờ kiểm. Duyệt qua \`PATCH /cut-list/items/{itemId}/qc\` hoặc \`POST /cut-list/items/bulk-qc-pass\`.
+- \`pieceLabel\` là mã viết bút lông lên thanh; một dòng có thể đại diện nhiều thanh cùng mã (\`quantity\`).
+- \`summary.allCutQcPassed = true\` khi mọi dòng đã cắt và QC đạt: lúc đó QC gọi \`POST /projects/{id}/qc/cutting\` để chuyển \`MANUFACTURING\`.
+    `,
   })
-  @ApiResponse({ status: 200, description: 'Danh sách thanh nhôm đã cắt, kèm thông tin cửa và vị trí lắp ráp' })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiResponse({
+    status: 200,
+    description: 'Danh sách dòng thanh kèm tổng hợp tiến độ cắt / QC',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          project: { id: SAMPLE_PROJECT_ID, code: 'PRJ-2026-001', status: 'PRODUCTION_CONFIRMED' },
+          summary: {
+            totalLines: 24,
+            cutLines: 10,
+            readyForQcLines: 8,
+            qcPassedLines: 2,
+            qcRejectedLines: 1,
+            allCutQcPassed: false,
+          },
+          items: [
+            {
+              id: SAMPLE_ITEM_ID,
+              doorId: SAMPLE_DOOR_ID,
+              autoDoorLabel: 'D01',
+              pieceLabel: 'D01-KBĐ',
+              componentPosition: null,
+              partName: 'Khung bao đứng',
+              profileCode: 'C3328',
+              profileName: 'Khung bao cửa đi',
+              cutLengthMm: 2155,
+              cutAngleLeft: 45,
+              cutAngleRight: 90,
+              quantity: 2,
+              isCut: true,
+              cutAt: SAMPLE_TIME,
+              reworkCount: 0,
+              qcStatus: 'PENDING',
+              qcFailReason: null,
+              isAssembled: false,
+            },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án chưa chốt sản xuất (chưa có danh sách thanh)',
+    schema: errorSchema(400, 'Dự án chưa chốt sản xuất, chưa có danh sách thanh cắt', `${BASE_PATH}/items`),
+  })
+  @ApiForbiddenResponse({
+    description: 'Thợ cắt không được giao dự án này, hoặc sai role',
+    schema: errorSchema(403, NOT_ASSIGNED_MESSAGE, `${BASE_PATH}/items`),
+  })
+  @ApiResponse({
+    status: 404,
+    description: PROJECT_NOT_FOUND,
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/items`),
+  })
+  listCutItems(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.listCutItems(projectId, user.id, user.role)
+  }
+
+  // -------------------------------------------------------------------------
+  // GET /projects/:projectId/cut-list/ready-for-assembly  -  Thợ lắp lấy thanh theo bộ cửa
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Get('ready-for-assembly')
+  @Roles(UserRole.ON_SITE_INSTALLER, UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[THỢ LẮP / CHỦ XƯỞNG / QC] Lấy các thanh nhôm đã cắt để ráp, gom theo từng bộ cửa',
+    description: `
+Chỉ dùng khi dự án ở \`MANUFACTURING\`, \`READY_TO_SHIP\` hoặc \`INSTALLING\`. Thợ lắp chỉ xem được dự án được giao.
+
+Response gom theo **bộ cửa** (\`doors[]\`), mỗi bộ có:
+- Thông tin bộ cửa: \`doorCode\`, \`doorType\`, \`openingDirection\`, phủ bì, \`frameQcStatus\` (\`PENDING\` | \`PASSED\` | \`REJECTED\`), \`frameQcFailReason\` (lý do QC trả về, nếu có).
+- \`items[]\`: các thanh của bộ đó với \`pieceLabel\` (mã viết trên thanh), \`partName\`, \`profileCode\`, \`cutLengthMm\`, góc cắt, \`quantity\`, \`isAssembled\`.
+- \`isAssembled = true\` khi mọi dòng thanh của bộ đã được báo ráp xong.
+
+Ráp xong một bộ thì gọi \`PATCH /cut-list/doors/{doorId}/assembled\`. Bộ \`frameQcStatus = REJECTED\` là bộ QC trả về, sửa rồi báo ráp lại.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiResponse({ status: 200, description: 'Danh sách bộ cửa kèm các thanh đã cắt để ráp' })
+  @ApiResponse({ status: 400, description: 'Dự án chưa ở giai đoạn lắp ráp' })
+  @ApiForbiddenResponse({ description: 'Thợ lắp không được giao dự án này' })
+  @ApiResponse({ status: 404, description: PROJECT_NOT_FOUND })
   async getCutItemsForAssembly(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
     return this.cutListService.getCutItemsForAssembly(projectId, user.id, user.role)
   }
 
+  // -------------------------------------------------------------------------
+  // POST /projects/:projectId/cut-list/items/bulk-cut-status  -  Thợ cắt đánh dấu nhiều thanh  [MỚI]
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Post('items/bulk-cut-status')
+  @Roles(UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: '[THỢ CẮT] Đánh dấu NHIỀU dòng thanh đã cắt xong trong 1 lần gọi',
+    description:
+      'Giống PATCH /cut-list/{itemId}/cut-status nhưng nhận danh sách itemIds (tối đa 500). Chỉ thợ cắt được giao dự án, dự án phải ở PRODUCTION_CONFIRMED. Dòng đã isCut = true được bỏ qua. Mọi itemId phải thuộc dự án, nếu không trả 400 và không đổi gì.',
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiBody({ type: BulkItemIdsDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã cập nhật',
+    schema: {
+      example: {
+        success: true,
+        data: { message: 'Đã cập nhật trạng thái cắt', updatedLines: 8, alreadyCutLines: 2, remainingUncutLines: 14 },
+      },
+    },
+  })
+  @ApiResponse({ status: 400, description: 'Dự án không ở PRODUCTION_CONFIRMED hoặc itemId không thuộc dự án' })
+  @ApiForbiddenResponse({ description: 'Thợ cắt không được giao dự án này' })
+  bulkMarkCut(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: BulkItemIdsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.bulkMarkCutItems(projectId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // POST /projects/:projectId/cut-list/items/bulk-qc-pass  -  QC đạt nhiều thanh  [MỚI]
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Post('items/bulk-qc-pass')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Duyệt ĐẠT nhiều dòng thanh đã cắt trong 1 lần gọi',
+    description:
+      'Chỉ cho các dòng thợ cắt đã đánh dấu isCut = true; dự án phải ở PRODUCTION_CONFIRMED. Thanh lỗi thì dùng PATCH /cut-list/items/{itemId}/qc (bắt buộc lý do + ảnh). Ghi 1 biên bản QC tổng. Khi allCutQcPassed = true, gọi POST /projects/{id}/qc/cutting để chuyển MANUFACTURING.',
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiBody({ type: BulkItemIdsDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã duyệt đạt',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'Đã duyệt đạt 8 dòng thanh',
+          passedLines: 8,
+          qcTicketId: 'ticket-uuid',
+          remainingNotPassedLines: 4,
+          allCutQcPassed: false,
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án không ở PRODUCTION_CONFIRMED, itemId không thuộc dự án hoặc có thanh chưa cắt',
+  })
+  bulkQcPass(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: BulkItemIdsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.bulkQcPassCutItems(projectId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // PATCH /projects/:projectId/cut-list/:itemId/cut-status  -  Thợ cắt đánh dấu 1 thanh đã cắt
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
   @Patch(':itemId/cut-status')
   @Roles(UserRole.WORKSHOP_FABRICATOR)
   @ApiOperation({
     summary: '[THỢ CẮT] Đánh dấu một mã thanh đã cắt xong',
     description:
-      'Chỉ thợ cắt được phân công mới cập nhật được. Một DoorCutItem có thể đại diện nhiều thanh cùng pieceLabel; isCut=true đánh dấu toàn bộ quantity của dòng đó đã cắt. Chỉ cho đánh dấu hoàn tất, không hỗ trợ bỏ trạng thái.',
+      'Chỉ thợ cắt được phân công mới cập nhật được, khi dự án ở PRODUCTION_CONFIRMED. itemId lấy từ GET /cut-list/items. Một DoorCutItem có thể đại diện nhiều thanh cùng pieceLabel; isCut=true đánh dấu toàn bộ quantity của dòng đó đã cắt (ghi cutAt, cutById). Thanh từng bị QC trả về: cắt lại xong thì qcStatus về PENDING để QC kiểm lại. Chỉ cho đánh dấu hoàn tất, không hỗ trợ bỏ trạng thái.',
   })
   @ApiBody({ type: MarkCutItemCompleteDto, examples: { completed: { value: { isCut: true } } } })
   @ApiResponse({ status: 200, description: 'Đã đánh dấu thanh/dòng thanh cắt xong' })
-  @ApiResponse({ status: 400, description: 'Project chưa ở giai đoạn sản xuất hoặc isCut không phải true' })
+  @ApiResponse({ status: 400, description: 'Project không ở PRODUCTION_CONFIRMED hoặc isCut không phải true' })
   @ApiResponse({ status: 403, description: 'Thợ cắt không được phân công project' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy project hoặc item' })
   async markCutItemComplete(
@@ -464,6 +650,114 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
   }
 
   // -------------------------------------------------------------------------
+  // PATCH /projects/:projectId/cut-list/items/:itemId/qc  -  QC 1 thanh  [MỚI]
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Patch('items/:itemId/qc')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Duyệt từng dòng thanh đã cắt (đạt / lỗi kèm ảnh minh chứng)',
+    description: `
+QC đối chiếu thực tế bằng thước với \`cutLengthMm\` / góc cắt của dòng thanh. Dự án phải ở \`PRODUCTION_CONFIRMED\`; dòng phải đã được thợ cắt đánh dấu \`isCut = true\`.
+
+- **Đạt** (\`isPassed = true\`): \`qcStatus = PASSED\`.
+- **Lỗi** (\`isPassed = false\`): bắt buộc \`failReason\` + \`evidenceKeys\` (ảnh upload trước bằng \`POST /projects/{id}/qc/evidence?category=cutting\`). Dòng chuyển \`qcStatus = REJECTED\`, \`isCut = false\`, \`reworkCount + 1\` để thợ cắt cắt lại; cắt lại xong thợ cắt đánh dấu lại, dòng về \`PENDING\` chờ QC kiểm lại.
+
+Mỗi lần ghi 1 biên bản QC (\`QcTicket\`, \`stage = CUTTING_INSPECTION\`, \`cutItemId\`). Response có \`allCutQcPassed\`; khi \`true\` thì gọi \`POST /projects/{id}/qc/cutting\` để chuyển \`MANUFACTURING\`.
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiParam({ name: 'itemId', description: 'ID dòng thanh (DoorCutItem.id), lấy từ GET /cut-list/items' })
+  @ApiBody({
+    type: QcCutItemDto,
+    examples: {
+      passed: { summary: 'Thanh đạt', value: { isPassed: true } },
+      failed: {
+        summary: 'Thanh lỗi',
+        value: {
+          isPassed: false,
+          failReason: 'Thanh D01-KBĐ dài hơn cut-list 5 mm',
+          evidenceKeys: ['projects/project-uuid/qc/cutting/image-uuid.jpg'],
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã ghi nhận QC thanh',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'Thanh D01-KBĐ đạt',
+          itemId: SAMPLE_ITEM_ID,
+          qcStatus: 'PASSED',
+          qcTicketId: 'ticket-uuid',
+          remainingNotPassedLines: 5,
+          allCutQcPassed: false,
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án không ở PRODUCTION_CONFIRMED, thanh chưa cắt, thiếu lý do/ảnh hoặc ảnh không thuộc project',
+  })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy dự án hoặc thanh' })
+  @ApiResponse({ status: 409, description: 'Thanh vừa bị thay đổi' })
+  qcCutItem(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() dto: QcCutItemDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.qcCutItem(projectId, itemId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // PATCH /projects/:projectId/cut-list/doors/:doorId/assembled  -  Thợ lắp báo ráp xong 1 bộ cửa  [MỚI]
+  // -------------------------------------------------------------------------
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Patch('doors/:doorId/assembled')
+  @Roles(UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[THỢ LẮP] Báo đã ráp xong khung của một bộ cửa (chờ QC khung)',
+    description:
+      'Chỉ thợ lắp được giao dự án, dự án ở MANUFACTURING. Mọi dòng thanh của bộ cửa phải đã cắt và QC đạt. Đánh dấu isAssembled = true cho cả bộ (ghi assembledAt, assembledById). Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại. Bộ đã QC khung đạt không ráp lại được. doorId lấy từ GET /cut-list/ready-for-assembly.',
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiParam({ name: 'doorId', description: 'ID bộ cửa (UUID), lấy từ GET /cut-list/ready-for-assembly' })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã đánh dấu ráp xong',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'Đã đánh dấu ráp xong bộ cửa D1, chờ QC khung',
+          doorId: SAMPLE_DOOR_ID,
+          doorCode: 'D1',
+          assembledLines: 5,
+          frameQcStatus: 'PENDING',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Dự án không ở MANUFACTURING, bộ cửa còn thanh chưa cắt/QC đạt hoặc đã QC khung đạt',
+  })
+  @ApiForbiddenResponse({ description: 'Thợ lắp không được giao dự án này' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy dự án hoặc bộ cửa' })
+  markDoorAssembled(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('doorId', ParseUUIDPipe) doorId: string,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.markDoorAssembled(projectId, doorId, user.id)
+  }
+
+  // -------------------------------------------------------------------------
   // GET /projects/:projectId/cut-list/inspection  -  Tình trạng kiểm tra cây nhôm của thợ cắt
   // -------------------------------------------------------------------------
   @Get('inspection')
@@ -472,7 +766,7 @@ Trả \`data = []\` (vẫn là 200, **không phải 404**) khi dự án chưa c�
     summary: '[CHỦ XƯỞNG / THỢ CẮT / QC] Xem thợ cắt đã kiểm tra cây nhôm chưa',
     description: `
 Trả tình trạng kiểm tra theo **từng loại cây**. Một loại cây được xem là **đã kiểm tra** khi thợ cắt đã nhập
-phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây tốt (nhập \`trimMm = 0\`).
+phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây tốt (nhập \`trimMm = 0\`). Thợ cắt chỉ xem được dự án được giao.
 
 - \`completed\`: \`true\` khi mọi loại cây đều đã kiểm tra. Chủ xưởng nhìn cờ này trước khi bấm chốt sản xuất.
 - \`pendingProfiles\`: các loại cây còn chưa kiểm tra.
@@ -529,7 +823,8 @@ phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây
     },
   })
   @ApiForbiddenResponse({
-    description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
+    description:
+      'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR; hoặc thợ cắt không được giao dự án này',
     schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/inspection`),
   })
   @ApiResponse({
@@ -537,8 +832,8 @@ phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây
     description: PROJECT_NOT_FOUND,
     schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/inspection`),
   })
-  getInspection(@Param('projectId', ParseUUIDPipe) projectId: string) {
-    return this.cutListService.getInspection(projectId)
+  getInspection(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.getInspection(projectId, user.id, user.role)
   }
 
   // -------------------------------------------------------------------------
@@ -552,14 +847,14 @@ phần hỏng (\`trimMm\`) qua \`PATCH /cut-list/{ruleId}/trim\`, kể cả cây
 Thợ đứng máy cắt dùng API này để xem cây nào cắt những thanh nào. QC dùng để đối chiếu thanh đã cắt với sơ đồ.
 
 ### Quyền xem theo trạng thái dự án
-| Trạng thái | SHOP_OWNER | WORKSHOP_FABRICATOR / QC_INSPECTOR |
+| Trạng thái | SHOP_OWNER | WORKSHOP_FABRICATOR (được giao) / QC_INSPECTOR |
 |---|---|---|
 | \`SURVEYING\` | 400 | 400 |
 | \`QUOTED\` | Xem được, trả **bản xem trước** (\`isPreview = true\`, \`id = null\`) | 400 |
 | \`PRODUCTION_CONFIRMED\` | Xem được (sơ đồ đã lưu) | Xem được |
 | \`MANUFACTURING\` trở đi | Xem được (sơ đồ đã lưu) | 400 |
 
-> Thợ cắt và QC **chỉ** xem được chi tiết khi dự án đang \`PRODUCTION_CONFIRMED\`. Ở các trạng thái khác chỉ dùng được \`GET /cut-list\` (danh sách).
+> Thợ cắt và QC **chỉ** xem được chi tiết khi dự án đang \`PRODUCTION_CONFIRMED\`. Thợ cắt không được giao dự án trả 403.
 
 ### Response 200
 \`{ success: true, data: {...} }\`. Gồm các field như API danh sách (\`profileCode\`, \`doorType\`, \`role\`,
@@ -601,7 +896,8 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
     ),
   })
   @ApiForbiddenResponse({
-    description: 'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR',
+    description:
+      'Tài khoản không phải SHOP_OWNER, WORKSHOP_FABRICATOR hoặc QC_INSPECTOR; hoặc thợ cắt không được giao dự án này',
     schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/${SAMPLE_RULE_ID}`),
   })
   @ApiResponse({
@@ -614,7 +910,7 @@ Mỗi phần tử là **1 cây nhôm nguyên**, thợ lấy lần lượt từ \
     @Param('ruleId', ParseUUIDPipe) ruleId: string,
     @CurrentUser() user: User,
   ) {
-    return this.cutListService.findOne(projectId, ruleId, user.role)
+    return this.cutListService.findOne(projectId, ruleId, user.id, user.role)
   }
 
   // -------------------------------------------------------------------------
@@ -644,8 +940,7 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **tr
 | Trạng thái | Hành vi |
 |---|---|
 | \`QUOTED\` | Lưu số \`trimMm\` của loại cây (chưa có sơ đồ chính thức). Trả **bản xem trước** mới (\`isPreview = true\`). Khi chủ xưởng chốt, hệ thống dùng số này để tối ưu. |
-| \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\` | Không cho cập nhật trim; trả 400. Giá trị đã nhập khi QUOTED tiếp tục được dùng cho sơ đồ. |
-| Trạng thái khác | Trả 400. |
+| Trạng thái khác | Trả 400. Giá trị đã nhập khi QUOTED tiếp tục được dùng cho sơ đồ. |
 
 ### Điều kiện
 - Tài khoản role \`WORKSHOP_FABRICATOR\` và **được chủ xưởng giao dự án này** (\`assign-fabricator\`). Không được giao trả 403.
@@ -653,7 +948,7 @@ Hệ thống lấy **chiều dài chuẩn** (\`standardLengthMm\`, VD 5800) **tr
 
 ### Đánh dấu đã kiểm tra (server tự làm)
 Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`ProjectProfileTrim\`: \`isInspected = true\`, \`inspectedAt\` (thời điểm gọi) và \`inspectorId\` (lấy từ JWT) cho loại cây này,
-**kể cả khi \`trimMm = 0\`** (cây tốt). Áp dụng cho cả dự án \`QUOTED\` lẫn \`PRODUCTION_CONFIRMED\` / \`MANUFACTURING\`.
+**kể cả khi \`trimMm = 0\`** (cây tốt).
 - **FE KHÔNG gửi \`isInspected\`**: body chỉ nhận \`trimMm\` và \`note\`, gửi field lạ trả 400.
 - Kết quả hiện ở response với tên **\`isTrimInspected = true\`** (cột DB tên \`isInspected\`; \`GET /cut-list/inspection\` trả \`isInspected\` cho từng loại cây).
 - Chủ xưởng chỉ chốt sản xuất được khi mọi loại cây đều đã được đánh dấu như vậy (\`GET /cut-list/inspection\` trả \`completed = true\`).
@@ -673,8 +968,7 @@ Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`Project
   })
   @ApiResponse({
     status: 200,
-    description:
-      'Đã chạy lại. Dự án QUOTED trả bản xem trước mới của loại cây (isPreview = true); dự án đã chốt trả sơ đồ đã lưu.',
+    description: 'Đã chạy lại. Trả bản xem trước mới của loại cây (isPreview = true).',
     schema: successSchema(CutListPlanDetailEnvelopeDto, { success: true, data: SAMPLE_PREVIEW_TRIMMED }),
   })
   @ApiResponse({
@@ -693,16 +987,15 @@ Mỗi lần gọi thành công, hệ thống **tự động** ghi vào \`Project
   })
   @ApiResponse({
     status: 404,
-    description: 'Không tìm thấy dự án, hoặc loại cây này không nằm trong danh sách cây cần cắt / chưa có sơ đồ cắt',
+    description: 'Không tìm thấy dự án, hoặc loại cây này không nằm trong danh sách cây cần cắt',
     schema: errorSchema(404, PLAN_NOT_FOUND, `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`),
   })
   @ApiResponse({
     status: 409,
-    description:
-      'Loại cây này đã có thanh được cắt nên không thể chạy lại sơ đồ, hoặc dự án vừa được chủ xưởng chốt sản xuất',
+    description: 'Dự án vừa được chủ xưởng chốt sản xuất',
     schema: errorSchema(
       409,
-      'Loại cây này đã có thanh được cắt, không thể chạy lại sơ đồ',
+      'Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại',
       `${BASE_PATH}/${SAMPLE_RULE_ID}/trim`,
     ),
   })
