@@ -21,8 +21,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  forwardRef,
 } from '@nestjs/common'
 import {
   CutOptimizationStrategy,
@@ -43,6 +46,7 @@ import { QcCutItemDto } from './dto/qc-cut-item.dto'
 import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
+import { NotificationsService } from '../notifications/notifications.service'
 
 import { buildCutItems } from './cut-item-builder'
 
@@ -136,6 +140,9 @@ export class CutListService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly evidenceStorage: QcEvidenceStorageService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   /** Báo 404 nếu dự án không tồn tại, ngược lại trả trạng thái dự án (chỉ lấy cột status cho nhẹ) */
@@ -368,10 +375,13 @@ export class CutListService {
 
   /** Chốt đơn sản xuất: bóc tách + tối ưu + QUOTED -> PRODUCTION_CONFIRMED + AuditLog, trong 1 transaction. */
   async confirmProduction(projectId: string, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    let assignedFabricatorId: string | null = null
+    let projectCode: string | null = null
+
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id: projectId },
-        select: { status: true, assignedFabricatorId: true },
+        select: { code: true, status: true, assignedFabricatorId: true },
       })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
       if (project.status !== ProjectStatus.QUOTED) {
@@ -380,6 +390,9 @@ export class CutListService {
       if (!project.assignedFabricatorId) {
         throw new BadRequestException('Phải giao thợ cắt và thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
       }
+
+      assignedFabricatorId = project.assignedFabricatorId
+      projectCode = project.code
 
       // Kiểm tra thợ cắt đã kiểm xong cây nhôm TRƯỚC khi chạy tối ưu (tốn kém)
       const requiredRuleIds = [...new Set((await buildCutItems(tx, projectId)).map((item) => item.ruleId))]
@@ -441,6 +454,18 @@ export class CutListService {
         saved.map((r) => ({ ...r, isPreview: false })),
       )
     }, LONG_TX_OPTIONS)
+
+    if (projectCode) {
+      void this.notificationsService
+        ?.notifyCutListReady({
+          fabricatorId: assignedFabricatorId,
+          projectCode,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+
+    return result
   }
 
   /**
@@ -960,7 +985,7 @@ export class CutListService {
   private async loadQcCuttableProject(tx: Db, projectId: string) {
     const project = await tx.project.findUnique({
       where: { id: projectId },
-      select: { id: true, code: true, status: true },
+      select: { id: true, code: true, status: true, assignedFabricatorId: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
     if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
@@ -978,7 +1003,7 @@ export class CutListService {
 
   /** Thợ cắt đánh dấu hoàn tất một dòng DoorCutItem (toàn bộ quantity của mã thanh đó). */
   async markCutItemComplete(projectId: string, itemId: string, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await this.loadCuttableProject(tx, projectId, userId)
 
       const item = await tx.doorCutItem.findFirst({
@@ -1031,13 +1056,28 @@ export class CutListService {
           reworkCount: true,
         },
       })
-      return { message: 'Đã cập nhật trạng thái cắt', item: current }
+      const remainingUncut =
+        typeof tx.doorCutItem.count === 'function'
+          ? await tx.doorCutItem.count({ where: { projectId, isCut: false } })
+          : null
+      return {
+        message: 'Đã cập nhật trạng thái cắt',
+        item: current,
+        remainingUncut,
+        projectCode: project.code,
+      }
     })
+
+    if (result.remainingUncut === 0) {
+      void this.notificationsService?.notifyCuttingCompleted(result.projectCode, projectId).catch(() => undefined)
+    }
+
+    return { message: result.message, item: result.item }
   }
 
   /** Thợ cắt đánh dấu nhiều dòng thanh đã cắt xong trong 1 lần gọi */
   async bulkMarkCutItems(projectId: string, dto: BulkItemIdsDto, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await this.loadCuttableProject(tx, projectId, userId)
 
       const items = await tx.doorCutItem.findMany({
@@ -1081,8 +1121,20 @@ export class CutListService {
         updatedLines: todoIds.length,
         alreadyCutLines: items.length - todoIds.length,
         remainingUncutLines: remainingUncut,
+        projectCode: project.code,
       }
     })
+
+    if (result.remainingUncutLines === 0 && result.updatedLines > 0) {
+      void this.notificationsService?.notifyCuttingCompleted(result.projectCode, projectId).catch(() => undefined)
+    }
+
+    return {
+      message: result.message,
+      updatedLines: result.updatedLines,
+      alreadyCutLines: result.alreadyCutLines,
+      remainingUncutLines: result.remainingUncutLines,
+    }
   }
 
   // ===========================================================================
@@ -1098,8 +1150,8 @@ export class CutListService {
   async qcCutItem(projectId: string, itemId: string, dto: QcCutItemDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
 
-    return this.prisma.$transaction(async (tx) => {
-      await this.loadQcCuttableProject(tx, projectId)
+    const result = await this.prisma.$transaction(async (tx) => {
+      const project = await this.loadQcCuttableProject(tx, projectId)
 
       const item = await tx.doorCutItem.findFirst({ where: { id: itemId, projectId } })
       if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
@@ -1108,7 +1160,7 @@ export class CutListService {
       }
 
       const common = { qcCheckedAt: new Date(), qcCheckedById: inspectorId }
-      const result = await tx.doorCutItem.updateMany({
+      const updated = await tx.doorCutItem.updateMany({
         where: { id: itemId, projectId, isCut: true },
         data: dto.isPassed
           ? { ...common, qcStatus: QcItemStatus.PASSED, qcFailReason: null }
@@ -1122,7 +1174,7 @@ export class CutListService {
               reworkCount: { increment: 1 },
             },
       })
-      if (result.count !== 1) throw new ConflictException('Thanh vừa thay đổi, hãy tải lại và thử lại')
+      if (updated.count !== 1) throw new ConflictException('Thanh vừa thay đổi, hãy tải lại và thử lại')
 
       const ticket = await tx.qcTicket.create({
         data: {
@@ -1163,8 +1215,33 @@ export class CutListService {
         qcTicketId: ticket.id,
         remainingNotPassedLines: remaining,
         allCutQcPassed: remaining === 0,
+        projectCode: project.code,
+        assignedFabricatorId: project.assignedFabricatorId,
+        pieceLabel: item.pieceLabel,
       }
     })
+
+    if (!dto.isPassed) {
+      void this.notificationsService
+        ?.notifyCutItemRejected({
+          fabricatorId: result.assignedFabricatorId,
+          projectCode: result.projectCode,
+          pieceLabel: result.pieceLabel,
+          failReason: dto.failReason || 'Sai quy cách',
+          itemId,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: result.message,
+      itemId: result.itemId,
+      qcStatus: result.qcStatus,
+      qcTicketId: result.qcTicketId,
+      remainingNotPassedLines: result.remainingNotPassedLines,
+      allCutQcPassed: result.allCutQcPassed,
+    }
   }
 
   /** QC duyệt ĐẠT nhiều thanh cùng lúc (mọi thanh phải đã được thợ cắt đánh dấu cắt xong). Ghi 1 QcTicket tổng. */
@@ -1350,7 +1427,7 @@ export class CutListService {
    * Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại.
    */
   async markDoorAssembled(projectId: string, doorId: string, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id: projectId },
         select: { id: true, code: true, status: true, assignedInstallers: { select: { id: true } } },
@@ -1415,7 +1492,25 @@ export class CutListService {
         doorCode: door.code,
         assembledLines: updated.count,
         frameQcStatus: QcItemStatus.PENDING,
+        projectCode: project.code,
       }
     })
+
+    void this.notificationsService
+      ?.notifyDoorFrameAssembled({
+        projectCode: result.projectCode,
+        doorCode: result.doorCode,
+        doorId: result.doorId,
+        projectId,
+      })
+      .catch(() => undefined)
+
+    return {
+      message: result.message,
+      doorId: result.doorId,
+      doorCode: result.doorCode,
+      assembledLines: result.assembledLines,
+      frameQcStatus: result.frameQcStatus,
+    }
   }
 }

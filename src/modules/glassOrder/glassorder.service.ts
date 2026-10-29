@@ -1,8 +1,17 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+  forwardRef,
+} from '@nestjs/common'
 import { GlassOrderStatus, GlassType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PrismaService } from '../../database/prisma.service'
 import { UpdateDoorGlassQuantityDto } from './dto/update-quantity-glass.dto'
+import { NotificationsService } from '../notifications/notifications.service'
 
 const DOOR_SELECT = {
   id: true,
@@ -55,7 +64,12 @@ const itemKey = (doorId: string, position: string | null) => `${doorId}::${posit
 
 @Injectable()
 export class GlassService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // PUBLIC API
@@ -207,6 +221,10 @@ export class GlassService {
         },
       },
     })
+
+    if (outcome.isComplete) {
+      void this.notificationsService?.notifyGlassOrderConfirmed(project.code, projectId).catch(() => undefined)
+    }
 
     // Người gọi PATCH luôn là SHOP_OWNER nên xem đầy đủ, không lọc
     const view = await this.buildView(project)

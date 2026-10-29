@@ -25,6 +25,10 @@ export class TransformResponseInterceptor implements NestInterceptor {
       return obj.toNumber()
     }
 
+    if (obj && typeof obj === 'object' && typeof (obj as { toHexString?: unknown }).toHexString === 'function') {
+      return String(obj)
+    }
+
     if (Array.isArray(obj)) {
       return obj.map((item) => this.convertDecimals(item))
     }

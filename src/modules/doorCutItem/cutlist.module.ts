@@ -5,13 +5,14 @@
  * Không cần import PrismaModule vì PrismaModule đã khai báo @Global().
  * Không cần import AuthModule vì JwtAuthGuard dùng strategy 'jwt' đăng ký toàn cục.
  */
-import { Module } from '@nestjs/common'
+import { Module, forwardRef } from '@nestjs/common'
 import { QcModule } from '../qc/qc.module'
 import { CutListController } from './cutlist.controller'
 import { CutListService } from './cutlist.service'
+import { NotificationsModule } from '../notifications/notifications.module'
 
 @Module({
-  imports: [QcModule],
+  imports: [QcModule, forwardRef(() => NotificationsModule)],
   controllers: [CutListController],
   providers: [CutListService],
   exports: [CutListService],
