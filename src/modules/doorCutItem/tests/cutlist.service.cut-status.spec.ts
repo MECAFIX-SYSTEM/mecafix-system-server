@@ -15,6 +15,7 @@ describe('CutListService cut item workflow', () => {
       updateMany: mockAsync(),
       findUnique: mockAsync(),
       findMany: mockAsync(),
+      count: mockAsync(),
     },
     door: { findMany: mockAsync() },
     auditLog: { create: mockAsync() },
