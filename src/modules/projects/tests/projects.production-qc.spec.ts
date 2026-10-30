@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common'
+import { BadRequestException, NotFoundException } from '@nestjs/common'
 import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
@@ -787,6 +787,64 @@ describe('ProjectsService production QC flow', () => {
       expect(result.summary.pendingDoors).toBe(1)
       expect(result.summary.allDoorsSitePassed).toBe(false)
       expect(result.assignedInstallers).toHaveLength(1)
+    })
+  })
+
+  describe('getSiteQcHistory (Luồng 4)', () => {
+    it('throws NotFoundException if project not found', async () => {
+      tx.project.findUnique.mockResolvedValue(null)
+      await expect(service.getSiteQcHistory('project-not-found')).rejects.toThrow(NotFoundException)
+    })
+
+    it('returns site QC inspection history with tickets, doors, and inspectors', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'inst-1', fullName: 'Installer One', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+      tx.qcTicket.findMany.mockResolvedValue([
+        {
+          id: 'ticket-1',
+          projectId: 'project-1',
+          doorId: 'door-1',
+          inspectorId: 'qc-1',
+          stage: 'ON_SITE_INSPECTION',
+          isPassed: true,
+          failReason: null,
+          checkItems: {
+            frameAndFixing: true,
+            aestheticsAndJoints: true,
+            operation: true,
+            waterproofing: true,
+          },
+          evidenceImages: ['projects/project-1/qc/on-site-installation/d1.jpg'],
+          createdAt: new Date(),
+          door: {
+            id: 'door-1',
+            code: 'D-01',
+            doorType: 'SLIDING',
+            system: 'Xingfa 93',
+            rawWidth: 2000,
+            rawHeight: 2200,
+          },
+          inspector: {
+            id: 'qc-1',
+            fullName: 'QC Inspector One',
+            phone: '0909',
+          },
+        },
+      ])
+
+      const result = await service.getSiteQcHistory('project-1')
+
+      expect(result.project.code).toBe('PRJ-001')
+      expect(result.assignedInstallers).toHaveLength(1)
+      expect(result.totalTickets).toBe(1)
+      expect(result.qcTickets[0].door.code).toBe('D-01')
+      expect(result.qcTickets[0].inspector.fullName).toBe('QC Inspector One')
     })
   })
 })
