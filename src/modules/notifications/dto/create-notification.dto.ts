@@ -27,4 +27,8 @@ export class CreateNotificationDto {
   @IsString()
   @IsOptional()
   referenceId?: string
+
+  @ApiPropertyOptional({ description: 'Metadata bổ sung để FE điều hướng: projectId, stage,...' })
+  @IsOptional()
+  metadata?: Record<string, any>
 }

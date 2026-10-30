@@ -38,6 +38,9 @@ export class Notification {
   @Prop({ default: null })
   referenceId?: string // ID của entity để client click mở chi tiết
 
+  @Prop({ type: Object, default: {} })
+  metadata?: Record<string, any>
+
   @Prop({ default: false, index: true })
   isRead: boolean
 
