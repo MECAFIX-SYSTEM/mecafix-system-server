@@ -555,6 +555,21 @@ export class ProjectsController {
     return this.projectsService.getSiteStatus(id)
   }
 
+  @ApiTags('Luồng 4: Thi công & QC hiện trường')
+  @Get(':id/qc/site-history')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG / THỢ LẮP] Xem lịch sử biên bản nghiệm thu lắp đặt hiện trường',
+    description:
+      'Trả danh sách toàn bộ các biên bản nghiệm thu hiện trường (QcTicket stage: ON_SITE_INSPECTION) của dự án theo thứ tự mới nhất trước. Bao gồm chi tiết 4 tiêu chí kỹ thuật (checkItems), lý do lỗi (failReason), danh sách key ảnh minh chứng (evidenceImages), thông tin bộ cửa và nhân sự kiểm định.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Lịch sử biên bản nghiệm thu lắp đặt hiện trường' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy công trình' })
+  async getSiteQcHistory(@Param('id') id: string) {
+    return this.projectsService.getSiteQcHistory(id)
+  }
+
   @Patch(':id/unit-price')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({

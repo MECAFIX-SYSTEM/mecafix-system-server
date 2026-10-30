@@ -1436,6 +1436,65 @@ export class ProjectsService {
   }
 
   /**
+   * [Luồng 4] Xem lịch sử biên bản nghiệm thu lắp đặt hiện trường (QcStage: ON_SITE_INSPECTION)
+   */
+  async getSiteQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
+        },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const qcTickets = await this.prisma.qcTicket.findMany({
+      where: {
+        projectId: id,
+        stage: QcStage.ON_SITE_INSPECTION,
+      },
+      include: {
+        door: {
+          select: {
+            id: true,
+            code: true,
+            doorType: true,
+            system: true,
+            rawWidth: true,
+            rawHeight: true,
+          },
+        },
+        inspector: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return {
+      project: {
+        id: project.id,
+        code: project.code,
+        status: project.status,
+      },
+      assignedInstallers: project.assignedInstallers,
+      totalTickets: qcTickets.length,
+      qcTickets,
+    }
+  }
+
+  /**
    * QC duyệt kính theo glassItemId (projectId lấy từ URL).
    * - glassItemIds: tấm đạt, ORDERED -> DELIVERED.
    * - failedGlasses: tấm lỗi kèm lý do + ảnh minh chứng (key B2 từ module QC), giữ ORDERED.
