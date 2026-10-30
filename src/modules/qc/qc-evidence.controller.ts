@@ -36,7 +36,7 @@ export class QcEvidenceController {
   ) {}
 
   @Post(':id/qc/evidence')
-  @Roles(UserRole.QC_INSPECTOR, UserRole.ON_SITE_INSTALLER, UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER)
+  @Roles(UserRole.QC_INSPECTOR)
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
@@ -83,7 +83,7 @@ export class QcEvidenceController {
   }
 
   @Get(':id/qc/evidence-url')
-  @Roles(UserRole.QC_INSPECTOR, UserRole.ON_SITE_INSTALLER, UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER)
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[QC / CHỦ XƯỞNG] Lấy URL xem ảnh minh chứng có thời hạn',
     description:
