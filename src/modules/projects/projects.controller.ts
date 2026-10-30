@@ -1,4 +1,16 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
@@ -234,24 +246,45 @@ export class ProjectsController {
     return this.projectsService.assignFabricator(id, dto, user.id)
   }
 
-  @Patch(':id/assign-installers')
+  @Post(':id/assign-installers')
+  @HttpCode(HttpStatus.OK)
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao project cho nhiều thợ lắp',
+    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (POST)',
     description:
-      'Giao project cho danh sách một hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Chỉ cho phép khi project ở MANUFACTURING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó. Đây là phân công trực tiếp trên project, không tạo Task.',
+      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó. Đây là phân công trực tiếp trên project, không tạo Task.',
   })
   @ApiBody({
     type: AssignInstallersDto,
     examples: {
-      'Giao cho nhóm thợ lắp': {
+      'Phân công 1 thợ lắp': {
+        value: {
+          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32'],
+        },
+      },
+      'Phân công nhóm thợ lắp (2 người trở lên)': {
         value: {
           installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32', '18bb88d4-bbdf-4715-a6f6-0c3f2d56a36a'],
         },
       },
     },
   })
-  @ApiResponse({ status: 200, description: 'Đã giao project cho nhóm thợ lắp' })
+  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
+  async assignInstallersPost(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
+    return this.projectsService.assignInstallers(id, dto, user.id)
+  }
+
+  @Patch(':id/assign-installers')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (PATCH)',
+    description:
+      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó.',
+  })
+  @ApiBody({
+    type: AssignInstallersDto,
+  })
+  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
   async assignInstallers(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
     return this.projectsService.assignInstallers(id, dto, user.id)
   }

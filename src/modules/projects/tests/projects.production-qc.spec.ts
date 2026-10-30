@@ -474,6 +474,119 @@ describe('ProjectsService production QC flow', () => {
     ])
   })
 
+  describe('assignInstallers', () => {
+    it('successfully assigns 1 installer', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.READY_TO_SHIP,
+      })
+      tx.user.findMany.mockResolvedValue([
+        { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+      ])
+      tx.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.READY_TO_SHIP,
+        assignedInstallers: [
+          { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+
+      const result = await service.assignInstallers('project-1', { installerIds: ['installer-1'] }, 'shop-owner-1')
+
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: {
+            assignedInstallers: {
+              set: [{ id: 'installer-1' }],
+            },
+          },
+        }),
+      )
+      expect(result.message).toBe('Đã phân công thợ lắp Nguyễn Văn A cho dự án')
+      expect(result.project.assignedInstallers).toHaveLength(1)
+    })
+
+    it('successfully assigns a team of multiple installers (2 or more)', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+      })
+      tx.user.findMany.mockResolvedValue([
+        { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        { id: 'installer-2', fullName: 'Trần Văn B', phone: '0902', role: UserRole.ON_SITE_INSTALLER },
+      ])
+      tx.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+          { id: 'installer-2', fullName: 'Trần Văn B', phone: '0902', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+
+      const result = await service.assignInstallers(
+        'project-1',
+        { installerIds: ['installer-1', 'installer-2'] },
+        'shop-owner-1',
+      )
+
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: {
+            assignedInstallers: {
+              set: [{ id: 'installer-1' }, { id: 'installer-2' }],
+            },
+          },
+        }),
+      )
+      expect(result.message).toBe('Đã phân công nhóm 2 thợ lắp cho dự án')
+      expect(result.project.assignedInstallers).toHaveLength(2)
+    })
+
+    it('rejects if project is not in MANUFACTURING, READY_TO_SHIP, or INSTALLING', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.SURVEYING,
+      })
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-1'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if duplicate installer IDs are provided in DTO', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+      })
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-1', 'installer-1'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if an installer is not found or has wrong role', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+      })
+      tx.user.findMany.mockResolvedValue([]) // No active installer found
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-not-exist'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+  })
+
   describe('submitSiteQc (Luồng 4)', () => {
     const validCheckItems = {
       frameAndFixing: true,

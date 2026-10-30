@@ -766,7 +766,12 @@ export class ProjectsService {
         },
       })
 
-      return { message: 'Đã giao dự án cho nhóm thợ lắp', project: updatedProject }
+      const message =
+        installers.length === 1
+          ? `Đã phân công thợ lắp ${installers[0].fullName} cho dự án`
+          : `Đã phân công nhóm ${installers.length} thợ lắp cho dự án`
+
+      return { message, project: updatedProject }
     })
 
     for (const installerId of dto.installerIds) {
