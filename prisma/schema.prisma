@@ -25,9 +25,9 @@ enum ProjectStatus {
   MANUFACTURING // 4. Đang gia công cắt nhôm, ráp khung
   READY_TO_SHIP // 5. Đã pass QC xưởng, sẵn sàng chở đi
   INSTALLING // 6. Đang lắp đặt tại công trình
-  QC_PASSED // 7. Đã pass nghiệm thu kỹ thuật hiện trường
-  HANDED_OVER // 8. Khách hàng đã ký biên bản bàn giao
-  SETTLED // 9. Đã quyết toán công nợ & đóng dự án
+  QC_PASSED // 7. Đã pass nghiệm thu kỹ thuật hiện trường (toàn bộ cửa đạt QC lắp đặt)
+  HANDING_OVER // 8. Đang vệ sinh & rà soát phụ kiện bàn giao (Luồng 5)
+  HANDED_OVER // 9. Khách hàng đã ký nghiệm thu & bàn giao xong (KẾT THÚC DỰ ÁN)
 }
 
 enum DoorType {
@@ -257,6 +257,18 @@ model Door {
   frameQcCheckedAt   DateTime?
   frameQcCheckedById String?
   frameQcFailReason  String?      @db.Text
+
+  // Luồng 4: QC Lắp đặt hiện trường theo từng bộ cửa
+  siteQcStatus      QcItemStatus @default(PENDING)
+  siteQcCheckedAt   DateTime?
+  siteQcCheckedById String?
+  siteQcFailReason  String?      @db.Text
+
+  // Luồng 5: QC Vệ sinh & Phụ kiện bàn giao theo từng bộ cửa
+  handoverQcStatus      QcItemStatus @default(PENDING)
+  handoverQcCheckedAt   DateTime?
+  handoverQcCheckedById String?
+  handoverQcFailReason  String?      @db.Text
 
   createdAt DateTime @default(now())
 
