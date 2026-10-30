@@ -454,6 +454,146 @@ export class NotificationsService {
   }
 
   /**
+   * Kết quả QC vệ sinh & phụ kiện bàn giao từng bộ cửa (Luồng 5) -> Thông báo SHOP_OWNER & thợ lắp ON_SITE_INSTALLER
+   */
+  async notifyHandoverQcResult(params: {
+    isPassed: boolean
+    projectCode: string
+    projectId: string
+    doorCode: string
+    doorId: string
+    installerIds?: string[]
+    failReason?: string
+    allDoorsHandoverPassed?: boolean
+  }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.FINAL_HANDOVER,
+      stageKind: 'final-handover',
+      doorId: params.doorId,
+      doorCode: params.doorCode,
+      isPassed: params.isPassed,
+      failReason: params.failReason,
+      allDoorsHandoverPassed: params.allDoorsHandoverPassed,
+    }
+
+    const promises: Promise<unknown>[] = []
+
+    if (params.isPassed) {
+      promises.push(
+        this.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC vệ sinh bộ cửa đạt chuẩn',
+          content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} đã hoàn tất vệ sinh & rà soát phụ kiện đạt chuẩn bàn giao.`,
+          type: NotificationType.QC_PASSED,
+          referenceType: 'Door',
+          referenceId: params.doorId,
+          metadata,
+        }),
+      )
+
+      if (params.installerIds?.length) {
+        for (const installerId of params.installerIds) {
+          promises.push(
+            this.sendToUser(installerId, {
+              title: 'QC vệ sinh bộ cửa đạt chuẩn',
+              content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} đã được QC nghiệm thu vệ sinh & phụ kiện đạt chuẩn.`,
+              type: NotificationType.QC_PASSED,
+              referenceType: 'Door',
+              referenceId: params.doorId,
+              metadata,
+            }),
+          )
+        }
+      }
+
+      if (params.allDoorsHandoverPassed) {
+        promises.push(
+          this.sendToRoles([UserRole.SHOP_OWNER], {
+            title: 'Tất cả cửa đã vệ sinh đạt chuẩn',
+            content: `100% các bộ cửa thuộc công trình ${params.projectCode} đã hoàn tất vệ sinh & phụ kiện. Sẵn sàng để Chủ xưởng bấm xác nhận hoàn thành bàn giao công trình.`,
+            type: NotificationType.STATUS_CHANGED,
+            referenceType: 'Project',
+            referenceId: params.projectId,
+            metadata: {
+              ...metadata,
+              readyForHandover: true,
+            },
+          }),
+        )
+      }
+    } else {
+      promises.push(
+        this.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC vệ sinh bộ cửa chưa đạt',
+          content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} chưa đạt vệ sinh/phụ kiện: ${params.failReason || 'Cần kiểm tra và làm sạch lại'}.`,
+          type: NotificationType.QC_REJECTED,
+          referenceType: 'Door',
+          referenceId: params.doorId,
+          metadata,
+        }),
+      )
+
+      if (params.installerIds?.length) {
+        for (const installerId of params.installerIds) {
+          promises.push(
+            this.sendToUser(installerId, {
+              title: 'QC vệ sinh bộ cửa chưa đạt',
+              content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} chưa đạt vệ sinh/phụ kiện: ${params.failReason || 'Cần vệ sinh và bổ sung phụ kiện lại'}.`,
+              type: NotificationType.QC_REJECTED,
+              referenceType: 'Door',
+              referenceId: params.doorId,
+              metadata,
+            }),
+          )
+        }
+      }
+    }
+
+    await Promise.allSettled(promises)
+  }
+
+  /**
+   * Chủ xưởng xác nhận hoàn thành bàn giao công trình -> Thông báo toàn đội ngũ
+   */
+  async notifyProjectHandoverCompleted(params: { projectCode: string; projectId: string; installerIds?: string[] }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      status: ProjectStatus.HANDED_OVER,
+      stage: QcStage.FINAL_HANDOVER,
+    }
+
+    const promises: Promise<unknown>[] = [
+      this.sendToRoles([UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR], {
+        title: 'Công trình đã hoàn thành bàn giao',
+        content: `Công trình ${params.projectCode} đã chính thức hoàn tất thi công & nghiệm thu bàn giao (HANDED_OVER).`,
+        type: NotificationType.STATUS_CHANGED,
+        referenceType: 'Project',
+        referenceId: params.projectId,
+        metadata,
+      }),
+    ]
+
+    if (params.installerIds?.length) {
+      for (const installerId of params.installerIds) {
+        promises.push(
+          this.sendToUser(installerId, {
+            title: 'Công trình đã hoàn thành bàn giao',
+            content: `Công trình ${params.projectCode} đã chính thức hoàn thành bàn giao (HANDED_OVER). Chúc mừng đội ngũ đã hoàn thành công tác!`,
+            type: NotificationType.STATUS_CHANGED,
+            referenceType: 'Project',
+            referenceId: params.projectId,
+            metadata,
+          }),
+        )
+      }
+    }
+
+    await Promise.allSettled(promises)
+  }
+
+  /**
    * Chốt đơn đặt kính gửi nhà máy -> Thông báo cho Thợ xưởng & QC_INSPECTOR
    */
   async notifyGlassOrderConfirmed(projectCode: string, projectId: string) {
