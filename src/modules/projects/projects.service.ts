@@ -28,6 +28,9 @@ import {
 import { Decimal } from '@prisma/client/runtime/client'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
+import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
+import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
+import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -77,16 +80,48 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const allowedStatuses: ProjectStatus[] = [
-      ProjectStatus.QUOTED,
-      ProjectStatus.PRODUCTION_CONFIRMED,
-      ProjectStatus.MANUFACTURING,
+    const workshopCategories: QcEvidenceCategory[] = [
+      QcEvidenceCategory.CUTTING,
+      QcEvidenceCategory.FRAME_INSTALLATION,
+      QcEvidenceCategory.GLASS,
     ]
-    if (!allowedStatuses.includes(project.status)) {
-      throw new BadRequestException(
-        `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
-      )
+
+    if (workshopCategories.includes(category)) {
+      const allowedStatuses: ProjectStatus[] = [
+        ProjectStatus.QUOTED,
+        ProjectStatus.PRODUCTION_CONFIRMED,
+        ProjectStatus.MANUFACTURING,
+      ]
+      if (!allowedStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
+        )
+      }
+    } else if (category === QcEvidenceCategory.ON_SITE_INSTALLATION) {
+      const allowedStatuses: ProjectStatus[] = [
+        ProjectStatus.READY_TO_SHIP,
+        ProjectStatus.INSTALLING,
+        ProjectStatus.QC_PASSED,
+      ]
+      if (!allowedStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
+        )
+      }
+    } else if (category === QcEvidenceCategory.FINAL_HANDOVER) {
+      const allowedStatuses: ProjectStatus[] = [
+        ProjectStatus.INSTALLING,
+        ProjectStatus.QC_PASSED,
+        ProjectStatus.HANDING_OVER,
+        ProjectStatus.HANDED_OVER,
+      ]
+      if (!allowedStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
+        )
+      }
     }
+
     return project
   }
 
@@ -672,8 +707,15 @@ export class ProjectsService {
         throw new NotFoundException('Không tìm thấy hồ sơ công trình')
       }
 
-      if (project.status !== ProjectStatus.MANUFACTURING) {
-        throw new BadRequestException('Chỉ được giao thợ lắp khi dự án ở trạng thái MANUFACTURING.')
+      const allowedStatuses: ProjectStatus[] = [
+        ProjectStatus.MANUFACTURING,
+        ProjectStatus.READY_TO_SHIP,
+        ProjectStatus.INSTALLING,
+      ]
+      if (!allowedStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          'Chỉ được giao thợ lắp khi dự án ở trạng thái MANUFACTURING, READY_TO_SHIP hoặc INSTALLING.',
+        )
       }
 
       const uniqueInstallerIds = [...new Set(dto.installerIds)]
@@ -727,7 +769,12 @@ export class ProjectsService {
         },
       })
 
-      return { message: 'Đã giao dự án cho nhóm thợ lắp', project: updatedProject }
+      const message =
+        installers.length === 1
+          ? `Đã phân công thợ lắp ${installers[0].fullName} cho dự án`
+          : `Đã phân công nhóm ${installers.length} thợ lắp cho dự án`
+
+      return { message, project: updatedProject }
     })
 
     for (const installerId of dto.installerIds) {
@@ -1158,6 +1205,673 @@ export class ProjectsService {
   }
 
   /**
+   * [Luồng 4] QC kiểm tra nghiệm thu lắp đặt tại hiện trường cho từng bộ cửa (Stage: ON_SITE_INSPECTION)
+   * 4 Tiêu chí:
+   * 1. frameAndFixing (Khung bao & Cố định: Nivo thẳng, chắc chắn, keo bọt nở + silicone chống thấm)
+   * 2. aestheticsAndJoints (Thẩm mỹ & Mối nối: Nhôm không trầy, góc cắt 45 độ kín khít không lệch mí)
+   * 3. operation (Vận hành: Đóng mở nhẹ êm, khít gioăng cao su, không xệ cánh, khóa chốt khớp)
+   * 4. waterproofing (Chống nước: Lỗ thoát nước thông, xịt nước thử không ngấm)
+   *
+   * - Nếu ĐẠT: Door.siteQcStatus = PASSED. Bắt buộc ảnh minh chứng làm bằng chứng chất lượng sau này.
+   *   Nếu toàn bộ cửa của dự án đã đạt siteQcStatus = PASSED, tự động chuyển dự án sang QC_PASSED!
+   * - Nếu CHƯA ĐẠT: Door.siteQcStatus = REJECTED, failReason + ảnh minh chứng lỗi để chủ xưởng & thợ xử lý.
+   */
+  async submitSiteQc(projectId: string, doorId: string, inspectorId: string, dto: SubmitSiteQcDto) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: { select: { id: true, fullName: true, phone: true } },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const allowedProjectStatuses: ProjectStatus[] = [
+      ProjectStatus.INSTALLING,
+      ProjectStatus.QC_PASSED,
+      ProjectStatus.HANDING_OVER,
+    ]
+    if (!allowedProjectStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        `Chỉ được thực hiện QC lắp đặt hiện trường khi công trình ở trạng thái INSTALLING (hiện tại: ${project.status}).`,
+      )
+    }
+
+    const door = await this.prisma.door.findUnique({
+      where: { id: doorId },
+      include: {
+        project: { select: { id: true, code: true } },
+      },
+    })
+    if (!door || door.projectId !== projectId) {
+      throw new NotFoundException(`Bộ cửa '${doorId}' không tồn tại trong công trình này.`)
+    }
+
+    if (!dto.isPassed && !dto.failReason?.trim()) {
+      throw new BadRequestException('Bắt buộc nhập lý do lỗi (failReason) khi nghiệm thu lắp đặt không đạt.')
+    }
+
+    if (dto.isPassed) {
+      const { frameAndFixing, aestheticsAndJoints, operation, waterproofing } = dto.checkItems
+      if (!frameAndFixing || !aestheticsAndJoints || !operation || !waterproofing) {
+        throw new BadRequestException(
+          'Không thể đánh giá ĐẠT khi vẫn còn tiêu chí lắp đặt chưa thỏa mãn (cả 4 tiêu chí phải là true).',
+        )
+      }
+    }
+
+    await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.ON_SITE_INSTALLATION, dto.evidenceKeys)
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.door.update({
+        where: { id: doorId },
+        data: {
+          siteQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+          siteQcCheckedAt: new Date(),
+          siteQcCheckedById: inspectorId,
+          siteQcFailReason: dto.isPassed ? null : dto.failReason,
+        },
+      })
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          doorId,
+          inspectorId,
+          stage: QcStage.ON_SITE_INSPECTION,
+          isPassed: dto.isPassed,
+          failReason: dto.failReason ?? null,
+          checkItems: dto.checkItems as unknown as Prisma.InputJsonValue,
+          evidenceImages: dto.evidenceKeys,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_SITE_INSTALLATION_PASSED' : 'QC_SITE_INSTALLATION_REJECTED',
+          targetEntity: 'QcTicket',
+          targetId: ticket.id,
+          metaData: {
+            projectId,
+            projectCode: door.project.code,
+            doorId,
+            doorCode: door.code,
+            checkItems: dto.checkItems as unknown as Prisma.InputJsonValue,
+          },
+        },
+      })
+
+      const remainingDoorsNotPassed = await tx.door.count({
+        where: { projectId, siteQcStatus: { not: QcItemStatus.PASSED } },
+      })
+
+      const allDoorsSitePassed = remainingDoorsNotPassed === 0
+
+      let nextProjectStatus = project.status
+      if (dto.isPassed && allDoorsSitePassed && project.status === ProjectStatus.INSTALLING) {
+        await tx.project.update({
+          where: { id: projectId },
+          data: { status: ProjectStatus.QC_PASSED },
+        })
+
+        await tx.auditLog.create({
+          data: {
+            userId: inspectorId,
+            action: 'TRANSITION_TO_QC_PASSED',
+            targetEntity: 'Project',
+            targetId: projectId,
+            metaData: {
+              trigger: 'ALL_DOORS_SITE_QC_PASSED',
+              projectCode: door.project.code,
+            },
+          },
+        })
+
+        nextProjectStatus = ProjectStatus.QC_PASSED
+      }
+
+      return {
+        message: dto.isPassed
+          ? `Nghiệm thu lắp đặt bộ cửa ${door.code} ĐẠT chuẩn.`
+          : `Nghiệm thu lắp đặt bộ cửa ${door.code} CHƯA ĐẠT; đã ghi nhận lý do và hình ảnh lỗi.`,
+        doorId,
+        doorCode: door.code,
+        siteQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+        qcTicketId: ticket.id,
+        remainingDoorsNotPassed,
+        allDoorsSitePassed,
+        projectStatus: nextProjectStatus,
+        installerIds: project.assignedInstallers.map((i) => i.id),
+      }
+    })
+
+    void this.notificationsService
+      ?.notifySiteQcResult({
+        isPassed: dto.isPassed,
+        projectCode: door.project.code,
+        projectId,
+        doorCode: door.code,
+        doorId,
+        installerIds: result.installerIds,
+        failReason: dto.failReason,
+        allDoorsPassed: result.allDoorsSitePassed,
+      })
+      .catch(() => undefined)
+
+    return {
+      message: result.message,
+      doorId: result.doorId,
+      doorCode: result.doorCode,
+      siteQcStatus: result.siteQcStatus,
+      qcTicketId: result.qcTicketId,
+      remainingDoorsNotPassed: result.remainingDoorsNotPassed,
+      allDoorsSitePassed: result.allDoorsSitePassed,
+      projectStatus: result.projectStatus,
+    }
+  }
+
+  /**
+   * [Luồng 4] Xem tiến độ thi công & nghiệm thu lắp đặt hiện trường toàn bộ cửa của dự án
+   */
+  async getSiteStatus(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
+        },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const doors = await this.prisma.door.findMany({
+      where: { projectId: id },
+      orderBy: { code: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        doorType: true,
+        system: true,
+        rawWidth: true,
+        rawHeight: true,
+        frameQcStatus: true,
+        siteQcStatus: true,
+        siteQcCheckedAt: true,
+        siteQcCheckedById: true,
+        siteQcFailReason: true,
+        handoverQcStatus: true,
+      },
+    })
+
+    const totalDoors = doors.length
+    const passedDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.PASSED).length
+    const rejectedDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.REJECTED).length
+    const pendingDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.PENDING).length
+    const allDoorsSitePassed = totalDoors > 0 && passedDoors === totalDoors
+
+    return {
+      project: {
+        id: project.id,
+        code: project.code,
+        status: project.status,
+      },
+      summary: {
+        totalDoors,
+        passedDoors,
+        rejectedDoors,
+        pendingDoors,
+        allDoorsSitePassed,
+      },
+      assignedInstallers: project.assignedInstallers,
+      doors,
+    }
+  }
+
+  /**
+   * [Luồng 4] Xem lịch sử biên bản nghiệm thu lắp đặt hiện trường (QcStage: ON_SITE_INSPECTION)
+   */
+  async getSiteQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
+        },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const qcTickets = await this.prisma.qcTicket.findMany({
+      where: {
+        projectId: id,
+        stage: QcStage.ON_SITE_INSPECTION,
+      },
+      include: {
+        door: {
+          select: {
+            id: true,
+            code: true,
+            doorType: true,
+            system: true,
+            rawWidth: true,
+            rawHeight: true,
+          },
+        },
+        inspector: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return {
+      project: {
+        id: project.id,
+        code: project.code,
+        status: project.status,
+      },
+      assignedInstallers: project.assignedInstallers,
+      totalTickets: qcTickets.length,
+      qcTickets,
+    }
+  }
+
+  /**
+   * [Luồng 5] Nghiệm thu vệ sinh & bàn giao phụ kiện cho từng bộ cửa
+   * - Điều kiện tiên quyết: Bộ cửa phải có siteQcStatus === PASSED (đã nghiệm thu lắp đặt xong ở Luồng 4).
+   * - isPassed = true: 3 tiêu chí (lột màng bảo vệ, lau kính/hút bụi, bàn giao phụ kiện/chìa khóa) phải là true.
+   * - isPassed = false: Bắt buộc có failReason.
+   * - Dự án phải ở trạng thái [INSTALLING, QC_PASSED, HANDING_OVER].
+   */
+  async submitHandoverQc(projectId: string, doorId: string, inspectorId: string, dto: SubmitHandoverQcDto) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: { select: { id: true, fullName: true, phone: true } },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const allowedProjectStatuses: ProjectStatus[] = [
+      ProjectStatus.INSTALLING,
+      ProjectStatus.QC_PASSED,
+      ProjectStatus.HANDING_OVER,
+    ]
+    if (!allowedProjectStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        `Chỉ được thực hiện QC vệ sinh & bàn giao khi công trình ở trạng thái ${allowedProjectStatuses.join(', ')} (hiện tại: ${project.status}).`,
+      )
+    }
+
+    const door = await this.prisma.door.findUnique({
+      where: { id: doorId },
+      include: {
+        project: { select: { id: true, code: true } },
+      },
+    })
+    if (!door || door.projectId !== projectId) {
+      throw new NotFoundException(`Bộ cửa '${doorId}' không tồn tại trong công trình này.`)
+    }
+
+    // Tiền đề bắt buộc: Cửa phải nghiệm thu lắp đặt đạt chuẩn (Luồng 4) trước khi nghiệm thu vệ sinh (Luồng 5)
+    if (door.siteQcStatus !== QcItemStatus.PASSED) {
+      throw new BadRequestException(
+        `Bộ cửa '${door.code}' chưa được nghiệm thu lắp đặt đạt chuẩn (siteQcStatus hiện tại: ${door.siteQcStatus}). Bắt buộc hoàn tất nghiệm thu lắp đặt hiện trường trước khi nghiệm thu vệ sinh bàn giao.`,
+      )
+    }
+
+    if (!dto.isPassed && !dto.failReason?.trim()) {
+      throw new BadRequestException('Bắt buộc nhập lý do lỗi (failReason) khi nghiệm thu vệ sinh / phụ kiện không đạt.')
+    }
+
+    if (dto.isPassed) {
+      const { protectiveFilmRemoved, cleanedAndPolished, accessoriesAndKeysComplete } = dto.checkItems
+      if (!protectiveFilmRemoved || !cleanedAndPolished || !accessoriesAndKeysComplete) {
+        throw new BadRequestException(
+          'Không thể đánh giá ĐẠT khi vẫn còn tiêu chí vệ sinh hoặc phụ kiện chưa hoàn tất (cả 3 tiêu chí phải là true).',
+        )
+      }
+    }
+
+    await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.FINAL_HANDOVER, dto.evidenceKeys)
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.door.update({
+        where: { id: doorId },
+        data: {
+          handoverQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+          handoverQcCheckedAt: new Date(),
+          handoverQcCheckedById: inspectorId,
+          handoverQcFailReason: dto.isPassed ? null : dto.failReason,
+        },
+      })
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          doorId,
+          inspectorId,
+          stage: QcStage.FINAL_HANDOVER,
+          isPassed: dto.isPassed,
+          failReason: dto.failReason ?? null,
+          checkItems: dto.checkItems as unknown as Prisma.InputJsonValue,
+          evidenceImages: dto.evidenceKeys,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_HANDOVER_PASSED' : 'QC_HANDOVER_REJECTED',
+          targetEntity: 'QcTicket',
+          targetId: ticket.id,
+          metaData: {
+            projectId,
+            projectCode: door.project.code,
+            doorId,
+            doorCode: door.code,
+            checkItems: dto.checkItems as unknown as Prisma.InputJsonValue,
+          },
+        },
+      })
+
+      const remainingDoorsNotPassed = await tx.door.count({
+        where: { projectId, handoverQcStatus: { not: QcItemStatus.PASSED } },
+      })
+
+      const allDoorsHandoverPassed = remainingDoorsNotPassed === 0
+
+      return {
+        message: dto.isPassed
+          ? `Nghiệm thu vệ sinh & phụ kiện bộ cửa ${door.code} ĐẠT chuẩn bàn giao.`
+          : `Nghiệm thu vệ sinh & phụ kiện bộ cửa ${door.code} CHƯA ĐẠT; đã ghi nhận lý do và hình ảnh lỗi.`,
+        doorId,
+        doorCode: door.code,
+        handoverQcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+        qcTicketId: ticket.id,
+        remainingDoorsNotPassed,
+        allDoorsHandoverPassed,
+        installerIds: project.assignedInstallers.map((i) => i.id),
+      }
+    })
+
+    void this.notificationsService
+      ?.notifyHandoverQcResult({
+        isPassed: dto.isPassed,
+        projectCode: door.project.code,
+        projectId,
+        doorCode: door.code,
+        doorId,
+        installerIds: result.installerIds,
+        failReason: dto.failReason,
+        allDoorsHandoverPassed: result.allDoorsHandoverPassed,
+      })
+      .catch(() => undefined)
+
+    return {
+      message: result.message,
+      doorId: result.doorId,
+      doorCode: result.doorCode,
+      handoverQcStatus: result.handoverQcStatus,
+      qcTicketId: result.qcTicketId,
+      remainingDoorsNotPassed: result.remainingDoorsNotPassed,
+      allDoorsHandoverPassed: result.allDoorsHandoverPassed,
+    }
+  }
+
+  /**
+   * [Luồng 5] Xem tiến độ vệ sinh & nghiệm thu bàn giao toàn bộ cửa của dự án
+   */
+  async getHandoverStatus(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
+        },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const doors = await this.prisma.door.findMany({
+      where: { projectId: id },
+      orderBy: { code: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        doorType: true,
+        system: true,
+        rawWidth: true,
+        rawHeight: true,
+        siteQcStatus: true,
+        handoverQcStatus: true,
+        handoverQcCheckedAt: true,
+        handoverQcCheckedById: true,
+        handoverQcFailReason: true,
+      },
+    })
+
+    const totalDoors = doors.length
+    const sitePassedDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.PASSED).length
+    const handoverPassedDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.PASSED).length
+    const handoverRejectedDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.REJECTED).length
+    const handoverPendingDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.PENDING).length
+    const readyForCompleteHandover = totalDoors > 0 && handoverPassedDoors === totalDoors
+
+    return {
+      project: {
+        id: project.id,
+        code: project.code,
+        status: project.status,
+      },
+      summary: {
+        totalDoors,
+        sitePassedDoors,
+        handoverPassedDoors,
+        handoverRejectedDoors,
+        handoverPendingDoors,
+        readyForCompleteHandover,
+      },
+      assignedInstallers: project.assignedInstallers,
+      doors,
+    }
+  }
+
+  /**
+   * [Luồng 5] Xem lịch sử biên bản nghiệm thu vệ sinh & bàn giao (QcStage: FINAL_HANDOVER)
+   */
+  async getHandoverQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true, role: true },
+          orderBy: { fullName: 'asc' },
+        },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const qcTickets = await this.prisma.qcTicket.findMany({
+      where: {
+        projectId: id,
+        stage: QcStage.FINAL_HANDOVER,
+      },
+      include: {
+        door: {
+          select: {
+            id: true,
+            code: true,
+            doorType: true,
+            system: true,
+            rawWidth: true,
+            rawHeight: true,
+          },
+        },
+        inspector: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return {
+      project: {
+        id: project.id,
+        code: project.code,
+        status: project.status,
+      },
+      assignedInstallers: project.assignedInstallers,
+      totalTickets: qcTickets.length,
+      qcTickets,
+    }
+  }
+
+  /**
+   * [Luồng 5] Chủ xưởng (SHOP_OWNER) xác nhận hoàn tất nghiệm thu bàn giao công trình
+   * - Điều kiện: 100% các bộ cửa của công trình phải có handoverQcStatus === PASSED.
+   * - Trạng thái công trình chuyển sang HANDED_OVER.
+   */
+  async completeHandover(id: string, shopOwnerId: string, dto?: CompleteHandoverDto) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedInstallers: { select: { id: true, fullName: true, phone: true } },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    if (project.status === ProjectStatus.HANDED_OVER) {
+      throw new BadRequestException(`Công trình ${project.code} đã hoàn tất bàn giao trước đó rồi.`)
+    }
+
+    const allowedStatuses: ProjectStatus[] = [
+      ProjectStatus.INSTALLING,
+      ProjectStatus.QC_PASSED,
+      ProjectStatus.HANDING_OVER,
+    ]
+    if (!allowedStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        `Chỉ có thể hoàn thành bàn giao khi công trình đang thi công lắp đặt hoặc nghiệm thu (hiện tại: ${project.status}).`,
+      )
+    }
+
+    const totalDoors = await this.prisma.door.count({
+      where: { projectId: id },
+    })
+    if (totalDoors === 0) {
+      throw new BadRequestException('Công trình chưa có bộ cửa nào để thực hiện bàn giao.')
+    }
+
+    const notPassedDoors = await this.prisma.door.findMany({
+      where: {
+        projectId: id,
+        handoverQcStatus: { not: QcItemStatus.PASSED },
+      },
+      select: {
+        id: true,
+        code: true,
+        handoverQcStatus: true,
+      },
+    })
+
+    if (notPassedDoors.length > 0) {
+      const pendingCodes = notPassedDoors.map((d) => `${d.code} (${d.handoverQcStatus})`).join(', ')
+      throw new BadRequestException(
+        `Không thể hoàn thành bàn giao: còn ${notPassedDoors.length}/${totalDoors} bộ cửa chưa đạt nghiệm thu vệ sinh bàn giao [${pendingCodes}]. Bắt buộc 100% các bộ cửa phải ĐẠT vệ sinh & phụ kiện.`,
+      )
+    }
+
+    const updatedProject = await this.prisma.$transaction(async (tx) => {
+      const proj = await tx.project.update({
+        where: { id },
+        data: {
+          status: ProjectStatus.HANDED_OVER,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'COMPLETE_PROJECT_HANDOVER',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            projectCode: project.code,
+            note: dto?.note ?? null,
+            totalDoors,
+          },
+        },
+      })
+
+      return proj
+    })
+
+    void this.notificationsService
+      ?.notifyProjectHandoverCompleted({
+        projectCode: project.code,
+        projectId: id,
+        installerIds: project.assignedInstallers.map((i) => i.id),
+      })
+      .catch(() => undefined)
+
+    return {
+      message: `Công trình ${project.code} đã hoàn thành bàn giao (HANDED_OVER) thành công.`,
+      project: {
+        id: updatedProject.id,
+        code: updatedProject.code,
+        status: updatedProject.status,
+      },
+    }
+  }
+
+  /**
    * QC duyệt kính theo glassItemId (projectId lấy từ URL).
    * - glassItemIds: tấm đạt, ORDERED -> DELIVERED.
    * - failedGlasses: tấm lỗi kèm lý do + ảnh minh chứng (key B2 từ module QC), giữ ORDERED.
@@ -1511,8 +2225,9 @@ export class ProjectsService {
       [ProjectStatus.MANUFACTURING]: [ProjectStatus.READY_TO_SHIP],
       [ProjectStatus.READY_TO_SHIP]: [ProjectStatus.INSTALLING],
       [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED],
-      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDED_OVER],
-      [ProjectStatus.HANDED_OVER]: [ProjectStatus.SETTLED],
+      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDING_OVER],
+      [ProjectStatus.HANDING_OVER]: [ProjectStatus.HANDED_OVER],
+      [ProjectStatus.HANDED_OVER]: [],
     }
 
     const allowedStatuses = VALID_TRANSITIONS[project.status] || []
@@ -1531,13 +2246,26 @@ export class ProjectsService {
       await this.assertGlassDelivered(this.prisma, id)
     }
 
+    if (nextStatus === ProjectStatus.INSTALLING) {
+      const installerProject = await this.prisma.project.findUnique({
+        where: { id },
+        select: { assignedInstallers: { select: { id: true } } },
+      })
+      if (!installerProject?.assignedInstallers.length) {
+        throw new BadRequestException('Chưa phân công thợ lắp đặt hiện trường cho công trình!')
+      }
+    }
+
     // 3. Chốt chặn QC Hiện trường: Phải có biên bản QC hiện trường ĐẠT trước khi chuyển sang QC_PASSED
     if (nextStatus === ProjectStatus.QC_PASSED) {
-      const hasSiteQcPassed = project.qcTickets.some(
-        (ticket) => ticket.stage === 'ON_SITE_INSPECTION' && ticket.isPassed === true,
-      )
-      if (!hasSiteQcPassed) {
-        throw new BadRequestException('Công trình chưa được QC hiện trường nghiệm thu đạt chuẩn kỹ thuật lắp đặt!')
+      const doorsNotPassed = await this.prisma.door.count({
+        where: {
+          projectId: id,
+          siteQcStatus: { not: QcItemStatus.PASSED },
+        },
+      })
+      if (doorsNotPassed > 0) {
+        throw new BadRequestException(`Còn ${doorsNotPassed} bộ cửa chưa đạt nghiệm thu kỹ thuật lắp đặt hiện trường!`)
       }
     }
 

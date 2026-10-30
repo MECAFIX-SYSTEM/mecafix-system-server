@@ -190,4 +190,41 @@ describe('NotificationsService', () => {
       stageKind: 'frame',
     })
   })
+
+  it('notifyProjectStatusChanged to INSTALLING notifies SHOP_OWNER, installer and QC_INSPECTOR', async () => {
+    mockPrisma.user.findMany.mockImplementation(({ where }: { where: { role?: UserRole | { in: UserRole[] } } }) => {
+      if (Array.isArray((where?.role as { in: UserRole[] })?.in)) {
+        const roles = (where.role as { in: UserRole[] }).in
+        if (roles.includes(UserRole.SHOP_OWNER)) return Promise.resolve([{ id: 'owner-1', role: UserRole.SHOP_OWNER }])
+        if (roles.includes(UserRole.QC_INSPECTOR)) return Promise.resolve([{ id: 'qc-1', role: UserRole.QC_INSPECTOR }])
+      }
+      return Promise.resolve([])
+    })
+
+    await service.notifyProjectStatusChanged({
+      projectCode: 'PRJ-101',
+      projectId: 'proj-456',
+      nextStatus: 'INSTALLING',
+      installerIds: ['installer-1'],
+    })
+
+    expect(mockNotificationModel.create).toHaveBeenCalled()
+    expect(mockGateway.emitToUser).toHaveBeenCalledWith('installer-1', expect.anything())
+  })
+
+  it('notifySiteQcResult with allDoorsPassed notifies SHOP_OWNER and installers of full completion', async () => {
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'owner-1', role: UserRole.SHOP_OWNER }])
+
+    await service.notifySiteQcResult({
+      isPassed: true,
+      projectCode: 'PRJ-101',
+      projectId: 'proj-456',
+      doorCode: 'D01',
+      doorId: 'door-123',
+      installerIds: ['installer-1'],
+      allDoorsPassed: true,
+    })
+
+    expect(mockGateway.emitToUser).toHaveBeenCalledWith('installer-1', expect.anything())
+  })
 })

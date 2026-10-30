@@ -1,9 +1,10 @@
-import { BadRequestException } from '@nestjs/common'
-import { GlassOrderStatus, ProjectStatus, QcStage, UserRole } from '@prisma/client'
+import { BadRequestException, NotFoundException } from '@nestjs/common'
+import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
 import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { QcEvidenceCategory } from '../../qc/dto/qc-evidence-category.enum'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
@@ -11,11 +12,14 @@ describe('ProjectsService production QC flow', () => {
   const tx = {
     project: {
       findUnique: mockAsync(),
+      update: mockAsync(),
       updateMany: mockAsync(),
     },
     door: {
+      findUnique: mockAsync(),
       findMany: mockAsync(),
       count: mockAsync(),
+      update: mockAsync(),
       updateMany: mockAsync(),
     },
     doorCutItem: {
@@ -468,5 +472,682 @@ describe('ProjectsService production QC flow', () => {
         activeProjects: [],
       }),
     ])
+  })
+
+  describe('assignInstallers', () => {
+    it('successfully assigns 1 installer', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.READY_TO_SHIP,
+      })
+      tx.user.findMany.mockResolvedValue([
+        { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+      ])
+      tx.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.READY_TO_SHIP,
+        assignedInstallers: [
+          { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+
+      const result = await service.assignInstallers('project-1', { installerIds: ['installer-1'] }, 'shop-owner-1')
+
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: {
+            assignedInstallers: {
+              set: [{ id: 'installer-1' }],
+            },
+          },
+        }),
+      )
+      expect(result.message).toBe('Đã phân công thợ lắp Nguyễn Văn A cho dự án')
+      expect(result.project.assignedInstallers).toHaveLength(1)
+    })
+
+    it('successfully assigns a team of multiple installers (2 or more)', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+      })
+      tx.user.findMany.mockResolvedValue([
+        { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        { id: 'installer-2', fullName: 'Trần Văn B', phone: '0902', role: UserRole.ON_SITE_INSTALLER },
+      ])
+      tx.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'installer-1', fullName: 'Nguyễn Văn A', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+          { id: 'installer-2', fullName: 'Trần Văn B', phone: '0902', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+
+      const result = await service.assignInstallers(
+        'project-1',
+        { installerIds: ['installer-1', 'installer-2'] },
+        'shop-owner-1',
+      )
+
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'project-1' },
+          data: {
+            assignedInstallers: {
+              set: [{ id: 'installer-1' }, { id: 'installer-2' }],
+            },
+          },
+        }),
+      )
+      expect(result.message).toBe('Đã phân công nhóm 2 thợ lắp cho dự án')
+      expect(result.project.assignedInstallers).toHaveLength(2)
+    })
+
+    it('rejects if project is not in MANUFACTURING, READY_TO_SHIP, or INSTALLING', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.SURVEYING,
+      })
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-1'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if duplicate installer IDs are provided in DTO', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+      })
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-1', 'installer-1'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if an installer is not found or has wrong role', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+      })
+      tx.user.findMany.mockResolvedValue([]) // No active installer found
+
+      await expect(
+        service.assignInstallers('project-1', { installerIds: ['installer-not-exist'] }, 'shop-owner-1'),
+      ).rejects.toThrow(BadRequestException)
+    })
+  })
+
+  describe('submitSiteQc (Luồng 4)', () => {
+    const validCheckItems = {
+      frameAndFixing: true,
+      aestheticsAndJoints: true,
+      operation: true,
+      waterproofing: true,
+    }
+
+    it('rejects if project is not in INSTALLING status', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+        assignedInstallers: [],
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: true,
+          checkItems: validCheckItems,
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if isPassed is true but a check item is false', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: true,
+          checkItems: { ...validCheckItems, waterproofing: false },
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if isPassed is false but failReason is missing', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: false,
+          checkItems: { ...validCheckItems, operation: false },
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('marks door PASSED and auto-transitions project to QC_PASSED when all doors pass', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [{ id: 'installer-1', fullName: 'Thợ lắp 1', phone: '0901' }],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+      tx.door.count.mockResolvedValue(0) // 0 doors remaining not passed
+
+      const result = await service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+        isPassed: true,
+        checkItems: validCheckItems,
+        evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+      })
+
+      expect(evidenceStorage.assertEvidenceKeys).toHaveBeenCalledWith(
+        'project-1',
+        QcEvidenceCategory.ON_SITE_INSTALLATION,
+        ['projects/project-1/qc/on-site-installation/test.jpg'],
+      )
+      expect(tx.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'door-1' },
+          data: expect.objectContaining({
+            siteQcStatus: QcItemStatus.PASSED,
+            siteQcCheckedById: 'inspector-1',
+          }),
+        }),
+      )
+      expect(tx.project.update).toHaveBeenCalledWith({
+        where: { id: 'project-1' },
+        data: { status: ProjectStatus.QC_PASSED },
+      })
+      expect(result.allDoorsSitePassed).toBe(true)
+      expect(result.projectStatus).toBe(ProjectStatus.QC_PASSED)
+    })
+
+    it('marks door REJECTED and leaves project in INSTALLING', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+      tx.door.count.mockResolvedValue(1)
+
+      const result = await service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+        isPassed: false,
+        failReason: 'Bản lề bị kẹt, đóng mở kêu cọt kẹt',
+        checkItems: { ...validCheckItems, operation: false },
+        evidenceKeys: ['projects/project-1/qc/on-site-installation/fail.jpg'],
+      })
+
+      expect(tx.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'door-1' },
+          data: expect.objectContaining({
+            siteQcStatus: QcItemStatus.REJECTED,
+            siteQcFailReason: 'Bản lề bị kẹt, đóng mở kêu cọt kẹt',
+          }),
+        }),
+      )
+      expect(result.siteQcStatus).toBe(QcItemStatus.REJECTED)
+      expect(result.allDoorsSitePassed).toBe(false)
+      expect(result.projectStatus).toBe(ProjectStatus.INSTALLING)
+    })
+  })
+
+  describe('getSiteStatus (Luồng 4)', () => {
+    it('returns door site QC status and installer details', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'inst-1', fullName: 'Installer One', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+      tx.door.findMany.mockResolvedValue([
+        {
+          id: 'door-1',
+          code: 'D-01',
+          doorType: 'SLIDING',
+          system: 'Xingfa 93',
+          rawWidth: 2000,
+          rawHeight: 2200,
+          frameQcStatus: QcItemStatus.PASSED,
+          siteQcStatus: QcItemStatus.PASSED,
+          siteQcCheckedAt: new Date(),
+          siteQcCheckedById: 'qc-1',
+          siteQcFailReason: null,
+          handoverQcStatus: QcItemStatus.PENDING,
+        },
+        {
+          id: 'door-2',
+          code: 'D-02',
+          doorType: 'CASEMENT',
+          system: 'Xingfa 55',
+          rawWidth: 900,
+          rawHeight: 2200,
+          frameQcStatus: QcItemStatus.PASSED,
+          siteQcStatus: QcItemStatus.PENDING,
+          siteQcCheckedAt: null,
+          siteQcCheckedById: null,
+          siteQcFailReason: null,
+          handoverQcStatus: QcItemStatus.PENDING,
+        },
+      ])
+
+      const result = await service.getSiteStatus('project-1')
+
+      expect(result.project.code).toBe('PRJ-001')
+      expect(result.summary.totalDoors).toBe(2)
+      expect(result.summary.passedDoors).toBe(1)
+      expect(result.summary.pendingDoors).toBe(1)
+      expect(result.summary.allDoorsSitePassed).toBe(false)
+      expect(result.assignedInstallers).toHaveLength(1)
+    })
+  })
+
+  describe('getSiteQcHistory (Luồng 4)', () => {
+    it('throws NotFoundException if project not found', async () => {
+      tx.project.findUnique.mockResolvedValue(null)
+      await expect(service.getSiteQcHistory('project-not-found')).rejects.toThrow(NotFoundException)
+    })
+
+    it('returns site QC inspection history with tickets, doors, and inspectors', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'inst-1', fullName: 'Installer One', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+      tx.qcTicket.findMany.mockResolvedValue([
+        {
+          id: 'ticket-1',
+          projectId: 'project-1',
+          doorId: 'door-1',
+          inspectorId: 'qc-1',
+          stage: 'ON_SITE_INSPECTION',
+          isPassed: true,
+          failReason: null,
+          checkItems: {
+            frameAndFixing: true,
+            aestheticsAndJoints: true,
+            operation: true,
+            waterproofing: true,
+          },
+          evidenceImages: ['projects/project-1/qc/on-site-installation/d1.jpg'],
+          createdAt: new Date(),
+          door: {
+            id: 'door-1',
+            code: 'D-01',
+            doorType: 'SLIDING',
+            system: 'Xingfa 93',
+            rawWidth: 2000,
+            rawHeight: 2200,
+          },
+          inspector: {
+            id: 'qc-1',
+            fullName: 'QC Inspector One',
+            phone: '0909',
+          },
+        },
+      ])
+
+      const result = await service.getSiteQcHistory('project-1')
+
+      expect(result.project.code).toBe('PRJ-001')
+      expect(result.assignedInstallers).toHaveLength(1)
+      expect(result.totalTickets).toBe(1)
+      expect(result.qcTickets[0].door.code).toBe('D-01')
+      expect(result.qcTickets[0].inspector.fullName).toBe('QC Inspector One')
+    })
+  })
+
+  describe('submitHandoverQc (Luồng 5)', () => {
+    it('throws NotFoundException if project not found', async () => {
+      tx.project.findUnique.mockResolvedValue(null)
+      await expect(
+        service.submitHandoverQc('p-none', 'd-1', 'qc-1', {
+          isPassed: true,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: true,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/p-none/qc/final-handover/clean.jpg'],
+        }),
+      ).rejects.toThrow(NotFoundException)
+    })
+
+    it('throws BadRequestException if project status is not allowed (e.g. SURVEYING)', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.SURVEYING,
+        assignedInstallers: [],
+      })
+      await expect(
+        service.submitHandoverQc('project-1', 'door-1', 'qc-1', {
+          isPassed: true,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: true,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/project-1/qc/final-handover/clean.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('throws NotFoundException if door does not exist or belongs to another project', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-2',
+        projectId: 'project-other',
+        code: 'D-02',
+        siteQcStatus: QcItemStatus.PASSED,
+      })
+
+      await expect(
+        service.submitHandoverQc('project-1', 'door-2', 'qc-1', {
+          isPassed: true,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: true,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/project-1/qc/final-handover/clean.jpg'],
+        }),
+      ).rejects.toThrow(NotFoundException)
+    })
+
+    it('throws BadRequestException if door has not passed site QC (siteQcStatus !== PASSED)', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        projectId: 'project-1',
+        code: 'D-01',
+        siteQcStatus: QcItemStatus.PENDING,
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitHandoverQc('project-1', 'door-1', 'qc-1', {
+          isPassed: true,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: true,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/project-1/qc/final-handover/clean.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('throws BadRequestException if isPassed = false but failReason is missing', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        projectId: 'project-1',
+        code: 'D-01',
+        siteQcStatus: QcItemStatus.PASSED,
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitHandoverQc('project-1', 'door-1', 'qc-1', {
+          isPassed: false,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: false,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/project-1/qc/final-handover/dirty.jpg'],
+          failReason: '   ',
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('throws BadRequestException if isPassed = true but some checkItems are false', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        projectId: 'project-1',
+        code: 'D-01',
+        siteQcStatus: QcItemStatus.PASSED,
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitHandoverQc('project-1', 'door-1', 'qc-1', {
+          isPassed: true,
+          checkItems: {
+            protectiveFilmRemoved: true,
+            cleanedAndPolished: false,
+            accessoriesAndKeysComplete: true,
+          },
+          evidenceKeys: ['projects/project-1/qc/final-handover/clean.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('submits passed handover QC for door and returns allDoorsHandoverPassed = true if 0 remaining', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [{ id: 'inst-1', fullName: 'Installer One', phone: '0901' }],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        projectId: 'project-1',
+        code: 'D-01',
+        siteQcStatus: QcItemStatus.PASSED,
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+      evidenceStorage.assertEvidenceKeys.mockResolvedValue(undefined)
+      tx.door.update.mockResolvedValue({ id: 'door-1', handoverQcStatus: QcItemStatus.PASSED })
+      tx.qcTicket.create.mockResolvedValue({ id: 'ticket-handover-1' })
+      tx.auditLog.create.mockResolvedValue({})
+      tx.door.count.mockResolvedValue(0)
+
+      const result = await service.submitHandoverQc('project-1', 'door-1', 'qc-1', {
+        isPassed: true,
+        checkItems: {
+          protectiveFilmRemoved: true,
+          cleanedAndPolished: true,
+          accessoriesAndKeysComplete: true,
+        },
+        evidenceKeys: ['projects/project-1/qc/final-handover/clean.jpg'],
+      })
+
+      expect(result.handoverQcStatus).toBe(QcItemStatus.PASSED)
+      expect(result.allDoorsHandoverPassed).toBe(true)
+      expect(result.remainingDoorsNotPassed).toBe(0)
+    })
+  })
+
+  describe('getHandoverStatus (Luồng 5)', () => {
+    it('throws NotFoundException if project not found', async () => {
+      tx.project.findUnique.mockResolvedValue(null)
+      await expect(service.getHandoverStatus('not-found')).rejects.toThrow(NotFoundException)
+    })
+
+    it('returns handover status breakdown with readyForCompleteHandover flag', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'inst-1', fullName: 'Installer One', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+      tx.door.findMany.mockResolvedValue([
+        {
+          id: 'door-1',
+          code: 'D-01',
+          doorType: 'SLIDING',
+          system: 'Xingfa 93',
+          rawWidth: 2000,
+          rawHeight: 2200,
+          siteQcStatus: QcItemStatus.PASSED,
+          handoverQcStatus: QcItemStatus.PASSED,
+          handoverQcCheckedAt: new Date(),
+          handoverQcCheckedById: 'qc-1',
+          handoverQcFailReason: null,
+        },
+        {
+          id: 'door-2',
+          code: 'D-02',
+          doorType: 'CASEMENT',
+          system: 'Xingfa 55',
+          rawWidth: 900,
+          rawHeight: 2200,
+          siteQcStatus: QcItemStatus.PASSED,
+          handoverQcStatus: QcItemStatus.PENDING,
+          handoverQcCheckedAt: null,
+          handoverQcCheckedById: null,
+          handoverQcFailReason: null,
+        },
+      ])
+
+      const result = await service.getHandoverStatus('project-1')
+
+      expect(result.summary.totalDoors).toBe(2)
+      expect(result.summary.sitePassedDoors).toBe(2)
+      expect(result.summary.handoverPassedDoors).toBe(1)
+      expect(result.summary.handoverPendingDoors).toBe(1)
+      expect(result.summary.readyForCompleteHandover).toBe(false)
+    })
+  })
+
+  describe('completeHandover (Luồng 5)', () => {
+    it('throws NotFoundException if project not found', async () => {
+      tx.project.findUnique.mockResolvedValue(null)
+      await expect(service.completeHandover('not-found', 'owner-1')).rejects.toThrow(NotFoundException)
+    })
+
+    it('throws BadRequestException if project is already HANDED_OVER', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.HANDED_OVER,
+        assignedInstallers: [],
+      })
+      await expect(service.completeHandover('project-1', 'owner-1')).rejects.toThrow(BadRequestException)
+    })
+
+    it('throws BadRequestException if project has 0 doors', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.QC_PASSED,
+        assignedInstallers: [],
+      })
+      tx.door.count.mockResolvedValue(0)
+      await expect(service.completeHandover('project-1', 'owner-1')).rejects.toThrow(BadRequestException)
+    })
+
+    it('throws BadRequestException if not all doors have passed handover QC', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.count.mockResolvedValue(2)
+      tx.door.findMany.mockResolvedValue([{ id: 'door-2', code: 'D-02', handoverQcStatus: QcItemStatus.PENDING }])
+
+      await expect(service.completeHandover('project-1', 'owner-1')).rejects.toThrow(BadRequestException)
+    })
+
+    it('successfully transitions project status to HANDED_OVER when 100% doors passed handover QC', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.QC_PASSED,
+        assignedInstallers: [{ id: 'inst-1', fullName: 'Installer One', phone: '0901' }],
+      })
+      tx.door.count.mockResolvedValue(2)
+      tx.door.findMany.mockResolvedValue([]) // 0 doors not passed
+      tx.project.update.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.HANDED_OVER,
+      })
+      tx.auditLog.create.mockResolvedValue({})
+
+      const result = await service.completeHandover('project-1', 'owner-1', {
+        note: 'Bàn giao sạch sẽ, đúng tiến độ',
+      })
+
+      expect(result.project.status).toBe(ProjectStatus.HANDED_OVER)
+      expect(result.message).toContain('HANDED_OVER')
+    })
   })
 })
