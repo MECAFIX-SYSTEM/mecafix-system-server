@@ -403,6 +403,24 @@ export class NotificationsService {
             },
           }),
         )
+
+        if (params.installerIds?.length) {
+          for (const installerId of params.installerIds) {
+            promises.push(
+              this.sendToUser(installerId, {
+                title: 'Hoàn tất nghiệm thu lắp đặt công trình',
+                content: `Tất cả các bộ cửa thuộc công trình ${params.projectCode} đã nghiệm thu đạt chuẩn (QC_PASSED). Cảm ơn đội thợ đã hoàn thành tốt công tác lắp đặt.`,
+                type: NotificationType.STATUS_CHANGED,
+                referenceType: 'Project',
+                referenceId: params.projectId,
+                metadata: {
+                  ...metadata,
+                  nextStatus: ProjectStatus.QC_PASSED,
+                },
+              }),
+            )
+          }
+        }
       }
     } else {
       promises.push(
@@ -582,8 +600,14 @@ export class NotificationsService {
     // Luôn thông báo cho Chủ xưởng
     promises.push(
       this.sendToRoles([UserRole.SHOP_OWNER], {
-        title: 'Cập nhật trạng thái dự án',
-        content: `Dự án ${params.projectCode} đã chuyển trạng thái sang ${params.nextStatus}.`,
+        title:
+          params.nextStatus === ProjectStatus.INSTALLING
+            ? 'Công trình bắt đầu thi công lắp đặt'
+            : 'Cập nhật trạng thái dự án',
+        content:
+          params.nextStatus === ProjectStatus.INSTALLING
+            ? `Công trình ${params.projectCode} đã chuyển sang giai đoạn thi công lắp đặt tại hiện trường (INSTALLING).`
+            : `Dự án ${params.projectCode} đã chuyển trạng thái sang ${params.nextStatus}.`,
         type: NotificationType.STATUS_CHANGED,
         referenceType: 'Project',
         referenceId: params.projectId,
@@ -591,20 +615,33 @@ export class NotificationsService {
       }),
     )
 
-    // Nếu chuyển sang INSTALLING -> thông báo cho đội thợ lắp
-    if (params.nextStatus === ProjectStatus.INSTALLING && params.installerIds?.length) {
-      for (const installerId of params.installerIds) {
-        promises.push(
-          this.sendToUser(installerId, {
-            title: 'Bắt đầu lắp đặt công trình',
-            content: `Công trình ${params.projectCode} bắt đầu giai đoạn thi công lắp đặt tại hiện trường.`,
-            type: NotificationType.STATUS_CHANGED,
-            referenceType: 'Project',
-            referenceId: params.projectId,
-            metadata,
-          }),
-        )
+    // Nếu chuyển sang INSTALLING -> thông báo cho đội thợ lắp và QC
+    if (params.nextStatus === ProjectStatus.INSTALLING) {
+      if (params.installerIds?.length) {
+        for (const installerId of params.installerIds) {
+          promises.push(
+            this.sendToUser(installerId, {
+              title: 'Bắt đầu lắp đặt công trình',
+              content: `Công trình ${params.projectCode} bắt đầu giai đoạn thi công lắp đặt tại hiện trường. Vui lòng kiểm tra danh sách cửa và tiến hành lắp đặt.`,
+              type: NotificationType.STATUS_CHANGED,
+              referenceType: 'Project',
+              referenceId: params.projectId,
+              metadata,
+            }),
+          )
+        }
       }
+
+      promises.push(
+        this.sendToRoles([UserRole.QC_INSPECTOR], {
+          title: 'Công trình bắt đầu lắp đặt hiện trường',
+          content: `Công trình ${params.projectCode} đã bắt đầu thi công lắp đặt tại hiện trường. Sẵn sàng cho công tác kiểm định kỹ thuật 4 tiêu chí.`,
+          type: NotificationType.STATUS_CHANGED,
+          referenceType: 'Project',
+          referenceId: params.projectId,
+          metadata,
+        }),
+      )
     }
 
     // Nếu chuyển sang QC_PASSED (Nghiệm thu hiện trường đạt) -> thông báo cho thợ lắp
