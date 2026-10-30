@@ -23,6 +23,8 @@ import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
+import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
+import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -568,6 +570,89 @@ export class ProjectsController {
   @ApiResponse({ status: 404, description: 'Không tìm thấy công trình' })
   async getSiteQcHistory(@Param('id') id: string) {
     return this.projectsService.getSiteQcHistory(id)
+  }
+
+  // =========================================================================
+  // LUỒNG 5: VỆ SINH & NGHIỆM THU BÀN GIAO NỘI BỘ (FINAL_HANDOVER)
+  // =========================================================================
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Post(':id/qc/handover/doors/:doorId')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Nghiệm thu vệ sinh & phụ kiện bàn giao cho MỘT bộ cửa (3 tiêu chí)',
+    description: `
+Đánh giá nghiệm thu vệ sinh và rà soát phụ kiện bàn giao cho từng bộ cửa theo 3 tiêu chí:
+1. **Lột màng bảo vệ**: Đã bóc sạch băng keo, màng nilon bảo vệ trên toàn bộ khung nhôm và kính.
+2. **Lau kính & Hút bụi**: Kính sạch trong 2 mặt, không dính vệt keo/silicone, hút sạch bụi bẩn rãnh ray trượt.
+3. **Phụ kiện bàn giao**: Đầy đủ phụ kiện (chìa khóa cơ, nắp chụp lỗ vít, hít/chặn cửa).
+
+- **Điều kiện tiên quyết**: Bộ cửa phải có \`siteQcStatus = PASSED\` (đã nghiệm thu lắp đặt xong ở Luồng 4).
+- **isPassed = true**: Cả 3 tiêu chí phải đạt. Bộ cửa chuyển \`handoverQcStatus = PASSED\`. Bắt buộc gửi ảnh minh chứng hoàn thiện.
+- **isPassed = false**: Bắt buộc nhập \`failReason\` và ảnh minh chứng lỗi. Bộ cửa chuyển \`handoverQcStatus = REJECTED\`.
+- Khi 100% các bộ cửa đạt \`handoverQcStatus = PASSED\`, hệ thống tự động thông báo Chủ xưởng để tiến hành chốt hoàn thành bàn giao.
+    `,
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiParam({ name: 'doorId', description: 'ID bộ cửa cần nghiệm thu vệ sinh' })
+  @ApiBody({ type: SubmitHandoverQcDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã lưu biên bản nghiệm thu vệ sinh & phụ kiện bàn giao',
+  })
+  async submitHandoverQc(
+    @Param('id') id: string,
+    @Param('doorId') doorId: string,
+    @Body() dto: SubmitHandoverQcDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.submitHandoverQc(id, doorId, user.id, dto)
+  }
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Get(':id/qc/handover-status')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG / THỢ LẮP] Xem tiến độ vệ sinh & phụ kiện bàn giao toàn bộ cửa',
+    description:
+      'Trả danh sách toàn bộ các bộ cửa kèm trạng thái lắp đặt (siteQcStatus) và trạng thái vệ sinh bàn giao (handoverQcStatus), tỷ lệ hoàn thành và cờ readyForCompleteHandover.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Tiến độ nghiệm thu vệ sinh & bàn giao' })
+  async getHandoverStatus(@Param('id') id: string) {
+    return this.projectsService.getHandoverStatus(id)
+  }
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Get(':id/qc/handover-history')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG / THỢ LẮP] Xem lịch sử biên bản nghiệm thu vệ sinh & bàn giao',
+    description:
+      'Trả danh sách toàn bộ các biên bản nghiệm thu (QcTicket stage: FINAL_HANDOVER) của dự án, bao gồm chi tiết 3 tiêu chí, lý do lỗi, ảnh minh chứng, bộ cửa và nhân sự QC kiểm định.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Lịch sử biên bản nghiệm thu vệ sinh bàn giao' })
+  async getHandoverQcHistory(@Param('id') id: string) {
+    return this.projectsService.getHandoverQcHistory(id)
+  }
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Post(':id/complete-handover')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xác nhận hoàn tất nghiệm thu bàn giao công trình (HANDED_OVER)',
+    description: `
+Chủ xưởng bấm hoàn tất bàn giao sau khi toàn bộ cửa đã được QC nghiệm thu vệ sinh đạt chuẩn (100% bộ cửa có \`handoverQcStatus = PASSED\`).
+Công trình chính thức chuyển trạng thái sang \`HANDED_OVER\`.
+Hệ thống bắn thông báo hoàn tất đến Chủ xưởng, QC và toàn bộ đội thợ thi công.
+    `,
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiBody({ type: CompleteHandoverDto, required: false })
+  @ApiResponse({ status: 200, description: 'Công trình hoàn tất bàn giao thành công' })
+  async completeHandover(@Param('id') id: string, @Body() dto: CompleteHandoverDto, @CurrentUser() user: User) {
+    return this.projectsService.completeHandover(id, user.id, dto)
   }
 
   @Patch(':id/unit-price')
