@@ -5,7 +5,7 @@ import { NotificationsGateway } from './notifications.gateway'
 import { Notification, NotificationDocument, NotificationType } from './schemas/notification.schema'
 import { CreateNotificationDto } from './dto/create-notification.dto'
 import { QueryNotificationDto } from './dto/query-notification.dto'
-import { ProjectStatus, UserRole } from '@prisma/client'
+import { ProjectStatus, QcStage, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 
 @Injectable()
@@ -28,6 +28,7 @@ export class NotificationsService {
       type: dto.type,
       referenceType: dto.referenceType,
       referenceId: dto.referenceId,
+      metadata: dto.metadata || {},
       isRead: false,
     })
 
@@ -61,6 +62,7 @@ export class NotificationsService {
       type: dto.type,
       referenceType: dto.referenceType,
       referenceId: dto.referenceId,
+      metadata: dto.metadata || {},
       isRead: false,
     }))
 
@@ -89,15 +91,19 @@ export class NotificationsService {
   async notifyProjectAssigned(params: { userId: string; role: UserRole; projectCode: string; projectId: string }) {
     let title = 'Được phân công công trình'
     let content = `Bạn được phân công vào dự án ${params.projectCode}.`
+    let stage = 'PROJECT'
     if (params.role === UserRole.SURVEYOR) {
       title = 'Được phân công khảo sát đo đạc'
       content = `Bạn đã được phân công khảo sát đo đạc cho công trình ${params.projectCode}.`
+      stage = 'SURVEY'
     } else if (params.role === UserRole.WORKSHOP_FABRICATOR) {
       title = 'Được phân công gia công xưởng'
       content = `Bạn được phân công phụ trách gia công cho dự án ${params.projectCode}.`
+      stage = 'CUTTING_INSPECTION'
     } else if (params.role === UserRole.ON_SITE_INSTALLER) {
       title = 'Được phân công lắp đặt hiện trường'
       content = `Bạn được phân công vào đội lắp đặt công trình ${params.projectCode}.`
+      stage = 'ON_SITE_INSPECTION'
     }
 
     return this.sendToUser(params.userId, {
@@ -106,6 +112,12 @@ export class NotificationsService {
       type: NotificationType.PROJECT_ASSIGNED,
       referenceType: 'Project',
       referenceId: params.projectId,
+      metadata: {
+        projectId: params.projectId,
+        projectCode: params.projectCode,
+        stage,
+        role: params.role,
+      },
     })
   }
 
@@ -119,6 +131,11 @@ export class NotificationsService {
       type: NotificationType.SURVEY_COMPLETED,
       referenceType: 'Project',
       referenceId: projectId,
+      metadata: {
+        projectId,
+        projectCode,
+        stage: 'SURVEY',
+      },
     })
   }
 
@@ -126,6 +143,13 @@ export class NotificationsService {
    * Chủ xưởng chốt sản xuất -> Thông báo cho Thợ xưởng (fabricator) & QC_INSPECTOR
    */
   async notifyCutListReady(params: { fabricatorId?: string | null; projectCode: string; projectId: string }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.CUTTING_INSPECTION,
+      stageKind: 'cutting',
+    }
+
     if (params.fabricatorId) {
       void this.sendToUser(params.fabricatorId, {
         title: 'Sơ đồ cắt nhôm đã sẵn sàng',
@@ -133,6 +157,7 @@ export class NotificationsService {
         type: NotificationType.CUT_LIST_READY,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       }).catch(() => undefined)
     }
 
@@ -142,6 +167,7 @@ export class NotificationsService {
       type: NotificationType.CUT_LIST_READY,
       referenceType: 'Project',
       referenceId: params.projectId,
+      metadata,
     })
   }
 
@@ -155,6 +181,12 @@ export class NotificationsService {
       type: NotificationType.CUTTING_COMPLETED,
       referenceType: 'Project',
       referenceId: projectId,
+      metadata: {
+        projectId,
+        projectCode,
+        stage: QcStage.CUTTING_INSPECTION,
+        stageKind: 'cutting',
+      },
     })
   }
 
@@ -169,6 +201,16 @@ export class NotificationsService {
     itemId: string
     projectId: string
   }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.CUTTING_INSPECTION,
+      stageKind: 'cutting',
+      itemId: params.itemId,
+      pieceLabel: params.pieceLabel,
+      failReason: params.failReason,
+    }
+
     if (params.fabricatorId) {
       void this.sendToUser(params.fabricatorId, {
         title: 'Thanh nhôm không đạt QC',
@@ -176,6 +218,7 @@ export class NotificationsService {
         type: NotificationType.QC_REJECTED,
         referenceType: 'DoorCutItem',
         referenceId: params.itemId,
+        metadata,
       }).catch(() => undefined)
     }
 
@@ -185,6 +228,7 @@ export class NotificationsService {
       type: NotificationType.QC_REJECTED,
       referenceType: 'DoorCutItem',
       referenceId: params.itemId,
+      metadata,
     })
   }
 
@@ -197,6 +241,15 @@ export class NotificationsService {
     projectId: string
     failReason?: string
   }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.CUTTING_INSPECTION,
+      stageKind: 'cutting',
+      isPassed: params.isPassed,
+      failReason: params.failReason,
+    }
+
     if (params.isPassed) {
       return this.sendToRoles([UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR], {
         title: 'QC cắt nhôm đạt',
@@ -204,6 +257,7 @@ export class NotificationsService {
         type: NotificationType.QC_PASSED,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       })
     }
 
@@ -213,6 +267,7 @@ export class NotificationsService {
       type: NotificationType.QC_REJECTED,
       referenceType: 'Project',
       referenceId: params.projectId,
+      metadata,
     })
   }
 
@@ -226,6 +281,14 @@ export class NotificationsService {
       type: NotificationType.FRAME_ASSEMBLED,
       referenceType: 'Door',
       referenceId: params.doorId,
+      metadata: {
+        projectId: params.projectId,
+        projectCode: params.projectCode,
+        stage: QcStage.FRAME_INSTALLATION_INSPECTION,
+        stageKind: 'frame',
+        doorId: params.doorId,
+        doorCode: params.doorCode,
+      },
     })
   }
 
@@ -235,10 +298,22 @@ export class NotificationsService {
   async notifyDoorFrameQcResult(params: {
     isPassed: boolean
     projectCode: string
+    projectId: string
     doorCode: string
     doorId: string
     failReason?: string
   }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.FRAME_INSTALLATION_INSPECTION,
+      stageKind: 'frame',
+      doorId: params.doorId,
+      doorCode: params.doorCode,
+      isPassed: params.isPassed,
+      failReason: params.failReason,
+    }
+
     if (params.isPassed) {
       return this.sendToRoles([UserRole.SHOP_OWNER], {
         title: 'QC khung bộ cửa đạt',
@@ -246,6 +321,7 @@ export class NotificationsService {
         type: NotificationType.QC_PASSED,
         referenceType: 'Door',
         referenceId: params.doorId,
+        metadata,
       })
     }
 
@@ -255,6 +331,7 @@ export class NotificationsService {
       type: NotificationType.QC_REJECTED,
       referenceType: 'Door',
       referenceId: params.doorId,
+      metadata,
     })
   }
 
@@ -268,6 +345,12 @@ export class NotificationsService {
       type: NotificationType.GLASS_ORDER_READY,
       referenceType: 'Project',
       referenceId: projectId,
+      metadata: {
+        projectId,
+        projectCode,
+        stage: QcStage.GLASS_INSPECTION,
+        stageKind: 'glass',
+      },
     })
   }
 
@@ -281,6 +364,16 @@ export class NotificationsService {
     passedCount: number
     failedCount: number
   }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.GLASS_INSPECTION,
+      stageKind: 'glass',
+      allGlassDelivered: params.allGlassDelivered,
+      passedCount: params.passedCount,
+      failedCount: params.failedCount,
+    }
+
     if (params.allGlassDelivered) {
       return this.sendToRoles([UserRole.WORKSHOP_FABRICATOR, UserRole.SHOP_OWNER], {
         title: 'Kính dự án đã về xưởng đầy đủ',
@@ -288,6 +381,7 @@ export class NotificationsService {
         type: NotificationType.GLASS_DELIVERED,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       })
     }
 
@@ -298,6 +392,7 @@ export class NotificationsService {
         type: NotificationType.QC_REJECTED,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       })
     }
 
@@ -308,6 +403,7 @@ export class NotificationsService {
         type: NotificationType.QC_PASSED,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       })
     }
 
@@ -318,6 +414,13 @@ export class NotificationsService {
    * Dự án đạt QC xưởng và sẵn sàng xuất xưởng (READY_TO_SHIP) -> Thông báo cho Đội thợ lắp & SHOP_OWNER
    */
   async notifyReadyToShip(projectCode: string, projectId: string, installerIds: string[] = []) {
+    const metadata = {
+      projectId,
+      projectCode,
+      stage: 'READY_TO_SHIP',
+      status: ProjectStatus.READY_TO_SHIP,
+    }
+
     for (const installerId of installerIds) {
       void this.sendToUser(installerId, {
         title: 'Công trình sẵn sàng xuất xưởng',
@@ -325,6 +428,7 @@ export class NotificationsService {
         type: NotificationType.READY_TO_SHIP,
         referenceType: 'Project',
         referenceId: projectId,
+        metadata,
       }).catch(() => undefined)
     }
 
@@ -334,6 +438,7 @@ export class NotificationsService {
       type: NotificationType.READY_TO_SHIP,
       referenceType: 'Project',
       referenceId: projectId,
+      metadata,
     })
   }
 
@@ -348,6 +453,32 @@ export class NotificationsService {
   }) {
     const promises: Promise<unknown>[] = []
 
+    const stage =
+      params.nextStatus === ProjectStatus.INSTALLING
+        ? QcStage.ON_SITE_INSPECTION
+        : params.nextStatus === ProjectStatus.QC_PASSED
+          ? QcStage.ON_SITE_INSPECTION
+          : params.nextStatus === ProjectStatus.HANDED_OVER
+            ? QcStage.FINAL_HANDOVER
+            : params.nextStatus
+
+    const stageKind =
+      params.nextStatus === ProjectStatus.INSTALLING
+        ? 'installation'
+        : params.nextStatus === ProjectStatus.QC_PASSED
+          ? 'installation'
+          : params.nextStatus === ProjectStatus.HANDED_OVER
+            ? 'handover'
+            : undefined
+
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage,
+      stageKind,
+      nextStatus: params.nextStatus,
+    }
+
     // Luôn thông báo cho Chủ xưởng
     promises.push(
       this.sendToRoles([UserRole.SHOP_OWNER], {
@@ -356,6 +487,7 @@ export class NotificationsService {
         type: NotificationType.STATUS_CHANGED,
         referenceType: 'Project',
         referenceId: params.projectId,
+        metadata,
       }),
     )
 
@@ -369,6 +501,7 @@ export class NotificationsService {
             type: NotificationType.STATUS_CHANGED,
             referenceType: 'Project',
             referenceId: params.projectId,
+            metadata,
           }),
         )
       }
@@ -384,6 +517,7 @@ export class NotificationsService {
             type: NotificationType.QC_PASSED,
             referenceType: 'Project',
             referenceId: params.projectId,
+            metadata,
           }),
         )
       }
@@ -399,6 +533,7 @@ export class NotificationsService {
             type: NotificationType.STATUS_CHANGED,
             referenceType: 'Project',
             referenceId: params.projectId,
+            metadata,
           }),
         )
       }
