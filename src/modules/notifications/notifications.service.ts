@@ -336,6 +336,106 @@ export class NotificationsService {
   }
 
   /**
+   * Kết quả QC lắp đặt hiện trường từng bộ cửa (Luồng 4) -> Thông báo SHOP_OWNER & thợ lắp ON_SITE_INSTALLER
+   */
+  async notifySiteQcResult(params: {
+    isPassed: boolean
+    projectCode: string
+    projectId: string
+    doorCode: string
+    doorId: string
+    installerIds?: string[]
+    failReason?: string
+    allDoorsPassed?: boolean
+  }) {
+    const metadata = {
+      projectId: params.projectId,
+      projectCode: params.projectCode,
+      stage: QcStage.ON_SITE_INSPECTION,
+      stageKind: 'site-installation',
+      doorId: params.doorId,
+      doorCode: params.doorCode,
+      isPassed: params.isPassed,
+      failReason: params.failReason,
+      allDoorsPassed: params.allDoorsPassed,
+    }
+
+    const promises: Promise<unknown>[] = []
+
+    if (params.isPassed) {
+      promises.push(
+        this.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC lắp đặt bộ cửa đạt chuẩn',
+          content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} đã nghiệm thu lắp đặt đạt chuẩn 4 tiêu chí. Có thể tiến hành vệ sinh hoàn thiện.`,
+          type: NotificationType.QC_PASSED,
+          referenceType: 'Door',
+          referenceId: params.doorId,
+          metadata,
+        }),
+      )
+
+      if (params.installerIds?.length) {
+        for (const installerId of params.installerIds) {
+          promises.push(
+            this.sendToUser(installerId, {
+              title: 'QC lắp đặt bộ cửa đạt chuẩn',
+              content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} đã nghiệm thu đạt chuẩn. Bạn có thể tiến hành vệ sinh bộ cửa này.`,
+              type: NotificationType.QC_PASSED,
+              referenceType: 'Door',
+              referenceId: params.doorId,
+              metadata,
+            }),
+          )
+        }
+      }
+
+      if (params.allDoorsPassed) {
+        promises.push(
+          this.sendToRoles([UserRole.SHOP_OWNER], {
+            title: 'Nghiệm thu lắp đặt toàn bộ công trình',
+            content: `Tất cả các bộ cửa thuộc công trình ${params.projectCode} đã hoàn tất kiểm định lắp đặt đạt chuẩn. Trạng thái chuyển sang QC_PASSED.`,
+            type: NotificationType.STATUS_CHANGED,
+            referenceType: 'Project',
+            referenceId: params.projectId,
+            metadata: {
+              ...metadata,
+              nextStatus: ProjectStatus.QC_PASSED,
+            },
+          }),
+        )
+      }
+    } else {
+      promises.push(
+        this.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'QC lắp đặt bộ cửa chưa đạt',
+          content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} chưa đạt: ${params.failReason || 'Có tiêu chí lắp đặt chưa đúng kỹ thuật'}.`,
+          type: NotificationType.QC_REJECTED,
+          referenceType: 'Door',
+          referenceId: params.doorId,
+          metadata,
+        }),
+      )
+
+      if (params.installerIds?.length) {
+        for (const installerId of params.installerIds) {
+          promises.push(
+            this.sendToUser(installerId, {
+              title: 'QC lắp đặt bộ cửa chưa đạt',
+              content: `Bộ cửa ${params.doorCode} thuộc công trình ${params.projectCode} bị QC từ chối: ${params.failReason || 'Cần kiểm tra và căn chỉnh lại'}.`,
+              type: NotificationType.QC_REJECTED,
+              referenceType: 'Door',
+              referenceId: params.doorId,
+              metadata,
+            }),
+          )
+        }
+      }
+    }
+
+    await Promise.allSettled(promises)
+  }
+
+  /**
    * Chốt đơn đặt kính gửi nhà máy -> Thông báo cho Thợ xưởng & QC_INSPECTOR
    */
   async notifyGlassOrderConfirmed(projectCode: string, projectId: string) {

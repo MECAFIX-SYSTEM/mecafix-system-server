@@ -1,9 +1,10 @@
 import { BadRequestException } from '@nestjs/common'
-import { GlassOrderStatus, ProjectStatus, QcStage, UserRole } from '@prisma/client'
+import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
 import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { QcEvidenceCategory } from '../../qc/dto/qc-evidence-category.enum'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
@@ -11,11 +12,14 @@ describe('ProjectsService production QC flow', () => {
   const tx = {
     project: {
       findUnique: mockAsync(),
+      update: mockAsync(),
       updateMany: mockAsync(),
     },
     door: {
+      findUnique: mockAsync(),
       findMany: mockAsync(),
       count: mockAsync(),
+      update: mockAsync(),
       updateMany: mockAsync(),
     },
     doorCutItem: {
@@ -468,5 +472,208 @@ describe('ProjectsService production QC flow', () => {
         activeProjects: [],
       }),
     ])
+  })
+
+  describe('submitSiteQc (Luồng 4)', () => {
+    const validCheckItems = {
+      frameAndFixing: true,
+      aestheticsAndJoints: true,
+      operation: true,
+      waterproofing: true,
+    }
+
+    it('rejects if project is not in INSTALLING status', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.MANUFACTURING,
+        assignedInstallers: [],
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: true,
+          checkItems: validCheckItems,
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if isPassed is true but a check item is false', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: true,
+          checkItems: { ...validCheckItems, waterproofing: false },
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('rejects if isPassed is false but failReason is missing', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+
+      await expect(
+        service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+          isPassed: false,
+          checkItems: { ...validCheckItems, operation: false },
+          evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+
+    it('marks door PASSED and auto-transitions project to QC_PASSED when all doors pass', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [{ id: 'installer-1', fullName: 'Thợ lắp 1', phone: '0901' }],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+      tx.door.count.mockResolvedValue(0) // 0 doors remaining not passed
+
+      const result = await service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+        isPassed: true,
+        checkItems: validCheckItems,
+        evidenceKeys: ['projects/project-1/qc/on-site-installation/test.jpg'],
+      })
+
+      expect(evidenceStorage.assertEvidenceKeys).toHaveBeenCalledWith(
+        'project-1',
+        QcEvidenceCategory.ON_SITE_INSTALLATION,
+        ['projects/project-1/qc/on-site-installation/test.jpg'],
+      )
+      expect(tx.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'door-1' },
+          data: expect.objectContaining({
+            siteQcStatus: QcItemStatus.PASSED,
+            siteQcCheckedById: 'inspector-1',
+          }),
+        }),
+      )
+      expect(tx.project.update).toHaveBeenCalledWith({
+        where: { id: 'project-1' },
+        data: { status: ProjectStatus.QC_PASSED },
+      })
+      expect(result.allDoorsSitePassed).toBe(true)
+      expect(result.projectStatus).toBe(ProjectStatus.QC_PASSED)
+    })
+
+    it('marks door REJECTED and leaves project in INSTALLING', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [],
+      })
+      tx.door.findUnique.mockResolvedValue({
+        id: 'door-1',
+        code: 'D-01',
+        projectId: 'project-1',
+        project: { id: 'project-1', code: 'PRJ-001' },
+      })
+      tx.door.count.mockResolvedValue(1)
+
+      const result = await service.submitSiteQc('project-1', 'door-1', 'inspector-1', {
+        isPassed: false,
+        failReason: 'Bản lề bị kẹt, đóng mở kêu cọt kẹt',
+        checkItems: { ...validCheckItems, operation: false },
+        evidenceKeys: ['projects/project-1/qc/on-site-installation/fail.jpg'],
+      })
+
+      expect(tx.door.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'door-1' },
+          data: expect.objectContaining({
+            siteQcStatus: QcItemStatus.REJECTED,
+            siteQcFailReason: 'Bản lề bị kẹt, đóng mở kêu cọt kẹt',
+          }),
+        }),
+      )
+      expect(result.siteQcStatus).toBe(QcItemStatus.REJECTED)
+      expect(result.allDoorsSitePassed).toBe(false)
+      expect(result.projectStatus).toBe(ProjectStatus.INSTALLING)
+    })
+  })
+
+  describe('getSiteStatus (Luồng 4)', () => {
+    it('returns door site QC status and installer details', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'project-1',
+        code: 'PRJ-001',
+        status: ProjectStatus.INSTALLING,
+        assignedInstallers: [
+          { id: 'inst-1', fullName: 'Installer One', phone: '0901', role: UserRole.ON_SITE_INSTALLER },
+        ],
+      })
+      tx.door.findMany.mockResolvedValue([
+        {
+          id: 'door-1',
+          code: 'D-01',
+          doorType: 'SLIDING',
+          system: 'Xingfa 93',
+          rawWidth: 2000,
+          rawHeight: 2200,
+          frameQcStatus: QcItemStatus.PASSED,
+          siteQcStatus: QcItemStatus.PASSED,
+          siteQcCheckedAt: new Date(),
+          siteQcCheckedById: 'qc-1',
+          siteQcFailReason: null,
+          handoverQcStatus: QcItemStatus.PENDING,
+        },
+        {
+          id: 'door-2',
+          code: 'D-02',
+          doorType: 'CASEMENT',
+          system: 'Xingfa 55',
+          rawWidth: 900,
+          rawHeight: 2200,
+          frameQcStatus: QcItemStatus.PASSED,
+          siteQcStatus: QcItemStatus.PENDING,
+          siteQcCheckedAt: null,
+          siteQcCheckedById: null,
+          siteQcFailReason: null,
+          handoverQcStatus: QcItemStatus.PENDING,
+        },
+      ])
+
+      const result = await service.getSiteStatus('project-1')
+
+      expect(result.project.code).toBe('PRJ-001')
+      expect(result.summary.totalDoors).toBe(2)
+      expect(result.summary.passedDoors).toBe(1)
+      expect(result.summary.pendingDoors).toBe(1)
+      expect(result.summary.allDoorsSitePassed).toBe(false)
+      expect(result.assignedInstallers).toHaveLength(1)
+    })
   })
 })

@@ -10,6 +10,7 @@ import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -453,6 +454,72 @@ export class ProjectsController {
   @ApiResponse({ status: 404, description: 'Không tìm thấy project' })
   async getProductionQcHistory(@Param('id') id: string) {
     return this.projectsService.getProductionQcHistory(id)
+  }
+
+  // =========================================================================
+  // LUỒNG 4: THI CÔNG & NGHIỆM THU LẮP ĐẶT HIỆN TRƯỜNG (ON_SITE_INSPECTION)
+  // =========================================================================
+
+  @ApiTags('Luồng 4: Thi công & QC hiện trường')
+  @Post(':id/qc/on-site-installation/doors/:doorId')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Nghiệm thu lắp đặt hiện trường cho MỘT bộ cửa (4 tiêu chí kỹ thuật)',
+    description: `
+Đánh giá nghiệm thu lắp đặt hoàn thiện (khung + kính) tại nhà khách hàng cho từng bộ cửa theo 4 tiêu chí:
+1. **Khung bao & Cố định**: Vuông góc, thẳng nivo, bám chắc vào tường, bơm keo bọt nở và silicone chống thấm kỹ.
+2. **Thẩm mỹ & Mối nối**: Màu nhôm đều, không xước, góc cắt 45 độ kín khít không lệch mí.
+3. **Vận hành**: Đóng mở nhẹ êm, khít gioăng cao su, không xệ cánh, khóa chốt khớp chặt.
+4. **Chống nước**: Lỗ thoát nước thông thoáng, xịt nước thử không bị ngấm vào nhà.
+
+- **isPassed = true**: Cả 4 tiêu chí phải đạt. Bộ cửa chuyển \`siteQcStatus = PASSED\`. Bắt buộc gửi ảnh minh chứng từng tiêu chí để lưu bằng chứng đối chiếu sau này. Thợ có thể tiến hành vệ sinh hoàn thiện ngay cho bộ cửa này. Khi **toàn bộ cửa** đều đạt, dự án tự động chuyển sang \`QC_PASSED\`.
+- **isPassed = false**: Bắt buộc nhập \`failReason\` và ảnh minh chứng lỗi để chủ xưởng và thợ lắp xử lý khắc phục. Bộ cửa chuyển \`siteQcStatus = REJECTED\`.
+    `,
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiParam({ name: 'doorId', description: 'ID bộ cửa cần nghiệm thu' })
+  @ApiBody({ type: SubmitSiteQcDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã lưu biên bản nghiệm thu lắp đặt hiện trường',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'Nghiệm thu lắp đặt bộ cửa D1 ĐẠT chuẩn.',
+          doorId: 'door-uuid',
+          doorCode: 'D1',
+          siteQcStatus: 'PASSED',
+          qcTicketId: 'ticket-uuid',
+          remainingDoorsNotPassed: 0,
+          allDoorsSitePassed: true,
+          projectStatus: 'QC_PASSED',
+        },
+      },
+    },
+  })
+  async submitSiteQc(
+    @Param('id') id: string,
+    @Param('doorId') doorId: string,
+    @Body() dto: SubmitSiteQcDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.submitSiteQc(id, doorId, user.id, dto)
+  }
+
+  @ApiTags('Luồng 4: Thi công & QC hiện trường')
+  @Get(':id/qc/site-status')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG / THỢ LẮP] Xem tiến độ thi công & nghiệm thu lắp đặt hiện trường của dự án',
+    description:
+      'Trả danh sách toàn bộ các bộ cửa của dự án kèm trạng thái nghiệm thu lắp đặt (siteQcStatus: PENDING | PASSED | REJECTED), người kiểm, ngày kiểm, lý do lỗi, và danh sách đội thợ lắp.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Tiến độ nghiệm thu lắp đặt hiện trường' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy công trình' })
+  async getSiteStatus(@Param('id') id: string) {
+    return this.projectsService.getSiteStatus(id)
   }
 
   @Patch(':id/unit-price')
