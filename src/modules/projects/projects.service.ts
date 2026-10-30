@@ -1074,6 +1074,7 @@ export class ProjectsService {
       ?.notifyDoorFrameQcResult({
         isPassed: dto.isPassed,
         projectCode: result.projectCode,
+        projectId,
         doorCode: result.doorCode,
         doorId,
         failReason: dto.failReason,

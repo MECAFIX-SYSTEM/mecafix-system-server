@@ -143,4 +143,51 @@ describe('NotificationsService', () => {
       select: { id: true },
     })
   })
+
+  it('notifyDoorFrameAssembled attaches metadata with projectId, doorId and stage', async () => {
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'qc-1', role: UserRole.QC_INSPECTOR }])
+
+    await service.notifyDoorFrameAssembled({
+      projectCode: 'PRJ-101',
+      doorCode: 'D01',
+      doorId: 'door-123',
+      projectId: 'proj-456',
+    })
+
+    const [insertedDocs] = mockNotificationModel.insertMany.mock.calls[0] as [
+      Array<{ type: string; referenceId: string; metadata?: Record<string, unknown> }>,
+    ]
+    expect(insertedDocs[0].type).toBe(NotificationType.FRAME_ASSEMBLED)
+    expect(insertedDocs[0].referenceId).toBe('door-123')
+    expect(insertedDocs[0].metadata).toMatchObject({
+      projectId: 'proj-456',
+      doorId: 'door-123',
+      doorCode: 'D01',
+      stage: 'FRAME_INSTALLATION_INSPECTION',
+      stageKind: 'frame',
+    })
+  })
+
+  it('notifyDoorFrameQcResult attaches metadata with projectId and qc result', async () => {
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'owner-1', role: UserRole.SHOP_OWNER }])
+
+    await service.notifyDoorFrameQcResult({
+      isPassed: true,
+      projectCode: 'PRJ-101',
+      projectId: 'proj-456',
+      doorCode: 'D01',
+      doorId: 'door-123',
+    })
+
+    const [insertedDocs] = mockNotificationModel.insertMany.mock.calls[0] as [
+      Array<{ type: string; metadata?: Record<string, unknown> }>,
+    ]
+    expect(insertedDocs[0].type).toBe(NotificationType.QC_PASSED)
+    expect(insertedDocs[0].metadata).toMatchObject({
+      projectId: 'proj-456',
+      doorId: 'door-123',
+      isPassed: true,
+      stageKind: 'frame',
+    })
+  })
 })
