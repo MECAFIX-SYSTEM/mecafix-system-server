@@ -31,6 +31,7 @@ import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -2468,5 +2469,309 @@ export class ProjectsService {
       isAvailable: installationProjects.length === 0,
       activeProjects: installationProjects,
     }))
+  }
+
+  /**
+   * [CHỦ XƯỞNG / QC] Bảng điều khiển quan sát toàn diện tình hình QC của tất cả dự án
+   * Phân 3 nhóm:
+   * 1. Sắp duyệt (upcoming): PRODUCTION_CONFIRMED, READY_TO_SHIP
+   * 2. Đang duyệt (in_progress): MANUFACTURING, INSTALLING
+   * 3. Đã duyệt (completed): QC_PASSED, HANDING_OVER, HANDED_OVER
+   */
+  async getQcOverview(query?: QueryQcOverviewDto) {
+    const tab = query?.tab || QcOverviewTab.ALL
+    const search = query?.search?.trim()
+
+    // 1. Xác định tập trạng thái cần truy vấn
+    const UPCOMING_STATUSES: ProjectStatus[] = [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.READY_TO_SHIP]
+    const IN_PROGRESS_STATUSES: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.INSTALLING]
+    const COMPLETED_STATUSES: ProjectStatus[] = [
+      ProjectStatus.QC_PASSED,
+      ProjectStatus.HANDING_OVER,
+      ProjectStatus.HANDED_OVER,
+    ]
+
+    const ALL_QC_RELEVANT_STATUSES = [...UPCOMING_STATUSES, ...IN_PROGRESS_STATUSES, ...COMPLETED_STATUSES]
+
+    let targetStatuses: ProjectStatus[] = ALL_QC_RELEVANT_STATUSES
+    if (tab === QcOverviewTab.UPCOMING) {
+      targetStatuses = UPCOMING_STATUSES
+    } else if (tab === QcOverviewTab.IN_PROGRESS) {
+      targetStatuses = IN_PROGRESS_STATUSES
+    } else if (tab === QcOverviewTab.COMPLETED) {
+      targetStatuses = COMPLETED_STATUSES
+    }
+
+    const whereCondition: Prisma.ProjectWhereInput = {
+      status: { in: targetStatuses },
+    }
+
+    if (search) {
+      whereCondition.OR = [
+        { code: { contains: search, mode: 'insensitive' } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { clientName: { contains: search, mode: 'insensitive' } },
+        { clientPhone: { contains: search, mode: 'insensitive' } },
+      ]
+    }
+
+    const projects = await this.prisma.project.findMany({
+      where: whereCondition,
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        clientName: true,
+        clientPhone: true,
+        clientAddress: true,
+        updatedAt: true,
+        assignedFabricator: {
+          select: { id: true, fullName: true, phone: true },
+        },
+        assignedInstallers: {
+          select: { id: true, fullName: true, phone: true },
+          orderBy: { fullName: 'asc' },
+        },
+        doors: {
+          select: {
+            id: true,
+            code: true,
+            frameQcStatus: true,
+            siteQcStatus: true,
+            handoverQcStatus: true,
+          },
+        },
+        qcTickets: {
+          select: {
+            id: true,
+            stage: true,
+            isPassed: true,
+            failReason: true,
+            createdAt: true,
+            inspector: {
+              select: { id: true, fullName: true, phone: true },
+            },
+            door: {
+              select: { id: true, code: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1, // Lấy biên bản QC mới nhất
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+    })
+
+    const projectIds = projects.map((p) => p.id)
+
+    // Lấy cutItems và glassItems riêng theo projectIds
+    const [cutItems, glassItems] = await Promise.all([
+      this.prisma.doorCutItem.findMany({
+        where: { projectId: { in: projectIds } },
+        select: {
+          id: true,
+          projectId: true,
+          isCut: true,
+          qcStatus: true,
+        },
+      }),
+      this.prisma.doorGlassItem.findMany({
+        where: { projectId: { in: projectIds } },
+        select: {
+          id: true,
+          projectId: true,
+          status: true,
+        },
+      }),
+    ])
+
+    const cutItemsByProject = new Map<string, typeof cutItems>()
+    for (const item of cutItems) {
+      const list = cutItemsByProject.get(item.projectId) ?? []
+      list.push(item)
+      cutItemsByProject.set(item.projectId, list)
+    }
+
+    const glassItemsByProject = new Map<string, typeof glassItems>()
+    for (const item of glassItems) {
+      const list = glassItemsByProject.get(item.projectId) ?? []
+      list.push(item)
+      glassItemsByProject.set(item.projectId, list)
+    }
+
+    // 2. Format dữ liệu từng dự án kèm metrics chi tiết
+    const formattedProjects = projects.map((p) => {
+      // Phân nhóm
+      let group: 'upcoming' | 'in_progress' | 'completed' = 'in_progress'
+      if (UPCOMING_STATUSES.includes(p.status)) {
+        group = 'upcoming'
+      } else if (COMPLETED_STATUSES.includes(p.status)) {
+        group = 'completed'
+      }
+
+      const pCutItems = cutItemsByProject.get(p.id) ?? []
+      const pGlassItems = glassItemsByProject.get(p.id) ?? []
+
+      // 1. Thống kê QC Cắt nhôm
+      const totalCutItems = pCutItems.length
+      const cutPassed = pCutItems.filter((i) => i.qcStatus === QcItemStatus.PASSED).length
+      const cutRejected = pCutItems.filter((i) => i.qcStatus === QcItemStatus.REJECTED).length
+      const cutPending = pCutItems.filter((i) => i.qcStatus === QcItemStatus.PENDING).length
+      const isCuttingFullyPassed = totalCutItems > 0 && cutPassed === totalCutItems
+
+      // 2. Thống kê QC Khung cửa (Xưởng)
+      const totalDoors = p.doors.length
+      const framePassed = p.doors.filter((d) => d.frameQcStatus === QcItemStatus.PASSED).length
+      const frameRejected = p.doors.filter((d) => d.frameQcStatus === QcItemStatus.REJECTED).length
+      const framePending = p.doors.filter((d) => d.frameQcStatus === QcItemStatus.PENDING).length
+      const isFrameFullyPassed = totalDoors > 0 && framePassed === totalDoors
+
+      // 3. Thống kê QC Kính
+      const totalGlassItems = pGlassItems.length
+      const glassDelivered = pGlassItems.filter((g) => g.status === GlassOrderStatus.DELIVERED).length
+      const glassOrdered = pGlassItems.filter((g) => g.status === GlassOrderStatus.ORDERED).length
+      const isGlassFullyDelivered = totalGlassItems > 0 && glassDelivered === totalGlassItems
+
+      // 4. Thống kê QC Lắp đặt hiện trường (Luồng 4)
+      const sitePassed = p.doors.filter((d) => d.siteQcStatus === QcItemStatus.PASSED).length
+      const siteRejected = p.doors.filter((d) => d.siteQcStatus === QcItemStatus.REJECTED).length
+      const sitePending = p.doors.filter((d) => d.siteQcStatus === QcItemStatus.PENDING).length
+      const isSiteFullyPassed = totalDoors > 0 && sitePassed === totalDoors
+
+      // 5. Thống kê QC Vệ sinh bàn giao (Luồng 5)
+      const handoverPassed = p.doors.filter((d) => d.handoverQcStatus === QcItemStatus.PASSED).length
+      const handoverRejected = p.doors.filter((d) => d.handoverQcStatus === QcItemStatus.REJECTED).length
+      const handoverPending = p.doors.filter((d) => d.handoverQcStatus === QcItemStatus.PENDING).length
+      const isHandoverFullyPassed = totalDoors > 0 && handoverPassed === totalDoors
+
+      // Xác định công đoạn hiện tại đang cần QC chú ý
+      let currentQcStage = 'Chưa bắt đầu QC'
+      if (p.status === ProjectStatus.PRODUCTION_CONFIRMED) {
+        currentQcStage = 'Sắp cắt nhôm (Chờ thợ cắt xong)'
+      } else if (p.status === ProjectStatus.MANUFACTURING) {
+        if (!isCuttingFullyPassed) {
+          currentQcStage = 'Đang kiểm tra QC cắt nhôm'
+        } else if (!isFrameFullyPassed) {
+          currentQcStage = 'Đang kiểm tra QC lắp ráp khung cửa tại xưởng'
+        } else if (!isGlassFullyDelivered) {
+          currentQcStage = 'Đang kiểm tra & nghiệm thu kính nhận từ nhà máy'
+        } else {
+          currentQcStage = 'Đã hoàn tất QC tại xưởng (Sẵn sàng đóng gói xuất xưởng)'
+        }
+      } else if (p.status === ProjectStatus.READY_TO_SHIP) {
+        currentQcStage = 'Đã xuất xưởng (Sắp tới công trường để thi công)'
+      } else if (p.status === ProjectStatus.INSTALLING) {
+        if (!isSiteFullyPassed) {
+          currentQcStage = `Đang thi công & QC lắp đặt hiện trường (${sitePassed}/${totalDoors} cửa đạt)`
+        } else {
+          currentQcStage = `Đang vệ sinh & nghiệm thu bàn giao (${handoverPassed}/${totalDoors} cửa đạt)`
+        }
+      } else if (p.status === ProjectStatus.QC_PASSED) {
+        currentQcStage = `Đã đạt 100% QC lắp đặt - Đang hoàn tất vệ sinh (${handoverPassed}/${totalDoors} cửa đạt)`
+      } else if (p.status === ProjectStatus.HANDING_OVER) {
+        currentQcStage = 'Đang hoàn tất thủ tục bàn giao'
+      } else if (p.status === ProjectStatus.HANDED_OVER) {
+        currentQcStage = 'Đã hoàn thành bàn giao toàn diện'
+      }
+
+      return {
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        status: p.status,
+        group,
+        client: {
+          name: p.clientName,
+          phone: p.clientPhone,
+          address: p.clientAddress,
+        },
+        assignedFabricator: p.assignedFabricator,
+        assignedInstallers: p.assignedInstallers,
+        currentQcStage,
+        qcProgress: {
+          cutting: {
+            total: totalCutItems,
+            passed: cutPassed,
+            rejected: cutRejected,
+            pending: cutPending,
+            isFullyPassed: isCuttingFullyPassed,
+          },
+          frame: {
+            total: totalDoors,
+            passed: framePassed,
+            rejected: frameRejected,
+            pending: framePending,
+            isFullyPassed: isFrameFullyPassed,
+          },
+          glass: {
+            total: totalGlassItems,
+            delivered: glassDelivered,
+            ordered: glassOrdered,
+            isFullyDelivered: isGlassFullyDelivered,
+          },
+          siteInstallation: {
+            total: totalDoors,
+            passed: sitePassed,
+            rejected: siteRejected,
+            pending: sitePending,
+            isFullyPassed: isSiteFullyPassed,
+          },
+          handover: {
+            total: totalDoors,
+            passed: handoverPassed,
+            rejected: handoverRejected,
+            pending: handoverPending,
+            isFullyPassed: isHandoverFullyPassed,
+          },
+        },
+        latestQcTicket: p.qcTickets[0] || null,
+        updatedAt: p.updatedAt,
+      }
+    })
+
+    // 3. Tính tổng số lượng theo từng tab để hiển thị badge số lượng trên giao diện
+    const allCountQuery = await this.prisma.project.groupBy({
+      by: ['status'],
+      _count: { id: true },
+      where: {
+        status: { in: ALL_QC_RELEVANT_STATUSES },
+        ...(search
+          ? {
+              OR: [
+                { code: { contains: search, mode: 'insensitive' } },
+                { name: { contains: search, mode: 'insensitive' } },
+                { clientName: { contains: search, mode: 'insensitive' } },
+                { clientPhone: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+    })
+
+    let upcomingCount = 0
+    let inProgressCount = 0
+    let completedCount = 0
+
+    for (const item of allCountQuery) {
+      if (UPCOMING_STATUSES.includes(item.status)) {
+        upcomingCount += item._count.id
+      } else if (IN_PROGRESS_STATUSES.includes(item.status)) {
+        inProgressCount += item._count.id
+      } else if (COMPLETED_STATUSES.includes(item.status)) {
+        completedCount += item._count.id
+      }
+    }
+
+    return {
+      summary: {
+        total: upcomingCount + inProgressCount + completedCount,
+        upcomingCount,
+        inProgressCount,
+        completedCount,
+        currentTab: tab,
+      },
+      projects: formattedProjects,
+    }
   }
 }

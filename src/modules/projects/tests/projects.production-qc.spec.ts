@@ -5,6 +5,7 @@ import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
 import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 import { QcEvidenceCategory } from '../../qc/dto/qc-evidence-category.enum'
+import { QcOverviewTab } from '../dto/query-qc-overview.dto'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
@@ -12,6 +13,8 @@ describe('ProjectsService production QC flow', () => {
   const tx = {
     project: {
       findUnique: mockAsync(),
+      findMany: mockAsync(),
+      groupBy: mockAsync(),
       update: mockAsync(),
       updateMany: mockAsync(),
     },
@@ -1148,6 +1151,76 @@ describe('ProjectsService production QC flow', () => {
 
       expect(result.project.status).toBe(ProjectStatus.HANDED_OVER)
       expect(result.message).toContain('HANDED_OVER')
+    })
+  })
+
+  describe('getQcOverview (Dashboard QC)', () => {
+    it('returns grouped projects and summary counts', async () => {
+      tx.project.findMany.mockResolvedValue([
+        {
+          id: 'p-1',
+          code: 'PRJ-001',
+          name: 'Biệt thự A',
+          status: ProjectStatus.MANUFACTURING,
+          clientName: 'Khách 1',
+          clientPhone: '0901',
+          clientAddress: '123 Đường A',
+          updatedAt: new Date(),
+          assignedFabricator: { id: 'fab-1', fullName: 'Thợ cắt', phone: '0902' },
+          assignedInstallers: [{ id: 'inst-1', fullName: 'Thợ lắp', phone: '0903' }],
+          doors: [
+            {
+              id: 'd-1',
+              code: 'D1',
+              frameQcStatus: QcItemStatus.PASSED,
+              siteQcStatus: QcItemStatus.PENDING,
+              handoverQcStatus: QcItemStatus.PENDING,
+            },
+          ],
+          cutItems: [{ id: 'cut-1', isCut: true, qcStatus: QcItemStatus.PASSED }],
+          glassOrder: {
+            id: 'go-1',
+            status: GlassOrderStatus.ORDERED,
+            items: [{ id: 'gi-1', status: GlassOrderStatus.DELIVERED }],
+          },
+          qcTickets: [
+            {
+              id: 'qc-1',
+              stage: 'CUTTING_INSPECTION',
+              isPassed: true,
+              failReason: null,
+              createdAt: new Date(),
+              inspector: { id: 'qc-u1', fullName: 'QC 1', phone: '0904' },
+              door: null,
+            },
+          ],
+        },
+      ])
+
+      tx.doorCutItem.findMany.mockResolvedValue([
+        { id: 'cut-1', projectId: 'p-1', isCut: true, qcStatus: QcItemStatus.PASSED },
+      ])
+      tx.doorGlassItem.findMany.mockResolvedValue([
+        { id: 'gi-1', projectId: 'p-1', status: GlassOrderStatus.DELIVERED },
+      ])
+      tx.project.groupBy.mockResolvedValue([
+        { status: ProjectStatus.MANUFACTURING, _count: { id: 1 } },
+        { status: ProjectStatus.PRODUCTION_CONFIRMED, _count: { id: 2 } },
+        { status: ProjectStatus.HANDED_OVER, _count: { id: 3 } },
+      ])
+
+      const result = await service.getQcOverview({ tab: QcOverviewTab.ALL })
+
+      expect(result.summary.total).toBe(6)
+      expect(result.summary.inProgressCount).toBe(1)
+      expect(result.summary.upcomingCount).toBe(2)
+      expect(result.summary.completedCount).toBe(3)
+      expect(result.projects).toHaveLength(1)
+      expect(result.projects[0].group).toBe('in_progress')
+      expect(result.projects[0].qcProgress.cutting.isFullyPassed).toBe(true)
+      expect(result.projects[0].qcProgress.frame.isFullyPassed).toBe(true)
+      expect(result.projects[0].qcProgress.glass.isFullyDelivered).toBe(true)
+      expect(result.projects[0].latestQcTicket?.inspector?.fullName).toBe('QC 1')
     })
   })
 })
