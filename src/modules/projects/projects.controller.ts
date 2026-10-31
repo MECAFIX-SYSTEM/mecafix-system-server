@@ -25,6 +25,7 @@ import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -80,6 +81,29 @@ export class ProjectsController {
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
     return this.projectsService.findMyAssignedProjects(user.id, user.role)
+  }
+
+  @ApiTags('Dashboard QC & Quản lý chất lượng')
+  @Get('qc-overview')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Bảng điều khiển quan sát toàn diện tình hình QC của tất cả dự án',
+    description: `
+Lấy toàn bộ thông tin QC của các dự án được chia theo 3 nhóm tiến độ:
+- **upcoming (Sắp duyệt)**: Dự án ở \`PRODUCTION_CONFIRMED\` (thợ chuẩn bị cắt nhôm), \`READY_TO_SHIP\` (đã xuất xưởng, chuẩn bị tới công trình).
+- **in_progress (Đang duyệt)**: Dự án ở \`MANUFACTURING\` (đang QC cắt, khung, kính), \`INSTALLING\` (đang QC lắp đặt hiện trường & vệ sinh).
+- **completed (Đã duyệt)**: Dự án ở \`QC_PASSED\` (đạt 100% lắp đặt), \`HANDING_OVER\` & \`HANDED_OVER\` (đạt 100% vệ sinh & hoàn tất công trình).
+
+Mỗi dự án trả về đầy đủ:
+- Tỷ lệ hoàn thành của từng công đoạn QC (Cắt nhôm, Khung cửa, Kính, Lắp đặt hiện trường, Vệ sinh bàn giao).
+- Công đoạn hiện tại đang cần QC can thiệp (\`currentQcStage\`).
+- Biên bản QC mới nhất (\`latestQcTicket\`) gồm người kiểm, thời gian, kết quả Đạt/Chưa đạt và lý do lỗi.
+- Tổng số lượng dự án theo từng nhóm (badge counters).
+    `,
+  })
+  @ApiResponse({ status: 200, description: 'Dữ liệu tổng quan tiến độ QC toàn diện' })
+  async getQcOverview(@Query() query: QueryQcOverviewDto) {
+    return this.projectsService.getQcOverview(query)
   }
 
   @Get('available-surveyors')
