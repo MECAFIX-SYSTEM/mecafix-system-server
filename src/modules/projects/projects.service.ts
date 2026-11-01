@@ -23,10 +23,12 @@ import {
   ProjectStatus,
   QcItemStatus,
   QcStage,
+  SurveyQcStatus,
   UserRole,
 } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
@@ -41,7 +43,6 @@ import {
   calculateProjectQuoted,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
-  isSurveyProjectComplete,
 } from '../doors/door-measurement.utils'
 
 /**
@@ -79,6 +80,15 @@ export class ProjectsService {
     })
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    if (category === QcEvidenceCategory.SURVEY) {
+      const allowedStatuses: ProjectStatus[] = [ProjectStatus.SURVEYING, ProjectStatus.QUOTED]
+      if (!allowedStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          `Chỉ được upload ảnh QC khảo sát khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
+        )
+      }
     }
 
     const workshopCategories: QcEvidenceCategory[] = [
@@ -196,10 +206,7 @@ export class ProjectsService {
         const totalAreaM2 = calculateProjectAreaM2(doors)
         const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
         const totalQuoted = calculateProjectQuoted(doors, unitPricePerM2)
-        const status =
-          project.status === ProjectStatus.SURVEYING && isSurveyProjectComplete(doors)
-            ? ProjectStatus.QUOTED
-            : project.status
+        const status = project.status
 
         const needsQuoteSync = project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED
         if (
@@ -267,6 +274,13 @@ export class ProjectsService {
             quantity: true,
             componentMeasurements: true,
             wallNotes: true,
+            surveyQcStatus: true,
+            qcTickets: {
+              where: { stage: QcStage.SURVEY_INSPECTION },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { isPassed: true, failReason: true, createdAt: true },
+            },
             variantRule: {
               select: {
                 variantKey: true,
@@ -296,6 +310,8 @@ export class ProjectsService {
           rawHeight: Number(door.rawHeight),
           isMeasured,
           measurementStatus: isMeasured ? 'MEASURED' : 'PENDING',
+          latestSurveyQc: door.qcTickets[0] ?? null,
+          surveyQcFailReason: door.qcTickets[0]?.isPassed === false ? door.qcTickets[0].failReason : null,
         }
       })
       const measuredDoors = doors.filter((door) => door.isMeasured).length
@@ -315,9 +331,8 @@ export class ProjectsService {
           canContinueSurvey: userRole === UserRole.SURVEYOR && project.status === ProjectStatus.SURVEYING,
           readyForTechnicalApproval:
             userRole === UserRole.SURVEYOR &&
-            project.status === ProjectStatus.QUOTED &&
             doors.length > 0 &&
-            measuredDoors === doors.length,
+            doors.every((door) => door.surveyQcStatus === SurveyQcStatus.APPROVED),
         },
       }
     })
@@ -388,8 +403,7 @@ export class ProjectsService {
     }
 
     const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-    const surveyComplete = isSurveyProjectComplete(project.doors)
-    const status = project.status === ProjectStatus.SURVEYING && surveyComplete ? ProjectStatus.QUOTED : project.status
+    const status = project.status
     const totalAreaM2 = calculateProjectAreaM2(project.doors)
     const totalProjectPrice = calculateProjectQuoted(project.doors, unitPricePerM2)
     if (
@@ -643,6 +657,16 @@ export class ProjectsService {
         throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.')
       }
 
+      const [doorCount, unapprovedDoorCount] = await Promise.all([
+        tx.door.count({ where: { projectId: id } }),
+        tx.door.count({
+          where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+        }),
+      ])
+      if (doorCount === 0 || unapprovedDoorCount > 0) {
+        throw new BadRequestException('Chưa thể giao thợ cắt: tất cả bộ cửa phải được QC số đo duyệt đạt trước.')
+      }
+
       const fabricator = await tx.user.findFirst({
         where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
         select: { id: true, fullName: true, phone: true, role: true },
@@ -809,6 +833,7 @@ export class ProjectsService {
               rawHeight: true,
               componentMeasurements: true,
               quantity: true,
+              surveyQcStatus: true,
               variantRule: {
                 select: {
                   requiresMullionDimension: true,
@@ -830,8 +855,8 @@ export class ProjectsService {
         )
       }
 
-      if (!isSurveyProjectComplete(project.doors)) {
-        throw new BadRequestException('Không thể chốt đơn giá khi còn bộ cửa chưa nhập đủ số đo.')
+      if (project.doors.length === 0 || project.doors.some((door) => door.surveyQcStatus !== SurveyQcStatus.APPROVED)) {
+        throw new BadRequestException('Không thể chốt đơn giá khi còn bộ cửa chưa được QC số đo duyệt đạt.')
       }
 
       const totalAreaM2 = calculateProjectAreaM2(project.doors)
@@ -2203,6 +2228,128 @@ export class ProjectsService {
     ])
 
     return { project, glassOrder, qcTickets }
+  }
+
+  async getPendingSurveyQc() {
+    return this.prisma.door.findMany({
+      where: {
+        surveyQcStatus: SurveyQcStatus.PENDING,
+        project: { status: { in: [ProjectStatus.SURVEYING, ProjectStatus.QUOTED] } },
+      },
+      select: {
+        id: true,
+        projectId: true,
+        code: true,
+        doorType: true,
+        rawWidth: true,
+        rawHeight: true,
+        componentMeasurements: true,
+        wallNotes: true,
+        surveyQcStatus: true,
+        project: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            status: true,
+            assignedTo: { select: { id: true, fullName: true } },
+          },
+        },
+      },
+      orderBy: [{ project: { updatedAt: 'asc' } }, { code: 'asc' }],
+    })
+  }
+
+  async submitSurveyQc(projectId: string, doorId: string, dto: SubmitSurveyQcDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.SURVEY, dto.evidenceKeys ?? [])
+
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const door = await tx.door.findFirst({
+          where: { id: doorId, projectId },
+          include: { project: { select: { id: true, code: true, status: true } } },
+        })
+        if (!door) {
+          throw new NotFoundException('Không tìm thấy bộ cửa trong project này')
+        }
+        if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
+          throw new BadRequestException('Chỉ QC số đo khi project đang trong giai đoạn khảo sát.')
+        }
+        if (door.surveyQcStatus !== SurveyQcStatus.PENDING) {
+          throw new ConflictException('Bộ cửa không ở trạng thái chờ QC kiểm tra.')
+        }
+
+        const claimedDoor = await tx.door.updateMany({
+          where: { id: doorId, projectId, surveyQcStatus: SurveyQcStatus.PENDING },
+          data: { surveyQcStatus: dto.isPassed ? SurveyQcStatus.APPROVED : SurveyQcStatus.REJECTED },
+        })
+        if (claimedDoor.count !== 1) {
+          throw new ConflictException('Trạng thái QC của bộ cửa vừa thay đổi; hãy tải lại danh sách chờ.')
+        }
+
+        const ticket = await tx.qcTicket.create({
+          data: {
+            projectId,
+            doorId,
+            inspectorId,
+            stage: QcStage.SURVEY_INSPECTION,
+            isPassed: dto.isPassed,
+            failReason: dto.isPassed ? null : dto.failReason,
+            checkItems: {
+              checklist: dto.checkItems ?? {},
+              measurements: {
+                rawWidth: door.rawWidth.toString(),
+                rawHeight: door.rawHeight.toString(),
+                componentMeasurements: door.componentMeasurements ?? [],
+              },
+            },
+            evidenceImages: dto.evidenceKeys ?? [],
+          },
+        })
+
+        const remainingDoors = await tx.door.count({
+          where: { projectId, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+        })
+        const projectStatus = remainingDoors === 0 ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
+        await tx.project.updateMany({
+          where: {
+            id: projectId,
+            status: { in: [ProjectStatus.SURVEYING, ProjectStatus.QUOTED] },
+          },
+          data: { status: projectStatus },
+        })
+
+        await tx.auditLog.create({
+          data: {
+            userId: inspectorId,
+            action: dto.isPassed ? 'QC_SURVEY_PASSED' : 'QC_SURVEY_REJECTED',
+            targetEntity: 'QcTicket',
+            targetId: ticket.id,
+            metaData: { projectId, doorId, isPassed: dto.isPassed, failReason: dto.failReason ?? null },
+          },
+        })
+
+        return {
+          ticket,
+          projectStatus,
+          projectCode: door.project.code,
+          originalProjectStatus: door.project.status,
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
+
+    if (result.projectStatus === ProjectStatus.QUOTED && result.originalProjectStatus !== ProjectStatus.QUOTED) {
+      void this.notificationsService?.notifySurveyCompleted(result.projectCode, projectId).catch(() => undefined)
+    }
+
+    return {
+      message: dto.isPassed ? 'Đã duyệt số đo bộ cửa.' : 'Đã từ chối số đo; SURVEYOR cần đo lại bộ cửa này.',
+      doorId,
+      surveyQcStatus: dto.isPassed ? SurveyQcStatus.APPROVED : SurveyQcStatus.REJECTED,
+      projectStatus: result.projectStatus,
+      qcTicket: result.ticket,
+    }
   }
 
   /**
