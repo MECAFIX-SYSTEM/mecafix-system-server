@@ -6,6 +6,7 @@
  *   0b. Dự án QUOTED: thợ cắt được giao kiểm tra cây nhôm, nhập phần hỏng theo từng loại cây (`adjustTrim`).
  *   0c. Dự án QUOTED: chủ xưởng chỉnh lưỡi cưa / số dư / chiến lược (`updateCutSettings`, `resetCutSettings`).
  *   1. Chủ xưởng chốt: QUOTED -> PRODUCTION_CONFIRMED (`confirmProduction`). Ghi DoorCutItem + CutListPlan.
+ *      Điều kiện: thợ cắt đã kiểm tra MỌI loại cây (isInspected) VÀ QC đã duyệt ĐẠT MỌI loại cây (qcStatus hiệu lực = PASSED).
  *   2. PRODUCTION_CONFIRMED - THỢ CẮT: `listCutItems` lấy từng thanh (itemId) -> `markCutItemComplete` / `bulkMarkCutItems`.
  *   3. PRODUCTION_CONFIRMED - QC: `qcCutItem` / `bulkQcPassCutItems`.
  *        Đạt: qcStatus = PASSED. Lỗi: qcStatus = REJECTED, isCut = false, reworkCount + 1 (trả thợ cắt cắt lại).
@@ -411,6 +412,23 @@ export class CutListService {
         )
       }
 
+      // QC phải duyệt ĐẠT việc kiểm tra của thợ cắt cho MỌI loại cây.
+      // Dùng effectiveTrimQcStatus: thợ cắt kiểm lại SAU lần QC gần nhất thì kết quả QC cũ mất hiệu lực (coi như PENDING).
+      const trimRows = await tx.projectProfileTrim.findMany({
+        where: { projectId, ruleId: { in: requiredRuleIds } },
+        select: { ruleId: true, profileCode: true, inspectedAt: true, qcStatus: true, qcCheckedAt: true },
+        orderBy: { profileCode: 'asc' },
+      })
+      const notQcPassed = trimRows.filter((row) => this.effectiveTrimQcStatus(row) !== QcItemStatus.PASSED)
+      if (notQcPassed.length > 0) {
+        throw new BadRequestException(
+          `QC chưa duyệt đạt việc kiểm tra cây nhôm: còn ${notQcPassed.length} loại cây (${notQcPassed
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .map((r) => r.profileCode)
+            .join(', ')}${notQcPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
+        )
+      }
+
       const plans = await this.optimizeInTx(tx, projectId)
 
       // Đổi trạng thái có điều kiện: 2 người bấm chốt cùng lúc thì chỉ 1 người thành công
@@ -739,6 +757,10 @@ export class CutListService {
           inspectorId: userId,
           isInspected: true,
           inspectedAt: new Date(),
+          // Thợ cắt kiểm lại thì kết quả QC cũ không còn giá trị: về PENDING, chờ QC duyệt lại
+          // (qcCheckedAt giữ nguyên để getQcInspection còn nhận ra needsReQc)
+          qcStatus: QcItemStatus.PENDING,
+          qcFailReason: null,
         },
       })
 
