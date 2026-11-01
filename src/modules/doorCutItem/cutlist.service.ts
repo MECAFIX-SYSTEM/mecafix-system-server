@@ -1117,9 +1117,20 @@ export class CutListService {
       }
 
       const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
+      // Reset toàn bộ: MỌI loại cây của dự án về trạng thái chưa kiểm tra.
+      // Thợ cắt phải kiểm lại từng cây và QC phải duyệt lại từng cây trước khi chốt sản xuất.
       const trimmed = await tx.projectProfileTrim.updateMany({
-        where: { projectId, trimMm: { gt: 0 } },
-        data: { trimMm: 0, note: null },
+        where: { projectId },
+        data: {
+          trimMm: 0,
+          note: null,
+          isInspected: false,
+          inspectedAt: null,
+          qcStatus: QcItemStatus.PENDING,
+          qcFailReason: null,
+          qcCheckedAt: null,
+          qcCheckedById: null,
+        },
       })
 
       const { list } = await this.buildPreview(projectId, tx)
