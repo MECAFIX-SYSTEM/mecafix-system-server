@@ -73,6 +73,7 @@ enum OpeningDirection {
 }
 
 enum QcStage {
+  MATERIAL_INSPECTION // QC kiểm tra vật tư nhôm, kính, phụ kiện trước khi cắt
   CUTTING_INSPECTION // QC đo kiểm các thanh nhôm sau khi cắt
   FRAME_INSTALLATION_INSPECTION // QC kiểm tra khung sau khi lắp ráp
   GLASS_INSPECTION // QC kiểm tra kính giao về xưởng
@@ -442,17 +443,21 @@ model GlassOrder {
 
 // bảng cho thợ cắt kiểm tra phần nhôm bị hỏng trước khi cắt s
 model ProjectProfileTrim {
-  id          String    @id @default(uuid())
-  projectId   String // Trỏ logic về Project.id
-  ruleId      String // Trỏ logic về ProfileProductionRule.id
-  profileCode String // Mã cây nhôm: "C3303"
-  trimMm      Decimal   @default(0) @db.Decimal(6, 2) // Phần hỏng đã gọt bỏ ở đầu cây (mm). 0 = cây tốt
-  note        String?   @db.Text // Ghi chú tình trạng hỏng
-  isInspected Boolean   @default(false) // Thợ cắt đã kiểm tra loại cây này (kể cả trimMm = 0)
-  inspectedAt DateTime? // Thời điểm kiểm tra
-  inspectorId String // Trỏ logic về User.id (thợ cắt, lấy từ JWT)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id            String       @id @default(uuid())
+  projectId     String // Trỏ logic về Project.id
+  ruleId        String // Trỏ logic về ProfileProductionRule.id
+  profileCode   String // Mã cây nhôm: "C3303"
+  trimMm        Decimal      @default(0) @db.Decimal(6, 2) // Phần hỏng đã gọt bỏ ở đầu cây (mm). 0 = cây tốt
+  note          String?      @db.Text // Ghi chú tình trạng hỏng
+  isInspected   Boolean      @default(false) // Thợ cắt đã kiểm tra loại cây này (kể cả trimMm = 0)
+  inspectedAt   DateTime? // Thời điểm kiểm tra
+  inspectorId   String // Trỏ logic về User.id (thợ cắt, lấy từ JWT)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  qcStatus      QcItemStatus @default(PENDING)
+  qcCheckedAt   DateTime?
+  qcCheckedById String?
+  qcFailReason  String?      @db.Text
 
   @@unique([projectId, ruleId])
   @@index([projectId])
