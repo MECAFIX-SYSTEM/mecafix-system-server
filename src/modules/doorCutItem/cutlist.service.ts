@@ -35,6 +35,8 @@ import {
   ProjectStatus,
   QcItemStatus,
   QcStage,
+  TaskStatus,
+  TaskType,
   SupportedSwing,
   UserRole,
 } from '@prisma/client'
@@ -163,6 +165,21 @@ export class CutListService {
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
+  }
+
+  private async assertFabricatorTaskStarted(projectId: string, userId: string) {
+    const task = await this.prisma.task.findFirst({
+      where: {
+        projectId,
+        assignedToId: userId,
+        taskType: TaskType.CUT_ALUMINUM,
+        status: TaskStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    })
+    if (!task) {
+      throw new BadRequestException('Bạn cần bắt đầu task cắt nhôm trước khi cập nhật tiến độ cắt.')
     }
   }
 
@@ -715,6 +732,7 @@ export class CutListService {
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
+    await this.assertFabricatorTaskStarted(projectId, userId)
 
     return this.adjustTrimBeforeConfirm(projectId, ruleId, dto, userId)
   }
@@ -1222,6 +1240,16 @@ export class CutListService {
     if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
       throw new BadRequestException('Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED.')
     }
+    const task = await tx.task.findFirst({
+      where: {
+        projectId,
+        assignedToId: userId,
+        taskType: TaskType.CUT_ALUMINUM,
+        status: TaskStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    })
+    if (!task) throw new BadRequestException('Bạn cần bắt đầu task cắt nhôm trước khi cập nhật tiến độ cắt.')
     return project
   }
 

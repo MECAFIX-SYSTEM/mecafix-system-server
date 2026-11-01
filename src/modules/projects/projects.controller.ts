@@ -27,6 +27,7 @@ import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
+import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -82,6 +83,31 @@ export class ProjectsController {
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
     return this.projectsService.findMyAssignedProjects(user.id, user.role)
+  }
+
+  @Get('work-assignments')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Theo dõi task khảo sát và cắt',
+    description:
+      'Lấy người được giao, project, trạng thái, thời điểm giao/bắt đầu/kết thúc, hạn dueAt và cờ isOverdue. Có thể lọc theo projectId, assignedToId, taskType, status hoặc overdueOnly.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách task khảo sát và cắt kèm tình trạng đúng hạn' })
+  async getWorkAssignments(@Query() query: QueryWorkAssignmentsDto) {
+    return this.projectsService.getWorkAssignments(query)
+  }
+
+  @Post('work-tasks/:taskId/start')
+  @Roles(UserRole.SURVEYOR, UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: '[SURVEYOR / THỢ CẮT] Bắt đầu task được giao',
+    description:
+      'Chỉ người được giao task tương ứng mới bắt đầu được. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+  })
+  @ApiParam({ name: 'taskId', description: 'ID task nhận từ danh sách project được giao' })
+  @ApiResponse({ status: 200, description: 'Task đã chuyển sang IN_PROGRESS' })
+  async startWorkTask(@Param('taskId') taskId: string, @CurrentUser() user: User) {
+    return this.projectsService.startWorkTask(taskId, user.id, user.role)
   }
 
   @ApiTags('Luồng 1: Khảo sát & QC số đo')
@@ -215,7 +241,7 @@ Mỗi dự án trả về đầy đủ:
     description: `
 ### HƯỚNG DẪN 2 TRƯỜNG HỢP:
 1. **TRƯỜNG HỢP 1 (system = XINGFA_65):**
-   - Chỉ truyền: \`surveyorId\`, \`clientName\`, \`clientPhone\`, \`clientAddress\`, \`system: "XINGFA_65"\`.
+   - Chỉ truyền: \`surveyorId\`, \`durationHours\`, \`clientName\`, \`clientPhone\`, \`clientAddress\`, \`system: "XINGFA_65"\`.
    - **KHÔNG CẦN TRUYỀN**: \`glassType\` (mặc định \`TEMPERED_8MM\`), \`customSystemName\`, \`unitPricePerM2\` (mặc định 2.500.000 đ), \`customFormula\`.
 
 2. **TRƯỜNG HỢP 2 (system = OTHER_SYSTEM):**
@@ -232,6 +258,7 @@ Mỗi dự án trả về đầy đủ:
       '1. Trường hợp 1: XINGFA_65 (Chuẩn xưởng - Tối giản)': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
+          durationHours: 24,
           clientName: 'Anh Nam Villa Ecopark',
           clientPhone: '0988776655',
           clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
@@ -241,6 +268,7 @@ Mỗi dự án trả về đầy đủ:
       '2. Trường hợp 2: OTHER_SYSTEM (Nhôm ngoài - Đủ tên, kính, giá & ít nhất 1 công thức)': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
+          durationHours: 24,
           clientName: 'Anh Nam Villa Ecopark',
           clientPhone: '0988776655',
           clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
@@ -271,13 +299,13 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
     description:
-      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR. Cho phép khi project ở QUOTED (để thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây trước khi chủ xưởng chốt) hoặc PRODUCTION_CONFIRMED. Đây là phân công trực tiếp trên project, không tạo Task.',
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationHours. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu; sau khi bắt đầu thì không thể đổi qua API phân công này.',
   })
   @ApiBody({
     type: AssignFabricatorDto,
     examples: {
       'Giao cho một thợ cắt': {
-        value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32' },
+        value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32', durationHours: 48 },
       },
     },
   })

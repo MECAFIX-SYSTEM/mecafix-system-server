@@ -50,19 +50,17 @@ enum GlassType {
 }
 
 enum TaskType {
-  CUT_ALUMINUM // Cắt nhôm theo sơ đồ Cut-List
-  CORNER_CRIMPING // Bấm góc / Ép góc thủy lực
-  ASSEMBLE_HARDWARE // Khoét khóa, lắp bản lề, phụ kiện
-  INSTALL_GLASS // Vào kính, chèn ron, đi keo kết cấu
-  ON_SITE_INSTALLATION // Cân nivo, lắp khung, bắn foam, silicone
-  WARRANTY_REPAIR // Sửa chữa, khắc phục bảo hành sau bàn giao
+  SURVEY
+  CUT_ALUMINUM
+  ON_SITE_INSTALLATION
 }
 
 enum TaskStatus {
-  TODO // Chờ thực hiện
-  IN_PROGRESS // Đang làm (Timer đang chạy)
-  DONE // Hoàn thành
-  REWORK // Bị QC đánh lỗi, đang sửa lại
+  TODO
+  IN_PROGRESS
+  DONE
+  REWORK
+  CANCELLED
 }
 
 enum OpeningDirection {
@@ -517,8 +515,14 @@ model Task {
   // Lưu ảnh tiến độ thi công / khắc phục sự cố
   progressImages Json?
 
+  assignedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  dueAt             DateTime? @db.Timestamptz(3)
+  overdueNotifiedAt DateTime? @db.Timestamptz(3)
+  cancelledAt       DateTime? @db.Timestamptz(3)
+
   createdAt DateTime @default(now())
 
+  @@index([taskType, status, dueAt])
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])

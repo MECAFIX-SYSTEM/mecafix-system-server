@@ -45,6 +45,13 @@ describe('ProjectsService production QC flow', () => {
     auditLog: {
       create: mockAsync(),
     },
+    task: {
+      findFirst: mockAsync(),
+      update: mockAsync(),
+      updateMany: mockAsync(),
+      findMany: mockAsync(),
+      create: mockAsync(),
+    },
     user: {
       findMany: mockAsync(),
     },
@@ -87,6 +94,7 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.qcTicket.create.mockResolvedValue({ id: 'qc-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
+    tx.task.findFirst.mockResolvedValue(null)
   })
 
   it('moves a project to MANUFACTURING only after cutting QC passes', async () => {

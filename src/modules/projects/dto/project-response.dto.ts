@@ -31,6 +31,21 @@ class AssignedTaskResponseDto {
   @ApiProperty({ example: 0 })
   completedQuota: number
 
+  @ApiPropertyOptional({ example: '2026-11-01T10:00:00.000Z' })
+  assignedAt?: Date
+
+  @ApiPropertyOptional({ example: '2026-11-02T10:00:00.000Z', nullable: true })
+  dueAt?: Date | null
+
+  @ApiPropertyOptional({ example: '2026-11-01T11:00:00.000Z', nullable: true })
+  startedAt?: Date | null
+
+  @ApiPropertyOptional({ example: '2026-11-01T16:00:00.000Z', nullable: true })
+  completedAt?: Date | null
+
+  @ApiPropertyOptional({ example: false })
+  isOverdue?: boolean
+
   @ApiProperty({ type: AssignedWorkerResponseDto })
   assignedTo: AssignedWorkerResponseDto
 }
