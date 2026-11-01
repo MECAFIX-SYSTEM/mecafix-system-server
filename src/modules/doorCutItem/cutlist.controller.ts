@@ -241,14 +241,15 @@ export class CutListController {
 Bước chốt đơn của chủ xưởng. Hệ thống làm **3 việc trong 1 transaction** (lỗi ở bất kỳ bước nào thì không có gì bị đổi):
 1. Gom chi tiết cắt (\`DoorCutItem\`) của dự án, chạy thuật toán tối ưu **riêng cho từng loại cây** và lưu sơ đồ cắt.
    Phần hỏng/méo (\`trimMm\`) mà **thợ cắt đã nhập khi dự án còn QUOTED** được trừ vào chiều dài từng loại cây tương ứng.
-   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra thì không chốt được (kiểm tra trước khi chạy tối ưu).
+   Loại cây thợ cắt kiểm tra mà không hỏng có \`trimMm = 0\`. Còn loại cây chưa kiểm tra, hoặc chưa được QC duyệt đạt, thì không chốt được (kiểm tra trước khi chạy tối ưu).
 2. Đổi trạng thái dự án \`QUOTED\` → \`PRODUCTION_CONFIRMED\`.
 3. Ghi \`AuditLog\` (\`CONFIRM_PRODUCTION\`).
 
 ### Quy trình khuyến nghị (dự án đã giao thợ cắt thì thợ cắt phải kiểm tra xong, xem GET /cut-list/inspection)
 1. Chủ xưởng giao thợ cắt cho dự án (\`PATCH /projects/{id}/assign-fabricator\`, cho phép khi \`QUOTED\` hoặc \`PRODUCTION_CONFIRMED\`).
 2. Thợ cắt kiểm tra cây nhôm trong kho, loại nào hỏng thì gọt bỏ và nhập qua \`PATCH /cut-list/{ruleId}/trim\`.
-3. Chủ xưởng xem \`GET /cut-list\` (bản xem trước đã trừ phần hỏng) rồi bấm chốt.
+3. QC đối chiếu cây thực tế trong kho và duyệt từng loại cây (\`PATCH /cut-list/{ruleId}/qc-inspection\`) hoặc duyệt nhiều loại (\`POST /cut-list/qc-inspection/bulk-pass\`). Loại cây QC trả về (\`REJECTED\`) thì thợ cắt kiểm lại rồi QC duyệt lại.
+4. Khi \`GET /cut-list/qc-inspection\` trả \`summary.allQcPassed = true\`, chủ xưởng xem \`GET /cut-list\` (bản xem trước đã trừ phần hỏng) rồi bấm chốt.
 
 ### Hao phí lưỡi cưa
 Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90° hao **3mm**, đầu cắt 45° hao **4,2mm** (3 + 1,2).
@@ -258,6 +259,7 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
 ### Điều kiện
 - Dự án đang ở \`QUOTED\`. Dự án ở trạng thái khác trả 400.
 - Dự án **đã giao thợ cắt** mà còn loại cây chưa kiểm tra (xem GET /cut-list/inspection) trả 400. Dự án chưa giao thợ cắt cũng trả 400.
+- Còn loại cây **chưa được QC duyệt đạt** (\`qcStatus\` là \`PENDING\` hoặc \`REJECTED\`, kể cả khi thợ cắt kiểm lại sau lần QC gần nhất nên kết quả QC cũ mất hiệu lực, xem GET /cut-list/qc-inspection) trả 400.
 - Dự án đã có chi tiết cắt nhôm (do luồng bản vẽ 2D sinh ra). Chưa có thì trả 400.
 - Có thanh dài hơn chiều dài cây khả dụng (sau khi trừ phần hỏng) thì trả 400.
 
@@ -278,7 +280,7 @@ Hao phí của 1 thanh = hao đầu trái + hao đầu phải. Đầu cắt 90°
   @ApiResponse({
     status: 400,
     description:
-      'UUID sai, dự án không ở trạng thái QUOTED, chưa giao thợ cắt / thợ cắt chưa kiểm xong cây, dự án chưa có chi tiết cắt nhôm, hoặc có thanh dài hơn cây nhôm.',
+      'UUID sai, dự án không ở trạng thái QUOTED, chưa giao thợ cắt / thợ cắt chưa kiểm xong cây, QC chưa duyệt đạt đủ mọi loại cây, dự án chưa có chi tiết cắt nhôm, hoặc có thanh dài hơn cây nhôm.',
     schema: errorSchema(
       400,
       'Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED',
