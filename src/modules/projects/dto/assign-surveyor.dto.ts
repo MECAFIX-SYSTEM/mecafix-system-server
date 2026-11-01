@@ -1,5 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { IsString, IsNotEmpty, IsEnum, IsNumber, IsPositive, IsOptional, ValidateNested } from 'class-validator'
+import {
+  IsString,
+  IsNotEmpty,
+  IsEnum,
+  IsNumber,
+  IsPositive,
+  IsOptional,
+  ValidateNested,
+  IsInt,
+  Min,
+  Max,
+} from 'class-validator'
 import { Type } from 'class-transformer'
 import { AluminumSystem, GlassType } from '@prisma/client'
 
@@ -88,6 +99,16 @@ export class AssignSurveyorDto {
   @IsString()
   @IsNotEmpty({ message: 'surveyorId không được để trống' })
   surveyorId: string
+
+  @ApiProperty({
+    example: 24,
+    description: 'Thời hạn hoàn thành tính bằng giờ, bắt đầu từ lúc phân công thành công (1-720 giờ)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  durationHours: number
 
   @ApiProperty({
     example: 'Anh Nam Villa Ecopark',

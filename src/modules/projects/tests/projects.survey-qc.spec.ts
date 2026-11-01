@@ -24,9 +24,14 @@ describe('ProjectsService survey QC flow', () => {
     auditLog: {
       create: asyncMock(),
     },
+    task: {
+      findFirst: asyncMock(),
+      update: asyncMock(),
+    },
   }
   const prisma = {
     door: { findMany: asyncMock() },
+    task: { findMany: asyncMock(), findUnique: asyncMock(), updateMany: asyncMock() },
     $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   }
   const evidenceStorage = {
@@ -53,6 +58,7 @@ describe('ProjectsService survey QC flow', () => {
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.qcTicket.create.mockResolvedValue({ id: 'ticket-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
+    tx.task.findFirst.mockResolvedValue(null)
   })
 
   it('approves one pending door and quotes only when every door is approved', async () => {

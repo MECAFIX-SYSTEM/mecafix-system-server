@@ -18,6 +18,7 @@ describe('CutListService cut item workflow', () => {
       count: mockAsync(),
     },
     door: { findMany: mockAsync() },
+    task: { findFirst: mockAsync() },
     auditLog: { create: mockAsync() },
   }
   const prisma = {
@@ -38,6 +39,7 @@ describe('CutListService cut item workflow', () => {
       status: ProjectStatus.PRODUCTION_CONFIRMED,
       assignedFabricatorId: 'fabricator-1',
     })
+    tx.task.findFirst.mockResolvedValue({ id: 'task-1' })
     tx.doorCutItem.findFirst.mockResolvedValue({
       id: 'item-1',
       pieceLabel: 'D01-KBĐ',

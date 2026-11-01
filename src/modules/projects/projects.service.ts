@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Inject,
   forwardRef,
   Optional,
@@ -24,6 +25,8 @@ import {
   QcItemStatus,
   QcStage,
   SurveyQcStatus,
+  TaskStatus,
+  TaskType,
   UserRole,
 } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
@@ -34,6 +37,7 @@ import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
+import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -71,6 +75,62 @@ export class ProjectsService {
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
+  }
+
+  private async createAssignmentTask(
+    tx: Prisma.TransactionClient,
+    params: {
+      projectId: string
+      taskType: TaskType
+      assignedToId: string
+      durationHours: number
+    },
+  ) {
+    const latestTask = await tx.task.findFirst({
+      where: {
+        projectId: params.projectId,
+        taskType: params.taskType,
+      },
+      orderBy: { assignedAt: 'desc' },
+    })
+
+    if (latestTask?.status === TaskStatus.DONE) {
+      throw new ConflictException('Task đã hoàn thành, không thể phân công lại.')
+    }
+    if (
+      latestTask &&
+      latestTask.status !== TaskStatus.CANCELLED &&
+      (latestTask.status !== TaskStatus.TODO || latestTask.startedAt)
+    ) {
+      throw new ConflictException('Không thể đổi người hoặc gia hạn vì task đã bắt đầu làm.')
+    }
+
+    const assignedAt = new Date()
+    if (latestTask && latestTask.status !== TaskStatus.CANCELLED) {
+      const cancelled = await tx.task.updateMany({
+        where: {
+          id: latestTask.id,
+          status: TaskStatus.TODO,
+          startedAt: null,
+        },
+        data: { status: TaskStatus.CANCELLED, cancelledAt: assignedAt },
+      })
+      if (cancelled.count !== 1) {
+        throw new ConflictException('Task vừa được bắt đầu; không thể đổi người hoặc gia hạn.')
+      }
+    }
+
+    const dueAt = new Date(assignedAt.getTime() + params.durationHours * 60 * 60 * 1000)
+    return tx.task.create({
+      data: {
+        projectId: params.projectId,
+        assignedToId: params.assignedToId,
+        taskType: params.taskType,
+        status: TaskStatus.TODO,
+        assignedAt,
+        dueAt,
+      },
+    })
   }
 
   async getQcEvidenceUploadProject(id: string, category: QcEvidenceCategory) {
@@ -249,6 +309,24 @@ export class ProjectsService {
     const projects = await this.prisma.project.findMany({
       where: assignmentFilter,
       include: {
+        tasks: {
+          where:
+            userRole === UserRole.ON_SITE_INSTALLER
+              ? {}
+              : {
+                  taskType: userRole === UserRole.SURVEYOR ? TaskType.SURVEY : TaskType.CUT_ALUMINUM,
+                },
+          select: {
+            id: true,
+            taskType: true,
+            status: true,
+            assignedAt: true,
+            dueAt: true,
+            startedAt: true,
+            completedAt: true,
+          },
+          orderBy: { assignedAt: 'desc' },
+        },
         assignedTo: {
           select: {
             id: true,
@@ -302,6 +380,7 @@ export class ProjectsService {
     })
 
     return projects.map((project) => {
+      const now = new Date()
       const doors = project.doors.map((door) => {
         const isMeasured = isSurveyDoorMeasured(door)
         return {
@@ -319,6 +398,15 @@ export class ProjectsService {
       return {
         ...project,
         doors,
+        tasks: project.tasks.map((task) => ({
+          ...task,
+          isOverdue:
+            task.dueAt !== null &&
+            task.dueAt.getTime() < now.getTime() &&
+            task.completedAt === null &&
+            task.status !== TaskStatus.DONE &&
+            task.status !== TaskStatus.CANCELLED,
+        })),
         totalAreaM2: calculateProjectAreaM2(doors),
         totalQuoted: calculateProjectQuoted(
           project.doors,
@@ -336,6 +424,81 @@ export class ProjectsService {
         },
       }
     })
+  }
+
+  async getWorkAssignments(query: QueryWorkAssignmentsDto) {
+    const now = new Date()
+    const where: Prisma.TaskWhereInput = {
+      ...(query.projectId && { projectId: query.projectId }),
+      ...(query.assignedToId && { assignedToId: query.assignedToId }),
+      taskType: query.taskType
+        ? { equals: query.taskType, in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM] }
+        : { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM] },
+      ...(query.status && { status: query.status }),
+      ...(query.overdueOnly && {
+        AND: [
+          { dueAt: { lt: now } },
+          { completedAt: null },
+          { status: { notIn: [TaskStatus.DONE, TaskStatus.CANCELLED] } },
+        ],
+      }),
+    }
+
+    const tasks = await this.prisma.task.findMany({
+      where,
+      include: {
+        assignedTo: { select: { id: true, fullName: true, phone: true, role: true } },
+        project: { select: { id: true, code: true, name: true, status: true } },
+      },
+      orderBy: [{ dueAt: 'asc' }, { assignedAt: 'desc' }],
+    })
+
+    return tasks.map((task) => {
+      const dueAt = task.dueAt
+      const isOverdue =
+        dueAt !== null &&
+        dueAt.getTime() < now.getTime() &&
+        task.completedAt === null &&
+        task.status !== TaskStatus.DONE &&
+        task.status !== TaskStatus.CANCELLED
+      return {
+        ...task,
+        isOverdue,
+        overdueSeconds: isOverdue && dueAt ? Math.floor((now.getTime() - dueAt.getTime()) / 1000) : 0,
+      }
+    })
+  }
+
+  async startWorkTask(taskId: string, userId: string, userRole: UserRole) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId },
+      select: { id: true, assignedToId: true, taskType: true, status: true, startedAt: true },
+    })
+    if (!task) throw new NotFoundException('Không tìm thấy task')
+    if (task.assignedToId !== userId) throw new ForbiddenException('Task này không được giao cho bạn.')
+
+    const roleMatches =
+      (task.taskType === TaskType.SURVEY && userRole === UserRole.SURVEYOR) ||
+      (task.taskType === TaskType.CUT_ALUMINUM && userRole === UserRole.WORKSHOP_FABRICATOR)
+    if (!roleMatches) throw new ForbiddenException('Vai trò của bạn không được bắt đầu loại task này.')
+    if (task.status !== TaskStatus.TODO && task.status !== TaskStatus.REWORK) {
+      throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
+    }
+
+    const startedAt = task.startedAt ?? new Date()
+    const updated = await this.prisma.task.updateMany({
+      where: {
+        id: taskId,
+        assignedToId: userId,
+        status: task.status,
+        startedAt: task.startedAt,
+      },
+      data: { status: TaskStatus.IN_PROGRESS, startedAt },
+    })
+    if (updated.count !== 1) {
+      throw new ConflictException('Task vừa được cập nhật; hãy tải lại danh sách công việc.')
+    }
+    return this.prisma.task.findUnique({ where: { id: taskId } })
   }
 
   /**
@@ -575,52 +738,71 @@ export class ProjectsService {
       finalConfig = dto.customFormula
     }
 
-    // 3. Cập nhật hồ sơ công trình & include thông tin Thợ đo được giao
-    const updatedProject = await this.prisma.project.update({
-      where: { id },
-      data: {
-        assignedToId: surveyor.id,
-        clientName: dto.clientName,
-        clientPhone: dto.clientPhone,
-        clientAddress: dto.clientAddress,
-        system: dto.system,
-        customSystemName: finalSystemName,
-        glassType: finalGlassType,
-        unitPricePerM2: new Decimal(finalUnitPrice),
-        customConfig: finalConfig,
-      },
-      include: {
-        assignedTo: {
-          select: {
-            id: true,
-            fullName: true,
-            phone: true,
-            role: true,
-          },
-        },
-      },
-    })
+    const assignmentResult = await this.prisma.$transaction(
+      async (tx) => {
+        const currentProject = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, status: true },
+        })
+        if (
+          !currentProject ||
+          (currentProject.status !== ProjectStatus.SURVEYING && currentProject.status !== ProjectStatus.QUOTED)
+        ) {
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi phân công.')
+        }
 
-    // 4. Ghi Audit Log
-    await this.prisma.auditLog.create({
-      data: {
-        userId: shopOwnerId,
-        action: 'ASSIGN_SURVEYOR_WITH_SYSTEM_CONFIG',
-        targetEntity: 'Project',
-        targetId: id,
-        metaData: {
-          surveyorId: surveyor.id,
-          surveyorName: surveyor.fullName,
-          surveyorPhone: surveyor.phone,
-          clientPhone: dto.clientPhone,
-          clientAddress: dto.clientAddress,
-          system: dto.system,
-          systemName: finalSystemName,
-          glassType: finalGlassType,
-          unitPricePerM2: finalUnitPrice,
-        },
+        const workTask = await this.createAssignmentTask(tx, {
+          projectId: id,
+          taskType: TaskType.SURVEY,
+          assignedToId: surveyor.id,
+          durationHours: dto.durationHours,
+        })
+
+        const updated = await tx.project.update({
+          where: { id },
+          data: {
+            assignedToId: surveyor.id,
+            clientName: dto.clientName,
+            clientPhone: dto.clientPhone,
+            clientAddress: dto.clientAddress,
+            system: dto.system,
+            customSystemName: finalSystemName,
+            glassType: finalGlassType,
+            unitPricePerM2: new Decimal(finalUnitPrice),
+            customConfig: finalConfig,
+          },
+          include: {
+            assignedTo: {
+              select: { id: true, fullName: true, phone: true, role: true },
+            },
+          },
+        })
+
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'ASSIGN_SURVEYOR_WITH_SYSTEM_CONFIG',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              surveyorId: surveyor.id,
+              surveyorName: surveyor.fullName,
+              surveyorPhone: surveyor.phone,
+              clientPhone: dto.clientPhone,
+              clientAddress: dto.clientAddress,
+              system: dto.system,
+              systemName: finalSystemName,
+              glassType: finalGlassType,
+              unitPricePerM2: finalUnitPrice,
+              durationHours: dto.durationHours,
+            },
+          },
+        })
+
+        return { project: updated, workTask }
       },
-    })
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
 
     void this.notificationsService
       ?.notifyProjectAssigned({
@@ -633,7 +815,8 @@ export class ProjectsService {
 
     return {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
-      project: updatedProject,
+      project: assignmentResult.project,
+      workTask: assignmentResult.workTask,
     }
   }
 
@@ -643,68 +826,83 @@ export class ProjectsService {
    * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id },
-        select: { id: true, code: true, status: true },
-      })
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, code: true, status: true },
+        })
 
-      if (!project) {
-        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-      }
+        if (!project) {
+          throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+        }
 
-      if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
-        throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.')
-      }
+        if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
+          throw new BadRequestException(
+            'Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.',
+          )
+        }
 
-      const [doorCount, unapprovedDoorCount] = await Promise.all([
-        tx.door.count({ where: { projectId: id } }),
-        tx.door.count({
-          where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
-        }),
-      ])
-      if (doorCount === 0 || unapprovedDoorCount > 0) {
-        throw new BadRequestException('Chưa thể giao thợ cắt: tất cả bộ cửa phải được QC số đo duyệt đạt trước.')
-      }
+        const [doorCount, unapprovedDoorCount] = await Promise.all([
+          tx.door.count({ where: { projectId: id } }),
+          tx.door.count({
+            where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+          }),
+        ])
+        if (doorCount === 0 || unapprovedDoorCount > 0) {
+          throw new BadRequestException('Chưa thể giao thợ cắt: tất cả bộ cửa phải được QC số đo duyệt đạt trước.')
+        }
 
-      const fabricator = await tx.user.findFirst({
-        where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
-        select: { id: true, fullName: true, phone: true, role: true },
-      })
+        const fabricator = await tx.user.findFirst({
+          where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
+          select: { id: true, fullName: true, phone: true, role: true },
+        })
 
-      if (!fabricator) {
-        throw new BadRequestException('Thợ cắt không tồn tại, không hoạt động hoặc không có role WORKSHOP_FABRICATOR.')
-      }
+        if (!fabricator) {
+          throw new BadRequestException(
+            'Thợ cắt không tồn tại, không hoạt động hoặc không có role WORKSHOP_FABRICATOR.',
+          )
+        }
 
-      const updatedProject = await tx.project.update({
-        where: { id },
-        data: { assignedFabricatorId: fabricator.id },
-        select: {
-          id: true,
-          code: true,
-          status: true,
-          assignedFabricator: {
-            select: { id: true, fullName: true, phone: true, role: true },
+        const workTask = await this.createAssignmentTask(tx, {
+          projectId: id,
+          taskType: TaskType.CUT_ALUMINUM,
+          assignedToId: fabricator.id,
+          durationHours: dto.durationHours,
+        })
+
+        const updatedProject = await tx.project.update({
+          where: { id },
+          data: { assignedFabricatorId: fabricator.id },
+          select: {
+            id: true,
+            code: true,
+            status: true,
+            assignedFabricator: {
+              select: { id: true, fullName: true, phone: true, role: true },
+            },
           },
-        },
-      })
+        })
 
-      await tx.auditLog.create({
-        data: {
-          userId: shopOwnerId,
-          action: 'ASSIGN_PROJECT_FABRICATOR',
-          targetEntity: 'Project',
-          targetId: id,
-          metaData: {
-            fabricatorId: fabricator.id,
-            fabricatorName: fabricator.fullName,
-            projectStatus: project.status,
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'ASSIGN_PROJECT_FABRICATOR',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              fabricatorId: fabricator.id,
+              fabricatorName: fabricator.fullName,
+              projectStatus: project.status,
+              durationHours: dto.durationHours,
+            },
           },
-        },
-      })
+        })
 
-      return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject }
-    })
+        return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject, workTask }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
 
     void this.notificationsService
       ?.notifyProjectAssigned({
@@ -1000,6 +1198,39 @@ export class ProjectsService {
           evidenceImages: dto.evidenceKeys ?? [],
         },
       })
+
+      const cuttingTask = await tx.task.findFirst({
+        where: {
+          projectId: id,
+          taskType: TaskType.CUT_ALUMINUM,
+          status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+        },
+        orderBy: { assignedAt: 'desc' },
+      })
+      if (cuttingTask) {
+        if (dto.isPassed) {
+          const completedAt = new Date()
+          await tx.task.update({
+            where: { id: cuttingTask.id },
+            data: {
+              status: TaskStatus.DONE,
+              completedAt,
+              durationSeconds: cuttingTask.startedAt
+                ? Math.max(0, Math.floor((completedAt.getTime() - cuttingTask.startedAt.getTime()) / 1000))
+                : cuttingTask.durationSeconds,
+            },
+          })
+        } else {
+          await tx.task.update({
+            where: { id: cuttingTask.id },
+            data: {
+              status: TaskStatus.REWORK,
+              reworkCount: { increment: 1 },
+              reworkReason: dto.failReason ?? null,
+            },
+          })
+        }
+      }
 
       let projectStatus: ProjectStatus = project.status
       if (dto.isPassed) {
@@ -2318,6 +2549,30 @@ export class ProjectsService {
           },
           data: { status: projectStatus },
         })
+
+        if (dto.isPassed && remainingDoors === 0) {
+          const surveyTask = await tx.task.findFirst({
+            where: {
+              projectId,
+              taskType: TaskType.SURVEY,
+              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS] },
+            },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (surveyTask) {
+            const completedAt = new Date()
+            await tx.task.update({
+              where: { id: surveyTask.id },
+              data: {
+                status: TaskStatus.DONE,
+                completedAt,
+                durationSeconds: surveyTask.startedAt
+                  ? Math.max(0, Math.floor((completedAt.getTime() - surveyTask.startedAt.getTime()) / 1000))
+                  : surveyTask.durationSeconds,
+              },
+            })
+          }
+        }
 
         await tx.auditLog.create({
           data: {

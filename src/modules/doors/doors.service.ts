@@ -14,7 +14,16 @@ import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
-import { AluminumSystem, DoorType, Prisma, ProjectStatus, SurveyQcStatus, UserRole } from '@prisma/client'
+import {
+  AluminumSystem,
+  DoorType,
+  Prisma,
+  ProjectStatus,
+  SurveyQcStatus,
+  TaskStatus,
+  TaskType,
+  UserRole,
+} from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
 import {
@@ -456,6 +465,21 @@ export class DoorsService {
 
     if (userRole === UserRole.SURVEYOR && door.project.assignedToId !== userId) {
       throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+    }
+
+    if (userRole === UserRole.SURVEYOR) {
+      const activeSurveyTask = await this.prisma.task.findFirst({
+        where: {
+          projectId: door.projectId,
+          assignedToId: userId,
+          taskType: TaskType.SURVEY,
+          status: TaskStatus.IN_PROGRESS,
+        },
+        select: { id: true },
+      })
+      if (!activeSurveyTask) {
+        throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi gửi số đo.')
+      }
     }
 
     if (door.surveyQcStatus !== SurveyQcStatus.NOT_SUBMITTED && door.surveyQcStatus !== SurveyQcStatus.REJECTED) {
