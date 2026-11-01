@@ -1109,7 +1109,8 @@ Nếu thợ cắt vừa kiểm lại trong lúc QC đang bấm thì trả 409 (t
     description: `
 Chỉ dùng khi dự án **đang \`QUOTED\`** (không đổi trạng thái). Dùng khi chỉnh thử không ưng:
 - Xóa mọi \`kerfMm\` / \`pieceAllowanceMm\` chủ xưởng đã chỉnh: lưỡi cưa về **3mm**, số dư về giá trị trong danh mục cây nhôm.
-- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của mọi loại cây về **0mm**. Trạng thái "đã kiểm tra" của thợ cắt được giữ nguyên.
+- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của **mọi loại cây** về **0mm**.
+- **Xóa toàn bộ kết quả kiểm tra**: mọi loại cây về \`isInspected = false\` (thợ cắt phải kiểm tra lại từng cây) và \`qcStatus = PENDING\` (QC phải duyệt lại từng cây). Chưa kiểm tra và duyệt lại xong thì **không chốt sản xuất được**.
 - Chạy lại thuật toán cho toàn bộ loại cây.
 
 FE nên hỏi xác nhận trước khi gọi.
