@@ -22,9 +22,11 @@ import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -75,11 +77,47 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[NHÂN SỰ] Xem danh sách công trình được phân công cho mình',
     description:
-      'SURVEYOR nhận dự án được giao qua assignedToId; WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId (kể cả khi dự án còn QUOTED để kiểm tra cây nhôm); ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers. Response gồm thông tin project, số đo cửa hiện có, biến thể và nhân sự được giao.',
+      'SURVEYOR nhận dự án được giao qua assignedToId; trong mỗi cửa có trạng thái surveyQcStatus và surveyQcFailReason gần nhất để biết cửa nào cần đo lại. SURVEYOR gửi số đo của từng cửa bằng PATCH /doors/{doorId}; cửa sẽ chuyển sang PENDING để QC kiểm tra. WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
     return this.projectsService.findMyAssignedProjects(user.id, user.role)
+  }
+
+  @ApiTags('Luồng 1: Khảo sát & QC số đo')
+  @Get('qc/survey/pending')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Lấy danh sách bộ cửa đang chờ duyệt số đo',
+    description:
+      'Trả các bộ cửa có surveyQcStatus=PENDING thuộc project đang khảo sát, gồm số đo, project và SURVEYOR được phân công.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách bộ cửa chờ QC khảo sát' })
+  async getPendingSurveyQc() {
+    return this.projectsService.getPendingSurveyQc()
+  }
+
+  @ApiTags('Dashboard QC & Quản lý chất lượng')
+  @Get('qc-overview')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Bảng điều khiển quan sát toàn diện tình hình QC của tất cả dự án',
+    description: `
+Lấy toàn bộ thông tin QC của các dự án được chia theo 3 nhóm tiến độ:
+- **upcoming (Sắp duyệt)**: Dự án ở \`PRODUCTION_CONFIRMED\` (thợ chuẩn bị cắt nhôm), \`READY_TO_SHIP\` (đã xuất xưởng, chuẩn bị tới công trình).
+- **in_progress (Đang duyệt)**: Dự án ở \`MANUFACTURING\` (đang QC cắt, khung, kính), \`INSTALLING\` (đang QC lắp đặt hiện trường & vệ sinh).
+- **completed (Đã duyệt)**: Dự án ở \`QC_PASSED\` (đạt 100% lắp đặt), \`HANDING_OVER\` & \`HANDED_OVER\` (đạt 100% vệ sinh & hoàn tất công trình).
+
+Mỗi dự án trả về đầy đủ:
+- Tỷ lệ hoàn thành của từng công đoạn QC (Cắt nhôm, Khung cửa, Kính, Lắp đặt hiện trường, Vệ sinh bàn giao).
+- Công đoạn hiện tại đang cần QC can thiệp (\`currentQcStage\`).
+- Biên bản QC mới nhất (\`latestQcTicket\`) gồm người kiểm, thời gian, kết quả Đạt/Chưa đạt và lý do lỗi.
+- Tổng số lượng dự án theo từng nhóm (badge counters).
+    `,
+  })
+  @ApiResponse({ status: 200, description: 'Dữ liệu tổng quan tiến độ QC toàn diện' })
+  async getQcOverview(@Query() query: QueryQcOverviewDto) {
+    return this.projectsService.getQcOverview(query)
   }
 
   @Get('available-surveyors')
@@ -328,6 +366,45 @@ export class ProjectsController {
   })
   async submitCuttingQc(@Param('id') id: string, @Body() dto: SubmitWorkshopQcDto, @CurrentUser() user: User) {
     return this.projectsService.submitCuttingQc(id, dto, user.id)
+  }
+
+  @ApiTags('Luồng 1: Khảo sát & QC số đo')
+  @Post(':id/qc/survey/doors/:doorId')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Duyệt hoặc từ chối số đo của một bộ cửa',
+    description:
+      'Chỉ xử lý cửa đang PENDING. Duyệt đạt chuyển cửa sang APPROVED; từ chối chuyển sang REJECTED và bắt buộc có failReason. Mỗi lần kiểm tra tạo QcTicket stage SURVEY_INSPECTION. Project chỉ chuyển QUOTED khi tất cả cửa đều APPROVED.',
+  })
+  @ApiParam({ name: 'id', description: 'ID project' })
+  @ApiParam({ name: 'doorId', description: 'ID bộ cửa đang chờ QC' })
+  @ApiBody({
+    type: SubmitSurveyQcDto,
+    examples: {
+      passed: {
+        summary: 'Duyệt số đo đạt',
+        value: { isPassed: true, checkItems: { dimensionsMatchOpening: true, componentMeasurementsComplete: true } },
+      },
+      rejected: {
+        summary: 'Từ chối, yêu cầu đo lại',
+        value: {
+          isPassed: false,
+          failReason: 'Chiều rộng khoang BOTTOM chưa chính xác',
+          checkItems: { dimensionsMatchOpening: false },
+          evidenceKeys: [],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã lưu kết quả QC cho bộ cửa' })
+  @ApiResponse({ status: 409, description: 'Cửa không còn ở trạng thái chờ QC' })
+  async submitSurveyQc(
+    @Param('id') id: string,
+    @Param('doorId') doorId: string,
+    @Body() dto: SubmitSurveyQcDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.submitSurveyQc(id, doorId, dto, user.id)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')

@@ -6,7 +6,7 @@
  *   0b. Dự án QUOTED: thợ cắt được giao kiểm tra cây nhôm, nhập phần hỏng theo từng loại cây (`adjustTrim`).
  *   0c. Dự án QUOTED: chủ xưởng chỉnh lưỡi cưa / số dư / chiến lược (`updateCutSettings`, `resetCutSettings`).
  *   1. Chủ xưởng chốt: QUOTED -> PRODUCTION_CONFIRMED (`confirmProduction`). Ghi DoorCutItem + CutListPlan.
- *   1b. Chưa cắt thanh nào thì `rebuildPlan()` đưa về QUOTED.
+ *      Điều kiện: thợ cắt đã kiểm tra MỌI loại cây (isInspected) VÀ QC đã duyệt ĐẠT MỌI loại cây (qcStatus hiệu lực = PASSED).
  *   2. PRODUCTION_CONFIRMED - THỢ CẮT: `listCutItems` lấy từng thanh (itemId) -> `markCutItemComplete` / `bulkMarkCutItems`.
  *   3. PRODUCTION_CONFIRMED - QC: `qcCutItem` / `bulkQcPassCutItems`.
  *        Đạt: qcStatus = PASSED. Lỗi: qcStatus = REJECTED, isCut = false, reworkCount + 1 (trả thợ cắt cắt lại).
@@ -38,6 +38,7 @@ import {
   SupportedSwing,
   UserRole,
 } from '@prisma/client'
+import { BulkQcInspectTrimDto, QcInspectTrimDto } from './dto/qc-inspect-trim.dto'
 import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
@@ -411,6 +412,23 @@ export class CutListService {
         )
       }
 
+      // QC phải duyệt ĐẠT việc kiểm tra của thợ cắt cho MỌI loại cây.
+      // Dùng effectiveTrimQcStatus: thợ cắt kiểm lại SAU lần QC gần nhất thì kết quả QC cũ mất hiệu lực (coi như PENDING).
+      const trimRows = await tx.projectProfileTrim.findMany({
+        where: { projectId, ruleId: { in: requiredRuleIds } },
+        select: { ruleId: true, profileCode: true, inspectedAt: true, qcStatus: true, qcCheckedAt: true },
+        orderBy: { profileCode: 'asc' },
+      })
+      const notQcPassed = trimRows.filter((row) => this.effectiveTrimQcStatus(row) !== QcItemStatus.PASSED)
+      if (notQcPassed.length > 0) {
+        throw new BadRequestException(
+          `QC chưa duyệt đạt việc kiểm tra cây nhôm: còn ${notQcPassed.length} loại cây (${notQcPassed
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .map((r) => r.profileCode)
+            .join(', ')}${notQcPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
+        )
+      }
+
       const plans = await this.optimizeInTx(tx, projectId)
 
       // Đổi trạng thái có điều kiện: 2 người bấm chốt cùng lúc thì chỉ 1 người thành công
@@ -466,48 +484,6 @@ export class CutListService {
     }
 
     return result
-  }
-
-  /**
-   * Đưa dự án ĐÃ CHỐT (PRODUCTION_CONFIRMED) về QUOTED để chủ xưởng / thợ cắt chỉnh lại rồi chốt lại.
-   *   - Chỉ khi chưa có thanh nào được cắt (isCut). MANUFACTURING trở đi không quay lại được.
-   *   - Xóa DoorCutItem (bóc tách lại khi chốt lại).
-   *   - CutListPlan và ProjectProfileTrim GIỮ NGUYÊN.
-   */
-  async rebuildPlan(projectId: string, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
-      if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
-        throw new BadRequestException('Chỉ đưa dự án về QUOTED được khi dự án đang ở PRODUCTION_CONFIRMED')
-      }
-
-      const cutCount = await tx.doorCutItem.count({ where: { projectId, isCut: true } })
-      if (cutCount > 0) {
-        throw new ConflictException('Dự án đã có thanh được cắt, không thể đưa về QUOTED')
-      }
-
-      const transition = await tx.project.updateMany({
-        where: { id: projectId, status: ProjectStatus.PRODUCTION_CONFIRMED },
-        data: { status: ProjectStatus.QUOTED },
-      })
-      if (transition.count !== 1) {
-        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
-      }
-      await tx.doorCutItem.deleteMany({ where: { projectId } })
-
-      await tx.auditLog.create({
-        data: {
-          userId,
-          action: 'REBUILD_TO_QUOTED',
-          targetEntity: 'Project',
-          targetId: projectId,
-          metaData: { from: ProjectStatus.PRODUCTION_CONFIRMED, to: ProjectStatus.QUOTED },
-        },
-      })
-
-      return (await this.buildPreview(projectId, tx)).list
-    }, LONG_TX_OPTIONS)
   }
 
   // ===========================================================================
@@ -781,6 +757,10 @@ export class CutListService {
           inspectorId: userId,
           isInspected: true,
           inspectedAt: new Date(),
+          // Thợ cắt kiểm lại thì kết quả QC cũ không còn giá trị: về PENDING, chờ QC duyệt lại
+          // (qcCheckedAt giữ nguyên để getQcInspection còn nhận ra needsReQc)
+          qcStatus: QcItemStatus.PENDING,
+          qcFailReason: null,
         },
       })
 
@@ -803,6 +783,259 @@ export class CutListService {
 
       return this.toPreviewDetail(plan, meta)
     }, LONG_TX_OPTIONS)
+  }
+
+  // ===========================================================================
+  // 2c. QC DUYỆT VIỆC THỢ CẮT KIỂM TRA CÂY NHÔM (QUOTED, trước khi chốt sản xuất)
+  // ===========================================================================
+
+  /**
+   * Trạng thái QC hiệu lực: nếu thợ cắt kiểm tra lại SAU lần QC gần nhất (inspectedAt > qcCheckedAt)
+   * thì kết quả QC cũ không còn giá trị, coi như PENDING.
+   */
+  private effectiveTrimQcStatus(row: {
+    qcStatus: QcItemStatus
+    qcCheckedAt: Date | null
+    inspectedAt: Date | null
+  }): QcItemStatus {
+    if (row.qcCheckedAt && row.inspectedAt && row.inspectedAt > row.qcCheckedAt) return QcItemStatus.PENDING
+    return row.qcStatus
+  }
+
+  /** Tình trạng QC kiểm tra cây nhôm theo từng loại cây */
+  async getQcInspection(projectId: string, userId: string, role: UserRole) {
+    const base = await this.getInspection(projectId, userId, role)
+
+    const rows = await this.prisma.projectProfileTrim.findMany({
+      where: { projectId },
+      select: {
+        ruleId: true,
+        inspectedAt: true,
+        qcStatus: true,
+        qcCheckedAt: true,
+        qcCheckedById: true,
+        qcFailReason: true,
+      },
+    })
+    const byRule = new Map(rows.map((r) => [r.ruleId, r]))
+
+    const checkerIds = [...new Set(rows.map((r) => r.qcCheckedById).filter((id): id is string => !!id))]
+    const checkers = checkerIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: checkerIds } },
+          select: { id: true, fullName: true, phone: true },
+        })
+      : []
+    const checkerMap = new Map(checkers.map((u) => [u.id, u]))
+
+    const profiles = base.profiles.map((p) => {
+      const row = byRule.get(p.ruleId)
+      const qcStatus = p.isInspected && row ? this.effectiveTrimQcStatus(row) : QcItemStatus.PENDING
+      return {
+        ruleId: p.ruleId,
+        profileCode: p.profileCode,
+        profileName: p.profileName,
+        isInspected: p.isInspected,
+        trimMm: p.trimMm,
+        note: p.note,
+        inspectedAt: p.inspectedAt,
+        qcStatus,
+        qcCheckedAt: row?.qcCheckedAt ?? null,
+        qcFailReason: qcStatus === QcItemStatus.REJECTED ? (row?.qcFailReason ?? null) : null,
+        qcCheckedBy: row?.qcCheckedById ? (checkerMap.get(row.qcCheckedById) ?? null) : null,
+        // Thợ cắt đã kiểm lại sau lần QC trước nên cần QC lại
+        needsReQc: !!row?.qcCheckedAt && p.isInspected && qcStatus === QcItemStatus.PENDING,
+        // QC chỉ duyệt được khi thợ cắt đã kiểm
+        canQc: base.applicable && p.isInspected,
+      }
+    })
+
+    const total = profiles.length
+    const passed = profiles.filter((p) => p.qcStatus === QcItemStatus.PASSED && p.isInspected).length
+    const rejected = profiles.filter((p) => p.qcStatus === QcItemStatus.REJECTED && p.isInspected).length
+    const awaitingFabricator = profiles.filter((p) => !p.isInspected).length
+    const awaitingQc = profiles.filter((p) => p.isInspected && p.qcStatus === QcItemStatus.PENDING).length
+
+    return {
+      projectId,
+      projectStatus: base.projectStatus,
+      applicable: base.applicable,
+      assignedFabricator: base.assignedFabricator,
+      summary: {
+        totalProfileTypes: total,
+        awaitingFabricator,
+        awaitingQc,
+        qcPassed: passed,
+        qcRejected: rejected,
+        allQcPassed: total > 0 && passed === total,
+      },
+      pendingQcProfiles: profiles.filter((p) => p.isInspected && p.qcStatus === QcItemStatus.PENDING),
+      profiles,
+    }
+  }
+
+  /** QC duyệt (đạt / lỗi) việc thợ cắt kiểm tra 1 loại cây nhôm */
+  async qcInspectTrim(projectId: string, ruleId: string, dto: QcInspectTrimDto, inspectorId: string) {
+    await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, code: true, status: true, assignedFabricatorId: true },
+      })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
+      }
+
+      const trim = await tx.projectProfileTrim.findUnique({
+        where: { projectId_ruleId: { projectId, ruleId } },
+      })
+      if (!trim || !trim.isInspected) {
+        throw new BadRequestException('Thợ cắt chưa kiểm tra loại cây này, QC chưa duyệt được')
+      }
+
+      // Điều kiện inspectedAt: nếu thợ cắt vừa kiểm lại trong lúc QC đang bấm thì báo xung đột
+      const updated = await tx.projectProfileTrim.updateMany({
+        where: { id: trim.id, inspectedAt: trim.inspectedAt },
+        data: {
+          qcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+          qcCheckedAt: new Date(),
+          qcCheckedById: inspectorId,
+          qcFailReason: dto.isPassed ? null : dto.failReason,
+        },
+      })
+      if (updated.count !== 1) {
+        throw new ConflictException('Thợ cắt vừa cập nhật loại cây này, hãy tải lại và QC lại')
+      }
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          inspectorId,
+          stage: QcStage.MATERIAL_INSPECTION,
+          isPassed: dto.isPassed,
+          failReason: dto.isPassed ? null : dto.failReason,
+          checkItems: {
+            ruleId,
+            profileCode: trim.profileCode,
+            trimMm: Number(trim.trimMm),
+            fabricatorNote: trim.note,
+          },
+          evidenceImages: dto.evidenceKeys ?? [],
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: dto.isPassed ? 'QC_ALUMINUM_INSPECTION_PASSED' : 'QC_ALUMINUM_INSPECTION_REJECTED',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: {
+            ruleId,
+            profileCode: trim.profileCode,
+            trimMm: Number(trim.trimMm),
+            qcTicketId: ticket.id,
+            failReason: dto.failReason ?? null,
+          },
+        },
+      })
+
+      return { profileCode: trim.profileCode, qcTicketId: ticket.id }
+    }, LONG_TX_OPTIONS)
+
+    const overview = await this.getQcInspection(projectId, inspectorId, UserRole.QC_INSPECTOR)
+    return {
+      message: dto.isPassed
+        ? `QC đạt kiểm tra cây ${result.profileCode}`
+        : `QC không đạt cây ${result.profileCode}, đã trả thợ cắt kiểm tra lại`,
+      ruleId,
+      profileCode: result.profileCode,
+      qcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+      qcTicketId: result.qcTicketId,
+      summary: overview.summary,
+    }
+  }
+
+  /** QC duyệt ĐẠT nhiều loại cây cùng lúc (mọi loại cây phải đã được thợ cắt kiểm tra) */
+  async bulkQcInspectTrimPass(projectId: string, dto: BulkQcInspectTrimDto, inspectorId: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
+      if (!project) throw new NotFoundException('Không tìm thấy dự án')
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
+      }
+
+      const trims = await tx.projectProfileTrim.findMany({
+        where: { projectId, ruleId: { in: dto.ruleIds } },
+      })
+      const found = new Set(trims.map((t) => t.ruleId))
+      const missing = dto.ruleIds.filter((id) => !found.has(id))
+      if (missing.length > 0) {
+        throw new BadRequestException(
+          `Thợ cắt chưa kiểm tra các loại cây (ruleId): ${missing.slice(0, MAX_LABELS_IN_MESSAGE).join(', ')}`,
+        )
+      }
+      const notInspected = trims.filter((t) => !t.isInspected)
+      if (notInspected.length > 0) {
+        throw new BadRequestException(
+          `Thợ cắt chưa kiểm tra: ${notInspected
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .map((t) => t.profileCode)
+            .join(', ')}`,
+        )
+      }
+
+      const now = new Date()
+      for (const t of trims) {
+        const updated = await tx.projectProfileTrim.updateMany({
+          where: { id: t.id, inspectedAt: t.inspectedAt },
+          data: {
+            qcStatus: QcItemStatus.PASSED,
+            qcCheckedAt: now,
+            qcCheckedById: inspectorId,
+            qcFailReason: null,
+          },
+        })
+        if (updated.count !== 1) {
+          throw new ConflictException(`Loại cây ${t.profileCode} vừa được thợ cắt cập nhật, hãy tải lại và thử lại`)
+        }
+      }
+
+      const ticket = await tx.qcTicket.create({
+        data: {
+          projectId,
+          inspectorId,
+          stage: QcStage.MATERIAL_INSPECTION,
+          isPassed: true,
+          checkItems: {
+            bulkPassedRuleIds: dto.ruleIds,
+            profiles: trims.map((t) => ({ profileCode: t.profileCode, trimMm: Number(t.trimMm) })),
+            count: trims.length,
+          },
+          evidenceImages: [],
+        },
+      })
+      await tx.auditLog.create({
+        data: {
+          userId: inspectorId,
+          action: 'QC_ALUMINUM_INSPECTION_BULK_PASSED',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: { count: trims.length, qcTicketId: ticket.id, ruleIds: dto.ruleIds },
+        },
+      })
+      return { count: trims.length, qcTicketId: ticket.id }
+    }, LONG_TX_OPTIONS)
+
+    const overview = await this.getQcInspection(projectId, inspectorId, UserRole.QC_INSPECTOR)
+    return {
+      message: `Đã duyệt đạt ${result.count} loại cây`,
+      passedProfiles: result.count,
+      qcTicketId: result.qcTicketId,
+      summary: overview.summary,
+    }
   }
 
   // ===========================================================================

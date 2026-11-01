@@ -8,17 +8,13 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Inject,
-  Optional,
-  forwardRef,
 } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
-import { NotificationsService } from '../notifications/notifications.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
-import { AluminumSystem, DoorType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
+import { AluminumSystem, DoorType, Prisma, ProjectStatus, SurveyQcStatus, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
 import {
@@ -26,7 +22,6 @@ import {
   calculateProjectQuoted,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
-  isSurveyProjectComplete,
 } from './door-measurement.utils'
 
 interface DoorRuleComponent {
@@ -172,12 +167,7 @@ function getComponentEnvelope(components: DoorRuleComponent[], measurements: Doo
 
 @Injectable()
 export class DoorsService {
-  constructor(
-    private readonly prisma: PrismaService,
-    @Optional()
-    @Inject(forwardRef(() => NotificationsService))
-    private readonly notificationsService?: NotificationsService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   /**
    * Tạo bộ cửa mới:
@@ -288,24 +278,20 @@ export class DoorsService {
       const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
       const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
 
-      const isComplete = isSurveyProjectComplete(allDoors)
-      // Cập nhật thông tin cho Project và chuyển sang trạng thái QUOTED
+      // Completing measurements is not enough to quote; every door must pass survey QC.
       await tx.project.update({
         where: { id: dto.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: isComplete ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
+          status: ProjectStatus.SURVEYING,
         },
       })
 
-      return { newDoor, isComplete }
+      return { newDoor }
     })
 
     const door = result.newDoor
-    if (result.isComplete && project.status === ProjectStatus.SURVEYING) {
-      void this.notificationsService?.notifySurveyCompleted(project.code, dto.projectId).catch(() => undefined)
-    }
 
     // 7. Ghi AuditLog
     await this.prisma.auditLog.create({
@@ -472,8 +458,26 @@ export class DoorsService {
       throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
     }
 
+    if (door.surveyQcStatus !== SurveyQcStatus.NOT_SUBMITTED && door.surveyQcStatus !== SurveyQcStatus.REJECTED) {
+      throw new ConflictException(
+        door.surveyQcStatus === SurveyQcStatus.PENDING
+          ? 'Bộ cửa đang chờ QC kiểm tra, không thể chỉnh sửa số đo.'
+          : 'Bộ cửa đã được QC duyệt, không thể chỉnh sửa số đo.',
+      )
+    }
+
     if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Công trình đã chốt sản xuất, không được phép chỉnh sửa số đo cửa!')
+    }
+
+    const hasRawMeasurement = dto.rawWidth !== undefined || dto.rawHeight !== undefined
+    if (
+      dto.componentMeasurements === undefined &&
+      (!hasRawMeasurement || dto.rawWidth === undefined || dto.rawHeight === undefined)
+    ) {
+      throw new BadRequestException(
+        'Mỗi lần gửi phải có đủ số đo của bộ cửa: truyền cả rawWidth và rawHeight, hoặc componentMeasurements đầy đủ.',
+      )
     }
 
     let updatedWidth = dto.rawWidth ?? Number(door.rawWidth)
@@ -493,6 +497,9 @@ export class DoorsService {
     const fixedComponents = components.filter((component) => component.position.toUpperCase() !== 'GRID')
     const usesMultipleComponents =
       (door.variantRule?.requiresMullionDimension ?? false) || components.length > 1 || gridComponent !== undefined
+    if (usesMultipleComponents && dto.componentMeasurements === undefined) {
+      throw new BadRequestException('Cửa chia đố cần gửi componentMeasurements đầy đủ cho từng khoang.')
+    }
     if (usesMultipleComponents && dto.numPanels !== undefined) {
       throw new BadRequestException(
         'Cửa chia đố dùng số cánh đã khai báo theo từng component trong preset-doors; không gửi numPanels chung.',
@@ -622,6 +629,17 @@ export class DoorsService {
     )
 
     const updateResult = await this.prisma.$transaction(async (tx) => {
+      const availableDoor = await tx.door.updateMany({
+        where: {
+          id,
+          surveyQcStatus: { in: [SurveyQcStatus.NOT_SUBMITTED, SurveyQcStatus.REJECTED] },
+        },
+        data: { surveyQcStatus: SurveyQcStatus.PENDING },
+      })
+      if (availableDoor.count !== 1) {
+        throw new ConflictException('Trạng thái QC của bộ cửa vừa thay đổi; hãy tải lại dữ liệu trước khi gửi số đo.')
+      }
+
       const result = await tx.door.update({
         where: { id },
         data: {
@@ -638,6 +656,7 @@ export class DoorsService {
           glassHeightTheory: new Decimal(glassHeightTheory),
           sashWidth: new Decimal(sashWidth),
           sashHeight: new Decimal(sashHeight),
+          surveyQcStatus: SurveyQcStatus.PENDING,
         },
       })
 
@@ -648,18 +667,16 @@ export class DoorsService {
 
       const totalProjectArea = allDoors.reduce((area, item) => area + calculateDoorAreaM2(item) * item.quantity, 0)
       const totalQuotedPrice = calculateProjectQuoted(allDoors, unitPrice)
-      const projectStatus = isSurveyProjectComplete(allDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
-
       await tx.project.update({
         where: { id: door.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: projectStatus,
+          status: ProjectStatus.SURVEYING,
         },
       })
 
-      return { door: result, projectStatus }
+      return { door: result, projectStatus: ProjectStatus.SURVEYING }
     })
     const updatedDoor = updateResult.door
 
@@ -689,10 +706,6 @@ export class DoorsService {
         metaData: auditMetaData,
       },
     })
-
-    if (updateResult.projectStatus === ProjectStatus.QUOTED && door.project.status === ProjectStatus.SURVEYING) {
-      void this.notificationsService?.notifySurveyCompleted(door.project.code, door.projectId).catch(() => undefined)
-    }
 
     const exactAreaM2 = calculateDoorAreaM2(updatedDoor)
     return {
@@ -745,7 +758,7 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: isSurveyProjectComplete(remainingDoors) ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING,
+          status: ProjectStatus.SURVEYING,
         },
       })
     })
