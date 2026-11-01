@@ -73,6 +73,7 @@ enum OpeningDirection {
 }
 
 enum QcStage {
+  SURVEY_INSPECTION // QC số đo khảo sát theo từng bộ cửa
   MATERIAL_INSPECTION // QC kiểm tra vật tư nhôm, kính, phụ kiện trước khi cắt
   CUTTING_INSPECTION // QC đo kiểm các thanh nhôm sau khi cắt
   FRAME_INSTALLATION_INSPECTION // QC kiểm tra khung sau khi lắp ráp
@@ -117,6 +118,14 @@ enum QcItemStatus {
   PENDING // Chưa kiểm
   PASSED // QC đạt
   REJECTED // QC lỗi, chờ làm lại
+}
+
+// Luồng 1: QC duyệt số đo của mỗi bộ cửa mà SURVEYOR đã đo
+enum SurveyQcStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 model User {
@@ -259,6 +268,9 @@ model Door {
   frameQcCheckedById String?
   frameQcFailReason  String?      @db.Text
 
+  // Luồng 1: QC duyệt số đo của mỗi bộ cửa mà SURVEYOR đã đo
+  surveyQcStatus SurveyQcStatus @default(NOT_SUBMITTED)
+
   // Luồng 4: QC Lắp đặt hiện trường theo từng bộ cửa
   siteQcStatus      QcItemStatus @default(PENDING)
   siteQcCheckedAt   DateTime?
@@ -277,6 +289,7 @@ model Door {
   tasks     Task[]
   qcTickets QcTicket[]
 
+  @@index([projectId, surveyQcStatus])
   @@index([projectId])
   @@index([variantRuleId])
 }
