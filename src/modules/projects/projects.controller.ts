@@ -490,7 +490,7 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
   @ApiOperation({
     summary: '[QC / CHỦ XƯỞNG] Xem tiến độ ráp và QC khung theo từng bộ cửa',
     description:
-      'Trả từng bộ cửa: số dòng thanh, số dòng đã ráp, isAssembled, frameQcStatus (PENDING | PASSED | REJECTED), lý do lỗi gần nhất; kèm summary và allFramesPassed. QC dùng để biết bộ nào đã ráp xong chờ kiểm.',
+      'Trả từng bộ cửa: số dòng thanh, số dòng đã ráp, isAssembled, frameQcStatus (PENDING | PASSED | REJECTED), lý do lỗi gần nhất và qcTickets[] gồm lịch sử biên bản QC: người kiểm, kết quả, checklist, lý do và ảnh minh chứng; kèm summary và allFramesPassed.',
   })
   @ApiParam({ name: 'id', description: 'ID project (UUID)' })
   @ApiResponse({ status: 200, description: 'Tiến độ ráp và QC khung' })

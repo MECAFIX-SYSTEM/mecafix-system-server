@@ -62,11 +62,25 @@ function readGlassComponents(value: unknown): GlassComponent[] {
 const round2 = (n: number) => Math.round(n * 100) / 100
 const itemKey = (doorId: string, position: string | null) => `${doorId}::${position ?? ''}`
 
-type GlassQcState = { qcStatus: QcItemStatus; failReason: string | null }
+type GlassQcTicket = {
+  id: string
+  isPassed: boolean
+  failReason: string | null
+  checkItems: Prisma.JsonValue
+  evidenceImages: Prisma.JsonValue
+  createdAt: Date
+  inspector: { id: string; fullName: string; phone: string | null }
+}
 
-function buildLatestGlassQcStates(
-  tickets: { isPassed: boolean; failReason: string | null; checkItems: Prisma.JsonValue }[],
-): Map<string, GlassQcState> {
+type GlassQcState = {
+  qcStatus: QcItemStatus
+  failReason: string | null
+  qcTickets: Array<
+    Omit<GlassQcTicket, 'checkItems' | 'evidenceImages'> & { checkItems: unknown; evidenceImages: unknown }
+  >
+}
+
+function buildLatestGlassQcStates(tickets: GlassQcTicket[]): Map<string, GlassQcState> {
   const states = new Map<string, GlassQcState>()
 
   for (const ticket of tickets) {
@@ -77,12 +91,31 @@ function buildLatestGlassQcStates(
       const glassItemId = value.glassItemId
       const isPassed = value.isPassed
       if (typeof glassItemId !== 'string' || typeof isPassed !== 'boolean') continue
-      if (states.has(glassItemId)) continue
-
       const itemFailReason = typeof value.failReason === 'string' ? value.failReason : null
+      const state = states.get(glassItemId)
+      const evidenceKeys = Array.isArray(value.evidenceKeys)
+        ? value.evidenceKeys.filter((key): key is string => typeof key === 'string')
+        : null
+      const evidenceImages = evidenceKeys ?? (glassEntries.length === 1 ? ticket.evidenceImages : [])
+      const qcTicket = {
+        id: ticket.id,
+        isPassed: ticket.isPassed,
+        failReason: isPassed ? null : (itemFailReason ?? (glassEntries.length === 1 ? ticket.failReason : null)),
+        checkItems: { glasses: [value] },
+        evidenceImages,
+        createdAt: ticket.createdAt,
+        inspector: ticket.inspector,
+      }
+
+      if (state) {
+        state.qcTickets.push(qcTicket)
+        continue
+      }
+
       states.set(glassItemId, {
         qcStatus: isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
-        failReason: isPassed ? null : (itemFailReason ?? (glassEntries.length === 1 ? ticket.failReason : null)),
+        failReason: isPassed ? null : qcTicket.failReason,
+        qcTickets: [qcTicket],
       })
     }
   }
@@ -394,7 +427,7 @@ export class GlassService {
       }),
       this.prisma.qcTicket.findMany({
         where: { projectId, stage: QcStage.GLASS_INSPECTION },
-        select: { isPassed: true, failReason: true, checkItems: true, createdAt: true },
+        include: { inspector: { select: { id: true, fullName: true, phone: true } } },
         orderBy: { createdAt: 'desc' },
       }),
     ])
@@ -445,6 +478,7 @@ export class GlassService {
           status: i.status,
           qcStatus: glassQcStates.get(i.id)?.qcStatus ?? QcItemStatus.PENDING,
           failReason: glassQcStates.get(i.id)?.failReason ?? null,
+          qcTickets: glassQcStates.get(i.id)?.qcTickets ?? [],
           widthMm: Number(i.widthMm),
           heightMm: Number(i.heightMm),
           quantity: i.quantity,
