@@ -52,6 +52,7 @@ enum GlassType {
 enum TaskType {
   SURVEY
   CUT_ALUMINUM
+  FRAME_ASSEMBLY
   ON_SITE_INSTALLATION
 }
 
@@ -526,4 +527,5 @@ model Task {
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])
+  @@index([doorId, taskType, status])
 }

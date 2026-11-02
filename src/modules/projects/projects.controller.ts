@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  HttpCode,
-  HttpStatus,
-} from '@nestjs/common'
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
@@ -19,7 +7,6 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
-import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
@@ -78,7 +65,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[NHÂN SỰ] Xem danh sách công trình được phân công cho mình',
     description:
-      'SURVEYOR nhận dự án được giao qua assignedToId; trong mỗi cửa có trạng thái surveyQcStatus và surveyQcFailReason gần nhất để biết cửa nào cần đo lại. SURVEYOR gửi số đo của từng cửa bằng PATCH /doors/{doorId}; cửa sẽ chuyển sang PENDING để QC kiểm tra. WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers.',
+      'SURVEYOR nhận dự án được giao qua assignedToId; trong mỗi cửa có trạng thái surveyQcStatus và surveyQcFailReason gần nhất để biết cửa nào cần đo lại. SURVEYOR gửi số đo của từng cửa bằng PATCH /doors/{doorId}; cửa sẽ chuyển sang PENDING để QC kiểm tra. WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có bộ cửa được giao cho mình (task lắp khung / thi công theo từng bộ cửa), và chỉ thấy các bộ cửa của mình.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
@@ -98,11 +85,11 @@ export class ProjectsController {
   }
 
   @Post('work-tasks/:taskId/start')
-  @Roles(UserRole.SURVEYOR, UserRole.WORKSHOP_FABRICATOR)
+  @Roles(UserRole.SURVEYOR, UserRole.WORKSHOP_FABRICATOR, UserRole.ON_SITE_INSTALLER)
   @ApiOperation({
-    summary: '[SURVEYOR / THỢ CẮT] Bắt đầu task được giao',
+    summary: '[THỢ ĐO / THỢ CẮT / THỢ LẮP / THỢ THI CÔNG] Bắt đầu task được giao',
     description:
-      'Chỉ người được giao task tương ứng mới bắt đầu được. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+      'Chỉ người được giao task tương ứng mới bắt đầu được. Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án INSTALLING. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
   })
   @ApiParam({ name: 'taskId', description: 'ID task nhận từ danh sách project được giao' })
   @ApiResponse({ status: 200, description: 'Task đã chuyển sang IN_PROGRESS' })
@@ -197,7 +184,7 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Danh sách thợ lắp và tình trạng rảnh/bận',
     description:
-      'Trả các tài khoản ON_SITE_INSTALLER đang hoạt động, trạng thái isAvailable và các project đang ở MANUFACTURING được giao cho từng thợ. Thợ được xem là bận lắp khi còn project ở MANUFACTURING; khi project rời giai đoạn này, thợ được xem là khả dụng cho phân công mới.',
+      'Trả các tài khoản ON_SITE_INSTALLER đang hoạt động, trạng thái isAvailable và các bộ cửa (task lắp khung / thi công) chưa xong của từng thợ. Nhiều thợ có thể cùng làm 1 project, mỗi bộ cửa 1 thợ. Thợ khả dụng khi không còn bộ cửa nào ở trạng thái TODO / IN_PROGRESS / REWORK.',
   })
   @ApiResponse({
     status: 200,
@@ -312,49 +299,6 @@ Mỗi dự án trả về đầy đủ:
   @ApiResponse({ status: 200, description: 'Đã giao project cho thợ cắt' })
   async assignFabricator(@Param('id') id: string, @Body() dto: AssignFabricatorDto, @CurrentUser() user: User) {
     return this.projectsService.assignFabricator(id, dto, user.id)
-  }
-
-  @Post(':id/assign-installers')
-  @HttpCode(HttpStatus.OK)
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (POST)',
-    description:
-      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó. Đây là phân công trực tiếp trên project, không tạo Task.',
-  })
-  @ApiBody({
-    type: AssignInstallersDto,
-    examples: {
-      'Phân công 1 thợ lắp': {
-        value: {
-          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32'],
-        },
-      },
-      'Phân công nhóm thợ lắp (2 người trở lên)': {
-        value: {
-          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32', '18bb88d4-bbdf-4715-a6f6-0c3f2d56a36a'],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
-  async assignInstallersPost(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
-    return this.projectsService.assignInstallers(id, dto, user.id)
-  }
-
-  @Patch(':id/assign-installers')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (PATCH)',
-    description:
-      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó.',
-  })
-  @ApiBody({
-    type: AssignInstallersDto,
-  })
-  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
-  async assignInstallers(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
-    return this.projectsService.assignInstallers(id, dto, user.id)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')
