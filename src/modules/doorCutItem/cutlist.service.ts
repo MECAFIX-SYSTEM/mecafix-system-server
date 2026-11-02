@@ -35,6 +35,8 @@ import {
   ProjectStatus,
   QcItemStatus,
   QcStage,
+  TaskStatus,
+  TaskType,
   SupportedSwing,
   UserRole,
 } from '@prisma/client'
@@ -163,6 +165,21 @@ export class CutListService {
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
+  }
+
+  private async assertFabricatorTaskStarted(projectId: string, userId: string) {
+    const task = await this.prisma.task.findFirst({
+      where: {
+        projectId,
+        assignedToId: userId,
+        taskType: TaskType.CUT_ALUMINUM,
+        status: TaskStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    })
+    if (!task) {
+      throw new BadRequestException('Bạn cần bắt đầu task cắt nhôm trước khi cập nhật tiến độ cắt.')
     }
   }
 
@@ -715,6 +732,7 @@ export class CutListService {
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
+    await this.assertFabricatorTaskStarted(projectId, userId)
 
     return this.adjustTrimBeforeConfirm(projectId, ruleId, dto, userId)
   }
@@ -1117,9 +1135,20 @@ export class CutListService {
       }
 
       const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
+      // Reset toàn bộ: MỌI loại cây của dự án về trạng thái chưa kiểm tra.
+      // Thợ cắt phải kiểm lại từng cây và QC phải duyệt lại từng cây trước khi chốt sản xuất.
       const trimmed = await tx.projectProfileTrim.updateMany({
-        where: { projectId, trimMm: { gt: 0 } },
-        data: { trimMm: 0, note: null },
+        where: { projectId },
+        data: {
+          trimMm: 0,
+          note: null,
+          isInspected: false,
+          inspectedAt: null,
+          qcStatus: QcItemStatus.PENDING,
+          qcFailReason: null,
+          qcCheckedAt: null,
+          qcCheckedById: null,
+        },
       })
 
       const { list } = await this.buildPreview(projectId, tx)
@@ -1211,6 +1240,16 @@ export class CutListService {
     if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
       throw new BadRequestException('Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED.')
     }
+    const task = await tx.task.findFirst({
+      where: {
+        projectId,
+        assignedToId: userId,
+        taskType: TaskType.CUT_ALUMINUM,
+        status: TaskStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    })
+    if (!task) throw new BadRequestException('Bạn cần bắt đầu task cắt nhôm trước khi cập nhật tiến độ cắt.')
     return project
   }
 
@@ -1551,26 +1590,17 @@ export class CutListService {
   // 7. THỢ LẮP: LẤY THANH THEO TỪNG BỘ CỬA, ĐÁNH DẤU RÁP XONG (MANUFACTURING)
   // ===========================================================================
 
-  /** Thợ lắp / QC / chủ xưởng xem các thanh đã cắt, GOM THEO TỪNG BỘ CỬA, kèm mã thanh để ráp đúng. */
+  /**
+   * Thợ lắp / QC / chủ xưởng xem các thanh đã cắt, GOM THEO TỪNG BỘ CỬA, kèm mã thanh để ráp đúng.
+   * Thợ lắp (ON_SITE_INSTALLER) chỉ thấy các bộ cửa được giao cho mình (task FRAME_ASSEMBLY).
+   */
   async getCutItemsForAssembly(projectId: string, userId: string, role: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        status: true,
-        assignedInstallers: { select: { id: true } },
-      },
+      select: { id: true, code: true, name: true, status: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
 
-    if (
-      role === UserRole.ON_SITE_INSTALLER &&
-      !project.assignedInstallers.some((installer) => installer.id === userId)
-    ) {
-      throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
-    }
     const assemblyStatuses: ProjectStatus[] = [
       ProjectStatus.MANUFACTURING,
       ProjectStatus.READY_TO_SHIP,
@@ -1582,43 +1612,68 @@ export class CutListService {
       )
     }
 
-    const [cutItems, doors] = await Promise.all([
-      this.prisma.doorCutItem.findMany({
-        where: { projectId, isCut: true },
-        orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }, { pieceLabel: 'asc' }],
-        select: {
-          id: true,
-          doorId: true,
-          autoDoorLabel: true,
-          pieceLabel: true,
-          componentPosition: true,
-          partName: true,
-          profileCode: true,
-          profileName: true,
-          cutLengthMm: true,
-          cutAngleLeft: true,
-          cutAngleRight: true,
-          quantity: true,
-          isCut: true,
-          isAssembled: true,
+    const isInstaller = role === UserRole.ON_SITE_INSTALLER
+    const myFrameTask = {
+      assignedToId: userId,
+      taskType: TaskType.FRAME_ASSEMBLY,
+      status: { not: TaskStatus.CANCELLED },
+    }
+
+    if (isInstaller) {
+      const mine = await this.prisma.task.count({ where: { projectId, ...myFrameTask } })
+      if (mine === 0) throw new ForbiddenException('Bạn chưa được giao bộ cửa nào để lắp khung ở dự án này')
+    }
+
+    const doors = await this.prisma.door.findMany({
+      where: { projectId, ...(isInstaller && { tasks: { some: myFrameTask } }) },
+      orderBy: { code: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        doorType: true,
+        openingDirection: true,
+        rawWidth: true,
+        rawHeight: true,
+        quantity: true,
+        frameQcStatus: true,
+        frameQcFailReason: true,
+        tasks: {
+          where: { taskType: TaskType.FRAME_ASSEMBLY, status: { not: TaskStatus.CANCELLED } },
+          orderBy: { assignedAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            status: true,
+            dueAt: true,
+            startedAt: true,
+            completedAt: true,
+            reworkReason: true,
+            assignedTo: { select: { id: true, fullName: true } },
+          },
         },
-      }),
-      this.prisma.door.findMany({
-        where: { projectId },
-        orderBy: { code: 'asc' },
-        select: {
-          id: true,
-          code: true,
-          doorType: true,
-          openingDirection: true,
-          rawWidth: true,
-          rawHeight: true,
-          quantity: true,
-          frameQcStatus: true,
-          frameQcFailReason: true,
-        },
-      }),
-    ])
+      },
+    })
+
+    const cutItems = await this.prisma.doorCutItem.findMany({
+      where: { projectId, isCut: true, doorId: { in: doors.map((d) => d.id) } },
+      orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }, { pieceLabel: 'asc' }],
+      select: {
+        id: true,
+        doorId: true,
+        autoDoorLabel: true,
+        pieceLabel: true,
+        componentPosition: true,
+        partName: true,
+        profileCode: true,
+        profileName: true,
+        cutLengthMm: true,
+        cutAngleLeft: true,
+        cutAngleRight: true,
+        quantity: true,
+        isCut: true,
+        isAssembled: true,
+      },
+    })
 
     const itemsByDoor = new Map<string, typeof cutItems>()
     for (const item of cutItems) {
@@ -1627,9 +1682,11 @@ export class CutListService {
       else itemsByDoor.set(item.doorId, [item])
     }
 
+    const now = new Date()
     const doorGroups = doors.map((door) => {
       const items = itemsByDoor.get(door.id) ?? []
       const assembledLines = items.filter((i) => i.isAssembled).length
+      const task = door.tasks[0] ?? null
       return {
         doorId: door.id,
         doorCode: door.code,
@@ -1639,6 +1696,13 @@ export class CutListService {
         rawHeightMm: Number(door.rawHeight),
         frameQcStatus: door.frameQcStatus,
         frameQcFailReason: door.frameQcFailReason,
+        assignment: task
+          ? {
+              ...task,
+              isOverdue:
+                task.dueAt !== null && task.dueAt < now && task.completedAt === null && task.status !== TaskStatus.DONE,
+            }
+          : null,
         totalLines: items.length,
         assembledLines,
         isAssembled: items.length > 0 && assembledLines === items.length,
@@ -1657,18 +1721,16 @@ export class CutListService {
 
   /**
    * Thợ lắp đánh dấu ráp xong MỘT bộ cửa (mọi dòng thanh của bộ đó isAssembled = true).
+   * Chỉ đúng thợ được giao bộ cửa này (Task FRAME_ASSEMBLY) và đã bấm bắt đầu mới báo xong được.
    * Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại.
    */
   async markDoorAssembled(projectId: string, doorId: string, userId: string) {
     const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id: projectId },
-        select: { id: true, code: true, status: true, assignedInstallers: { select: { id: true } } },
+        select: { id: true, code: true, status: true },
       })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (!project.assignedInstallers.some((installer) => installer.id === userId)) {
-        throw new ForbiddenException('Bạn không được phân công lắp đặt dự án này')
-      }
       if (project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ đánh dấu ráp khung khi dự án ở MANUFACTURING.')
       }
@@ -1682,6 +1744,20 @@ export class CutListService {
         throw new BadRequestException(`Bộ cửa ${door.code} đã được QC khung đạt, không cần ráp lại.`)
       }
 
+      // Phân công theo bộ cửa: đúng thợ được giao và đã bấm bắt đầu
+      const frameTask = await tx.task.findFirst({
+        where: {
+          projectId,
+          doorId,
+          assignedToId: userId,
+          taskType: TaskType.FRAME_ASSEMBLY,
+          status: TaskStatus.IN_PROGRESS,
+        },
+      })
+      if (!frameTask) {
+        throw new ForbiddenException(`Bộ cửa ${door.code} chưa được giao cho bạn hoặc bạn chưa bấm bắt đầu.`)
+      }
+
       const notReady = await tx.doorCutItem.count({
         where: { projectId, doorId, OR: [{ isCut: false }, { qcStatus: { not: QcItemStatus.PASSED } }] },
       })
@@ -1689,9 +1765,10 @@ export class CutListService {
         throw new BadRequestException(`Bộ cửa ${door.code} còn ${notReady} dòng thanh chưa cắt hoặc chưa QC đạt.`)
       }
 
+      const doneAt = new Date()
       const updated = await tx.doorCutItem.updateMany({
         where: { projectId, doorId },
-        data: { isAssembled: true, assembledAt: new Date(), assembledById: userId },
+        data: { isAssembled: true, assembledAt: doneAt, assembledById: userId },
       })
       if (updated.count === 0) throw new BadRequestException(`Bộ cửa ${door.code} chưa có thanh nhôm nào để ráp.`)
 
@@ -1702,22 +1779,34 @@ export class CutListService {
         })
       }
 
+      const closed = await tx.task.updateMany({
+        where: { id: frameTask.id, status: TaskStatus.IN_PROGRESS },
+        data: {
+          status: TaskStatus.DONE,
+          completedAt: doneAt,
+          completedQuota: 1,
+          durationSeconds: frameTask.startedAt
+            ? Math.max(0, Math.floor((doneAt.getTime() - frameTask.startedAt.getTime()) / 1000))
+            : frameTask.durationSeconds,
+        },
+      })
+      if (closed.count !== 1) throw new ConflictException('Task vừa thay đổi, hãy tải lại và thử lại.')
+
       await tx.auditLog.create({
         data: {
           userId,
           action: 'MARK_DOOR_ASSEMBLED',
           targetEntity: 'Door',
           targetId: doorId,
-          metaData: { projectId, projectCode: project.code, doorCode: door.code, lines: updated.count },
+          metaData: {
+            projectId,
+            projectCode: project.code,
+            doorCode: door.code,
+            lines: updated.count,
+            isLate: !!frameTask.dueAt && doneAt > frameTask.dueAt,
+          },
         },
       })
-
-      const unassembledDoors = await tx.door
-        .count({
-          where: { projectId, cutItems: undefined } as never,
-        })
-        .catch(() => 0)
-      void unassembledDoors
 
       return {
         message: `Đã đánh dấu ráp xong bộ cửa ${door.code}, chờ QC khung`,

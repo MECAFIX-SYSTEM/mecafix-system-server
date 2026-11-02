@@ -473,7 +473,7 @@ Trả các dòng \`DoorCutItem\` của dự án đã chốt sản xuất (từ \
   @ApiOperation({
     summary: '[THỢ LẮP / CHỦ XƯỞNG / QC] Lấy các thanh nhôm đã cắt để ráp, gom theo từng bộ cửa',
     description: `
-Chỉ dùng khi dự án ở \`MANUFACTURING\`, \`READY_TO_SHIP\` hoặc \`INSTALLING\`. Thợ lắp chỉ xem được dự án được giao.
+Chỉ dùng khi dự án ở \`MANUFACTURING\`, \`READY_TO_SHIP\` hoặc \`INSTALLING\`. Thợ lắp chỉ thấy các bộ cửa được giao cho mình (kèm \`assignment\`: hạn, trạng thái, quá hạn).
 
 Response gom theo **bộ cửa** (\`doors[]\`), mỗi bộ có:
 - Thông tin bộ cửa: \`doorCode\`, \`doorType\`, \`openingDirection\`, phủ bì, \`frameQcStatus\` (\`PENDING\` | \`PASSED\` | \`REJECTED\`), \`frameQcFailReason\` (lý do QC trả về, nếu có).
@@ -486,7 +486,7 @@ Ráp xong một bộ thì gọi \`PATCH /cut-list/doors/{doorId}/assembled\`. B�
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
   @ApiResponse({ status: 200, description: 'Danh sách bộ cửa kèm các thanh đã cắt để ráp' })
   @ApiResponse({ status: 400, description: 'Dự án chưa ở giai đoạn lắp ráp' })
-  @ApiForbiddenResponse({ description: 'Thợ lắp không được giao dự án này' })
+  @ApiForbiddenResponse({ description: 'Thợ lắp chưa được giao bộ cửa nào ở dự án này' })
   @ApiResponse({ status: 404, description: PROJECT_NOT_FOUND })
   async getCutItemsForAssembly(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
     return this.cutListService.getCutItemsForAssembly(projectId, user.id, user.role)
@@ -665,7 +665,7 @@ Mỗi lần ghi 1 biên bản QC (\`QcTicket\`, \`stage = CUTTING_INSPECTION\`, 
   @ApiOperation({
     summary: '[THỢ LẮP] Báo đã ráp xong khung của một bộ cửa (chờ QC khung)',
     description:
-      'Chỉ thợ lắp được giao dự án, dự án ở MANUFACTURING. Mọi dòng thanh của bộ cửa phải đã cắt và QC đạt. Đánh dấu isAssembled = true cho cả bộ (ghi assembledAt, assembledById). Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại. Bộ đã QC khung đạt không ráp lại được. doorId lấy từ GET /cut-list/ready-for-assembly.',
+      'Chỉ thợ được giao ĐÚNG bộ cửa này (POST /door-assignments/projects/{id}/frame) và đã bấm bắt đầu (POST /projects/work-tasks/{taskId}/start), dự án ở MANUFACTURING. Mọi dòng thanh của bộ cửa phải đã cắt và QC đạt. Đánh dấu isAssembled = true cho cả bộ (ghi assembledAt, assembledById). Bộ từng bị QC khung trả về (REJECTED): ráp lại xong thì frameQcStatus về PENDING để QC kiểm lại. Bộ đã QC khung đạt không ráp lại được. doorId lấy từ GET /cut-list/ready-for-assembly.',
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
   @ApiParam({ name: 'doorId', description: 'ID bộ cửa (UUID), lấy từ GET /cut-list/ready-for-assembly' })
@@ -689,7 +689,7 @@ Mỗi lần ghi 1 biên bản QC (\`QcTicket\`, \`stage = CUTTING_INSPECTION\`, 
     status: 400,
     description: 'Dự án không ở MANUFACTURING, bộ cửa còn thanh chưa cắt/QC đạt hoặc đã QC khung đạt',
   })
-  @ApiForbiddenResponse({ description: 'Thợ lắp không được giao dự án này' })
+  @ApiForbiddenResponse({ description: 'Bộ cửa chưa được giao cho thợ này hoặc thợ chưa bấm bắt đầu' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy dự án hoặc bộ cửa' })
   markDoorAssembled(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -1109,7 +1109,8 @@ Nếu thợ cắt vừa kiểm lại trong lúc QC đang bấm thì trả 409 (t
     description: `
 Chỉ dùng khi dự án **đang \`QUOTED\`** (không đổi trạng thái). Dùng khi chỉnh thử không ưng:
 - Xóa mọi \`kerfMm\` / \`pieceAllowanceMm\` chủ xưởng đã chỉnh: lưỡi cưa về **3mm**, số dư về giá trị trong danh mục cây nhôm.
-- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của mọi loại cây về **0mm**. Trạng thái "đã kiểm tra" của thợ cắt được giữ nguyên.
+- Đưa phần hỏng (\`trimMm\`) thợ cắt đã nhập của **mọi loại cây** về **0mm**.
+- **Xóa toàn bộ kết quả kiểm tra**: mọi loại cây về \`isInspected = false\` (thợ cắt phải kiểm tra lại từng cây) và \`qcStatus = PENDING\` (QC phải duyệt lại từng cây). Chưa kiểm tra và duyệt lại xong thì **không chốt sản xuất được**.
 - Chạy lại thuật toán cho toàn bộ loại cây.
 
 FE nên hỏi xác nhận trước khi gọi.

@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  HttpCode,
-  HttpStatus,
-} from '@nestjs/common'
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
@@ -19,7 +7,6 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
-import { AssignInstallersDto } from './dto/assign-installers.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
 import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
@@ -27,6 +14,7 @@ import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
+import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -77,11 +65,65 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[NHÂN SỰ] Xem danh sách công trình được phân công cho mình',
     description:
-      'SURVEYOR nhận dự án được giao qua assignedToId; trong mỗi cửa có trạng thái surveyQcStatus và surveyQcFailReason gần nhất để biết cửa nào cần đo lại. SURVEYOR gửi số đo của từng cửa bằng PATCH /doors/{doorId}; cửa sẽ chuyển sang PENDING để QC kiểm tra. WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có mình trong assignedInstallers.',
+      'SURVEYOR nhận dự án được giao qua assignedToId; trong mỗi cửa có trạng thái surveyQcStatus và surveyQcFailReason gần nhất để biết cửa nào cần đo lại. SURVEYOR gửi số đo của từng cửa bằng PATCH /doors/{doorId}; cửa sẽ chuyển sang PENDING để QC kiểm tra. WORKSHOP_FABRICATOR nhận dự án được giao qua assignedFabricatorId; ON_SITE_INSTALLER nhận các dự án có bộ cửa được giao cho mình (task lắp khung / thi công theo từng bộ cửa), và chỉ thấy các bộ cửa của mình.',
   })
   @ApiResponse({ status: 200, type: [ProjectResponseDto] })
   async findMyAssigned(@CurrentUser() user: User) {
     return this.projectsService.findMyAssignedProjects(user.id, user.role)
+  }
+
+  @Get('work-assignments')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Theo dõi task khảo sát và cắt',
+    description:
+      'Lấy người được giao, project, trạng thái, thời điểm giao/bắt đầu/kết thúc, hạn dueAt, cờ isOverdue và công đoạn hiện tại của thợ cắt (kiểm tra nhôm, chờ QC, cắt, chờ QC chốt). Công đoạn được suy ra từ dữ liệu kiểm tra/QC/cắt nên tự cập nhật sau thao tác tương ứng, không cần API đổi công đoạn riêng. Có thể lọc theo projectId, assignedToId, taskType, status hoặc overdueOnly.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách task khảo sát và cắt kèm tình trạng đúng hạn' })
+  async getWorkAssignments(@Query() query: QueryWorkAssignmentsDto) {
+    return this.projectsService.getWorkAssignments(query)
+  }
+
+  @Post('work-tasks/:taskId/start')
+  @Roles(UserRole.SURVEYOR, UserRole.WORKSHOP_FABRICATOR, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[THỢ ĐO / THỢ CẮT / THỢ LẮP / THỢ THI CÔNG] Bắt đầu task được giao',
+    description:
+      'Chỉ người được giao task tương ứng mới bắt đầu được. Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án INSTALLING. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+  })
+  @ApiParam({ name: 'taskId', description: 'ID task nhận từ danh sách project được giao' })
+  @ApiResponse({ status: 200, description: 'Task đã chuyển sang IN_PROGRESS' })
+  async startWorkTask(@Param('taskId') taskId: string, @CurrentUser() user: User) {
+    return this.projectsService.startWorkTask(taskId, user.id, user.role)
+  }
+
+  @ApiTags('Luồng 3-4: QC theo từng thợ')
+  @Get('qc/worker-queue')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Hàng chờ QC gom theo từng thợ: bộ cửa nào của thợ nào đang chờ kiểm',
+    description:
+      'Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa QC (PENDING). frameDoors: lắp khung (dự án MANUFACTURING). siteDoors: thi công khung + kính (dự án INSTALLING). Lọc theo projectId hoặc workerId. Dùng doorId trong từng dòng để gọi POST /projects/{id}/qc/frame-installation/doors/{doorId} hoặc POST /projects/{id}/qc/on-site-installation/doors/{doorId}.',
+  })
+  @ApiQuery({ name: 'projectId', required: false })
+  @ApiQuery({ name: 'workerId', required: false })
+  @ApiResponse({ status: 200, description: 'Hàng chờ QC theo từng thợ' })
+  async getQcWorkerQueue(@Query('projectId') projectId?: string, @Query('workerId') workerId?: string) {
+    return this.projectsService.getQcWorkerQueue({ projectId, workerId })
+  }
+
+  @ApiTags('Luồng 3-4: QC theo từng thợ')
+  @Get('qc/worker-stats')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Thống kê tỷ lệ QC đạt / lỗi theo từng thợ và từng công đoạn',
+    description:
+      'Tính từ biên bản QC có workerId: QC khung (FRAME_INSTALLATION_INSPECTION), nghiệm thu lắp đặt (ON_SITE_INSPECTION), vệ sinh bàn giao (FINAL_HANDOVER). Biên bản cũ chưa có workerId không được tính. Lọc theo projectId nếu cần.',
+  })
+  @ApiQuery({ name: 'projectId', required: false })
+  @ApiResponse({ status: 200, description: 'Thống kê QC theo từng thợ' })
+  async getQcWorkerStats(@Query('projectId') projectId?: string) {
+    return this.projectsService.getQcWorkerStats({ projectId })
   }
 
   @ApiTags('Luồng 1: Khảo sát & QC số đo')
@@ -171,7 +213,7 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Danh sách thợ lắp và tình trạng rảnh/bận',
     description:
-      'Trả các tài khoản ON_SITE_INSTALLER đang hoạt động, trạng thái isAvailable và các project đang ở MANUFACTURING được giao cho từng thợ. Thợ được xem là bận lắp khi còn project ở MANUFACTURING; khi project rời giai đoạn này, thợ được xem là khả dụng cho phân công mới.',
+      'Trả các tài khoản ON_SITE_INSTALLER đang hoạt động, trạng thái isAvailable và các bộ cửa (task lắp khung / thi công) chưa xong của từng thợ. Nhiều thợ có thể cùng làm 1 project, mỗi bộ cửa 1 thợ. Thợ khả dụng khi không còn bộ cửa nào ở trạng thái TODO / IN_PROGRESS / REWORK.',
   })
   @ApiResponse({
     status: 200,
@@ -213,9 +255,11 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao việc cho thợ đo & Cấu hình hệ nhôm công trình',
     description: `
+Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổng số phút), hoặc cả hai (durationHours + durationMinutes từ 0 đến 59). Tổng thời hạn hợp lệ từ 1 phút đến 720 giờ. durationHours đơn lẻ tiếp tục tương thích request cũ.
+
 ### HƯỚNG DẪN 2 TRƯỜNG HỢP:
 1. **TRƯỜNG HỢP 1 (system = XINGFA_65):**
-   - Chỉ truyền: \`surveyorId\`, \`clientName\`, \`clientPhone\`, \`clientAddress\`, \`system: "XINGFA_65"\`.
+   - Truyền thời hạn bằng đúng một trong các cách: \`durationMinutes\` (phút), \`durationHours\` (giờ, tương thích request cũ), hoặc kết hợp \`durationHours\` + \`durationMinutes\` (phút từ 0 đến 59). Tổng thời hạn từ 1 phút đến 720 giờ.
    - **KHÔNG CẦN TRUYỀN**: \`glassType\` (mặc định \`TEMPERED_8MM\`), \`customSystemName\`, \`unitPricePerM2\` (mặc định 2.500.000 đ), \`customFormula\`.
 
 2. **TRƯỜNG HỢP 2 (system = OTHER_SYSTEM):**
@@ -229,18 +273,20 @@ Mỗi dự án trả về đầy đủ:
   @ApiBody({
     type: AssignSurveyorDto,
     examples: {
-      '1. Trường hợp 1: XINGFA_65 (Chuẩn xưởng - Tối giản)': {
+      'XINGFA_65 - thời hạn 24 giờ': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
+          durationHours: 24,
           clientName: 'Anh Nam Villa Ecopark',
           clientPhone: '0988776655',
           clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
           system: 'XINGFA_65',
         },
       },
-      '2. Trường hợp 2: OTHER_SYSTEM (Nhôm ngoài - Đủ tên, kính, giá & ít nhất 1 công thức)': {
+      'OTHER_SYSTEM - thời hạn 90 phút': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
+          durationMinutes: 90,
           clientName: 'Anh Nam Villa Ecopark',
           clientPhone: '0988776655',
           clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
@@ -259,6 +305,17 @@ Mỗi dự án trả về đầy đủ:
           },
         },
       },
+      'XINGFA_65 - thời hạn 1 giờ 30 phút': {
+        value: {
+          surveyorId: 'uuid-tho-do-khao-sat',
+          durationHours: 1,
+          durationMinutes: 30,
+          clientName: 'Anh Nam Villa Ecopark',
+          clientPhone: '0988776655',
+          clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
+          system: 'XINGFA_65',
+        },
+      },
     },
   })
   @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
@@ -271,62 +328,22 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
     description:
-      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR. Cho phép khi project ở QUOTED (để thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây trước khi chủ xưởng chốt) hoặc PRODUCTION_CONFIRMED. Đây là phân công trực tiếp trên project, không tạo Task.',
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationMinutes, durationHours hoặc kết hợp (durationHours + durationMinutes từ 0 đến 59). Cho phép thời hạn từ 1 phút đến 720 giờ. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu; sau khi bắt đầu thì không thể đổi qua API phân công này.',
   })
   @ApiBody({
     type: AssignFabricatorDto,
     examples: {
       'Giao cho một thợ cắt': {
-        value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32' },
+        value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32', durationHours: 48 },
+      },
+      'Thời hạn lẻ 1 giờ 30 phút': {
+        value: { fabricatorId: 'e5db1081-c751-4d53-9a9b-fc4709f06f32', durationHours: 1, durationMinutes: 30 },
       },
     },
   })
   @ApiResponse({ status: 200, description: 'Đã giao project cho thợ cắt' })
   async assignFabricator(@Param('id') id: string, @Body() dto: AssignFabricatorDto, @CurrentUser() user: User) {
     return this.projectsService.assignFabricator(id, dto, user.id)
-  }
-
-  @Post(':id/assign-installers')
-  @HttpCode(HttpStatus.OK)
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (POST)',
-    description:
-      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó. Đây là phân công trực tiếp trên project, không tạo Task.',
-  })
-  @ApiBody({
-    type: AssignInstallersDto,
-    examples: {
-      'Phân công 1 thợ lắp': {
-        value: {
-          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32'],
-        },
-      },
-      'Phân công nhóm thợ lắp (2 người trở lên)': {
-        value: {
-          installerIds: ['e5db1081-c751-4d53-9aeb-fc4709f06f32', '18bb88d4-bbdf-4715-a6f6-0c3f2d56a36a'],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
-  async assignInstallersPost(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
-    return this.projectsService.assignInstallers(id, dto, user.id)
-  }
-
-  @Patch(':id/assign-installers')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao project cho 1 hoặc nhiều thợ lắp (PATCH)',
-    description:
-      'Giao project cho danh sách 1 hoặc nhiều tài khoản đang hoạt động có role ON_SITE_INSTALLER. Cho phép khi project ở MANUFACTURING, READY_TO_SHIP hoặc INSTALLING. Mỗi lần gọi truyền danh sách đầy đủ và thay thế nhóm được giao trước đó.',
-  })
-  @ApiBody({
-    type: AssignInstallersDto,
-  })
-  @ApiResponse({ status: 200, description: 'Đã giao project cho thợ lắp' })
-  async assignInstallers(@Param('id') id: string, @Body() dto: AssignInstallersDto, @CurrentUser() user: User) {
-    return this.projectsService.assignInstallers(id, dto, user.id)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')

@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Inject,
   forwardRef,
   Optional,
@@ -14,9 +15,10 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
-import { AssignInstallersDto } from './dto/assign-installers.dto'
+import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
   AluminumSystem,
+  DoorType,
   GlassOrderStatus,
   GlassType,
   Prisma,
@@ -24,6 +26,8 @@ import {
   QcItemStatus,
   QcStage,
   SurveyQcStatus,
+  TaskStatus,
+  TaskType,
   UserRole,
 } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
@@ -34,9 +38,14 @@ import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
+import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
+import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
+import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
+import { DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
 import { NotificationsService } from '../notifications/notifications.service'
+import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
@@ -55,6 +64,25 @@ const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, P
 /** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
 
+/** 1 dòng trong hàng chờ QC theo thợ (bộ cửa thợ đã báo xong, chờ QC) */
+export interface QcWorkerQueueRow {
+  taskId: string
+  doorId: string
+  doorCode: string
+  doorType: DoorType
+  project: { id: string; code: string; name: string; status: ProjectStatus }
+  completedAt: Date | null
+  dueAt: Date | null
+  isLate: boolean
+  reworkCount: number
+}
+
+type FabricatorProjectStageInput = { id: string; status: ProjectStatus }
+
+type FabricatorStageProgress = FabricatorWorkProgress & {
+  projectStatus: ProjectStatus
+}
+
 @Injectable()
 export class ProjectsService {
   constructor(
@@ -66,11 +94,191 @@ export class ProjectsService {
     private readonly notificationsService?: NotificationsService,
   ) {}
 
+  private async getFabricatorStageProgress(
+    projects: FabricatorProjectStageInput[],
+  ): Promise<Map<string, FabricatorStageProgress>> {
+    const uniqueProjects = [...new Map(projects.map((project) => [project.id, project])).values()]
+    if (uniqueProjects.length === 0) return new Map()
+
+    const projectIds = uniqueProjects.map((project) => project.id)
+    const [trims, cutItems, requiredProfilesByProject] = await Promise.all([
+      this.prisma.projectProfileTrim.findMany({
+        where: { projectId: { in: projectIds } },
+        select: {
+          projectId: true,
+          ruleId: true,
+          isInspected: true,
+          inspectedAt: true,
+          qcStatus: true,
+          qcCheckedAt: true,
+        },
+      }),
+      this.prisma.doorCutItem.findMany({
+        where: { projectId: { in: projectIds } },
+        select: { projectId: true, isCut: true, qcStatus: true },
+      }),
+      Promise.all(
+        uniqueProjects
+          .filter((project) => project.status === ProjectStatus.QUOTED)
+          .map(async (project) => {
+            const items = await buildCutItems(this.prisma, project.id)
+            return [project.id, new Set(items.map((item) => item.ruleId))] as const
+          }),
+      ),
+    ])
+
+    const trimsByProject = new Map<string, typeof trims>()
+    for (const trim of trims) {
+      const current = trimsByProject.get(trim.projectId) ?? []
+      current.push(trim)
+      trimsByProject.set(trim.projectId, current)
+    }
+    const cutItemsByProject = new Map<string, typeof cutItems>()
+    for (const item of cutItems) {
+      const current = cutItemsByProject.get(item.projectId) ?? []
+      current.push(item)
+      cutItemsByProject.set(item.projectId, current)
+    }
+    const requiredProfiles = new Map(requiredProfilesByProject)
+
+    return new Map(
+      uniqueProjects.map((project) => {
+        const projectTrims = trimsByProject.get(project.id) ?? []
+        const projectCutItems = cutItemsByProject.get(project.id) ?? []
+        const requiredRuleIds = requiredProfiles.get(project.id)
+        const relevantTrims = requiredRuleIds
+          ? [...requiredRuleIds].map((ruleId) => projectTrims.find((trim) => trim.ruleId === ruleId))
+          : projectTrims
+        const inspectedTrims = relevantTrims.filter(
+          (trim): trim is (typeof projectTrims)[number] => trim !== undefined && trim.isInspected,
+        )
+        const materialPassed = inspectedTrims.filter(
+          (trim) =>
+            trim.qcStatus === QcItemStatus.PASSED &&
+            !(trim.qcCheckedAt && trim.inspectedAt && trim.inspectedAt > trim.qcCheckedAt),
+        )
+        const materialRejected = inspectedTrims.filter(
+          (trim) =>
+            trim.qcStatus === QcItemStatus.REJECTED &&
+            !(trim.qcCheckedAt && trim.inspectedAt && trim.inspectedAt > trim.qcCheckedAt),
+        )
+        const progress: FabricatorStageProgress = {
+          projectStatus: project.status,
+          totalProfileTypes: relevantTrims.length,
+          inspectedProfileTypes: inspectedTrims.length,
+          materialQcPassedProfileTypes: materialPassed.length,
+          materialQcRejectedProfileTypes: materialRejected.length,
+          totalCutItems: projectCutItems.length,
+          cutItemsCompleted: projectCutItems.filter((item) => item.isCut).length,
+          cutItemsQcPassed: projectCutItems.filter((item) => item.qcStatus === QcItemStatus.PASSED).length,
+        }
+        return [project.id, progress]
+      }),
+    )
+  }
+
+  /** Task mới nhất (không tính đã hủy) của 1 bộ cửa theo loại việc, kèm thông tin thợ */
+  private findDoorTask(
+    db: Prisma.TransactionClient | PrismaService,
+    projectId: string,
+    doorId: string,
+    taskType: TaskType,
+  ) {
+    return db.task.findFirst({
+      where: { projectId, doorId, taskType, status: { not: TaskStatus.CANCELLED } },
+      orderBy: { assignedAt: 'desc' },
+      include: { assignedTo: { select: { id: true, fullName: true, phone: true } } },
+    })
+  }
+
+  /** Task mới nhất của MỖI bộ cửa trong dự án theo loại việc (doorId -> task kèm thợ) */
+  private async findLatestDoorTasks(projectId: string, taskType: TaskType) {
+    const tasks = await this.prisma.task.findMany({
+      where: { projectId, doorId: { not: null }, taskType, status: { not: TaskStatus.CANCELLED } },
+      orderBy: { assignedAt: 'desc' },
+      include: { assignedTo: { select: { id: true, fullName: true, phone: true } } },
+    })
+    const byDoor = new Map<string, (typeof tasks)[number]>()
+    for (const task of tasks) {
+      if (task.doorId && !byDoor.has(task.doorId)) byDoor.set(task.doorId, task)
+    }
+    return byDoor
+  }
+
+  /** Gắn thông tin thợ (từ workerId) vào danh sách biên bản QC. QcTicket.workerId chỉ trỏ logic nên phải tra User */
+  private async withWorkers<T extends { workerId: string | null }>(tickets: T[]) {
+    const ids = [...new Set(tickets.map((t) => t.workerId).filter((id): id is string => !!id))]
+    const users = ids.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, fullName: true, phone: true },
+        })
+      : []
+    const userMap = new Map(users.map((u) => [u.id, u]))
+    return tickets.map((t) => ({ ...t, worker: t.workerId ? (userMap.get(t.workerId) ?? null) : null }))
+  }
+
   async ensureProjectExists(id: string) {
     const project = await this.prisma.project.findUnique({ where: { id }, select: { id: true } })
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
+  }
+
+  private async createAssignmentTask(
+    tx: Prisma.TransactionClient,
+    params: {
+      projectId: string
+      taskType: TaskType
+      assignedToId: string
+      durationMinutes: number
+    },
+  ) {
+    const latestTask = await tx.task.findFirst({
+      where: {
+        projectId: params.projectId,
+        taskType: params.taskType,
+      },
+      orderBy: { assignedAt: 'desc' },
+    })
+
+    if (latestTask?.status === TaskStatus.DONE) {
+      throw new ConflictException('Task đã hoàn thành, không thể phân công lại.')
+    }
+    if (
+      latestTask &&
+      latestTask.status !== TaskStatus.CANCELLED &&
+      (latestTask.status !== TaskStatus.TODO || latestTask.startedAt)
+    ) {
+      throw new ConflictException('Không thể đổi người hoặc gia hạn vì task đã bắt đầu làm.')
+    }
+
+    const assignedAt = new Date()
+    if (latestTask && latestTask.status !== TaskStatus.CANCELLED) {
+      const cancelled = await tx.task.updateMany({
+        where: {
+          id: latestTask.id,
+          status: TaskStatus.TODO,
+          startedAt: null,
+        },
+        data: { status: TaskStatus.CANCELLED, cancelledAt: assignedAt },
+      })
+      if (cancelled.count !== 1) {
+        throw new ConflictException('Task vừa được bắt đầu; không thể đổi người hoặc gia hạn.')
+      }
+    }
+
+    const dueAt = new Date(assignedAt.getTime() + params.durationMinutes * 60 * 1000)
+    return tx.task.create({
+      data: {
+        projectId: params.projectId,
+        assignedToId: params.assignedToId,
+        taskType: params.taskType,
+        status: TaskStatus.TODO,
+        assignedAt,
+        dueAt,
+      },
+    })
   }
 
   async getQcEvidenceUploadProject(id: string, category: QcEvidenceCategory) {
@@ -239,16 +447,44 @@ export class ProjectsService {
    * [Thợ đo / Thợ cắt / Thợ lắp] Lấy danh sách công trình được chủ xưởng phân công trực tiếp
    */
   async findMyAssignedProjects(userId: string, userRole: UserRole) {
-    const assignmentFilter =
+    // Thợ lắp / thợ thi công: chỉ thấy project và bộ cửa được giao cho mình (task theo từng bộ cửa)
+    const myDoorTaskFilter: Prisma.TaskWhereInput = {
+      assignedToId: userId,
+      doorId: { not: null },
+      taskType: { in: DOOR_TASK_TYPES },
+      status: { not: TaskStatus.CANCELLED },
+    }
+    const assignmentFilter: Prisma.ProjectWhereInput =
       userRole === UserRole.SURVEYOR
         ? { assignedToId: userId }
         : userRole === UserRole.WORKSHOP_FABRICATOR
           ? { assignedFabricatorId: userId }
-          : { assignedInstallers: { some: { id: userId } } }
+          : { tasks: { some: myDoorTaskFilter } }
 
     const projects = await this.prisma.project.findMany({
       where: assignmentFilter,
       include: {
+        tasks: {
+          where:
+            userRole === UserRole.ON_SITE_INSTALLER
+              ? myDoorTaskFilter
+              : {
+                  taskType: userRole === UserRole.SURVEYOR ? TaskType.SURVEY : TaskType.CUT_ALUMINUM,
+                },
+          select: {
+            id: true,
+            taskType: true,
+            status: true,
+            doorId: true,
+            door: { select: { id: true, code: true } },
+            assignedAt: true,
+            dueAt: true,
+            startedAt: true,
+            completedAt: true,
+            reworkReason: true,
+          },
+          orderBy: { assignedAt: 'desc' },
+        },
         assignedTo: {
           select: {
             id: true,
@@ -265,6 +501,7 @@ export class ProjectsService {
           orderBy: { fullName: 'asc' },
         },
         doors: {
+          where: userRole === UserRole.ON_SITE_INSTALLER ? { tasks: { some: myDoorTaskFilter } } : undefined,
           select: {
             id: true,
             code: true,
@@ -300,8 +537,13 @@ export class ProjectsService {
       },
       orderBy: { updatedAt: 'desc' },
     })
+    const fabricatorProgress =
+      userRole === UserRole.WORKSHOP_FABRICATOR
+        ? await this.getFabricatorStageProgress(projects)
+        : new Map<string, FabricatorStageProgress>()
 
     return projects.map((project) => {
+      const now = new Date()
       const doors = project.doors.map((door) => {
         const isMeasured = isSurveyDoorMeasured(door)
         return {
@@ -319,6 +561,35 @@ export class ProjectsService {
       return {
         ...project,
         doors,
+        tasks: project.tasks.map((task) => ({
+          ...task,
+          ...(task.taskType === TaskType.CUT_ALUMINUM &&
+            (() => {
+              const progress = fabricatorProgress.get(project.id)
+              const workStage = progress ? getFabricatorWorkStage(task.status, project.status, progress) : undefined
+              return {
+                workStage,
+                workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
+                workStageProgress: progress
+                  ? {
+                      totalProfileTypes: progress.totalProfileTypes,
+                      inspectedProfileTypes: progress.inspectedProfileTypes,
+                      materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
+                      materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
+                      totalCutItems: progress.totalCutItems,
+                      cutItemsCompleted: progress.cutItemsCompleted,
+                      cutItemsQcPassed: progress.cutItemsQcPassed,
+                    }
+                  : undefined,
+              }
+            })()),
+          isOverdue:
+            task.dueAt !== null &&
+            task.dueAt.getTime() < now.getTime() &&
+            task.completedAt === null &&
+            task.status !== TaskStatus.DONE &&
+            task.status !== TaskStatus.CANCELLED,
+        })),
         totalAreaM2: calculateProjectAreaM2(doors),
         totalQuoted: calculateProjectQuoted(
           project.doors,
@@ -336,6 +607,121 @@ export class ProjectsService {
         },
       }
     })
+  }
+
+  async getWorkAssignments(query: QueryWorkAssignmentsDto) {
+    const now = new Date()
+    const where: Prisma.TaskWhereInput = {
+      ...(query.projectId && { projectId: query.projectId }),
+      ...(query.assignedToId && { assignedToId: query.assignedToId }),
+      taskType: query.taskType
+        ? { equals: query.taskType, in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM, ...DOOR_TASK_TYPES] }
+        : { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM, ...DOOR_TASK_TYPES] },
+      ...(query.status && { status: query.status }),
+      ...(query.overdueOnly && {
+        AND: [
+          { dueAt: { lt: now } },
+          { completedAt: null },
+          { status: { notIn: [TaskStatus.DONE, TaskStatus.CANCELLED] } },
+        ],
+      }),
+    }
+
+    const tasks = await this.prisma.task.findMany({
+      where,
+      include: {
+        assignedTo: { select: { id: true, fullName: true, phone: true, role: true } },
+        project: { select: { id: true, code: true, name: true, status: true } },
+        door: { select: { id: true, code: true } },
+      },
+      orderBy: [{ dueAt: 'asc' }, { assignedAt: 'desc' }],
+    })
+    const fabricatorProgress = await this.getFabricatorStageProgress(
+      tasks
+        .filter((task) => task.taskType === TaskType.CUT_ALUMINUM)
+        .map((task) => ({ id: task.project.id, status: task.project.status })),
+    )
+
+    return tasks.map((task) => {
+      const dueAt = task.dueAt
+      const isOverdue =
+        dueAt !== null &&
+        dueAt.getTime() < now.getTime() &&
+        task.completedAt === null &&
+        task.status !== TaskStatus.DONE &&
+        task.status !== TaskStatus.CANCELLED
+      return {
+        ...task,
+        ...(task.taskType === TaskType.CUT_ALUMINUM &&
+          (() => {
+            const progress = fabricatorProgress.get(task.projectId)
+            const workStage = progress ? getFabricatorWorkStage(task.status, task.project.status, progress) : undefined
+            return {
+              workStage,
+              workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
+              workStageProgress: progress
+                ? {
+                    totalProfileTypes: progress.totalProfileTypes,
+                    inspectedProfileTypes: progress.inspectedProfileTypes,
+                    materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
+                    materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
+                    totalCutItems: progress.totalCutItems,
+                    cutItemsCompleted: progress.cutItemsCompleted,
+                    cutItemsQcPassed: progress.cutItemsQcPassed,
+                  }
+                : undefined,
+            }
+          })()),
+        isOverdue,
+        overdueSeconds: isOverdue && dueAt ? Math.floor((now.getTime() - dueAt.getTime()) / 1000) : 0,
+      }
+    })
+  }
+
+  async startWorkTask(taskId: string, userId: string, userRole: UserRole) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId },
+      select: {
+        id: true,
+        assignedToId: true,
+        taskType: true,
+        status: true,
+        startedAt: true,
+        project: { select: { status: true } },
+      },
+    })
+    if (!task) throw new NotFoundException('Không tìm thấy task')
+    if (task.assignedToId !== userId) throw new ForbiddenException('Task này không được giao cho bạn.')
+
+    const roleMatches =
+      (task.taskType === TaskType.SURVEY && userRole === UserRole.SURVEYOR) ||
+      (task.taskType === TaskType.CUT_ALUMINUM && userRole === UserRole.WORKSHOP_FABRICATOR) ||
+      (DOOR_TASK_TYPES.includes(task.taskType) && userRole === UserRole.ON_SITE_INSTALLER)
+    if (!roleMatches) throw new ForbiddenException('Vai trò của bạn không được bắt đầu loại task này.')
+    if (task.status !== TaskStatus.TODO && task.status !== TaskStatus.REWORK) {
+      throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
+    }
+    if (task.taskType === TaskType.FRAME_ASSEMBLY && task.project.status !== ProjectStatus.MANUFACTURING) {
+      throw new BadRequestException('Chỉ bắt đầu lắp khung khi dự án đang ở MANUFACTURING.')
+    }
+    if (task.taskType === TaskType.ON_SITE_INSTALLATION && task.project.status !== ProjectStatus.INSTALLING) {
+      throw new BadRequestException('Chỉ bắt đầu thi công khi dự án đang ở INSTALLING.')
+    }
+
+    const startedAt = task.startedAt ?? new Date()
+    const updated = await this.prisma.task.updateMany({
+      where: {
+        id: taskId,
+        assignedToId: userId,
+        status: task.status,
+        startedAt: task.startedAt,
+      },
+      data: { status: TaskStatus.IN_PROGRESS, startedAt },
+    })
+    if (updated.count !== 1) {
+      throw new ConflictException('Task vừa được cập nhật; hãy tải lại danh sách công việc.')
+    }
+    return this.prisma.task.findUnique({ where: { id: taskId } })
   }
 
   /**
@@ -502,6 +888,7 @@ export class ProjectsService {
    * [CHỦ XƯỞNG] Giao việc cho thợ đo & Lưu cấu hình hệ nhôm, giá tiền cho công trình
    */
   async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
+    const durationMinutes = getAssignmentDurationMinutes(dto)
     const project = await this.prisma.project.findUnique({
       where: { id },
     })
@@ -575,52 +962,72 @@ export class ProjectsService {
       finalConfig = dto.customFormula
     }
 
-    // 3. Cập nhật hồ sơ công trình & include thông tin Thợ đo được giao
-    const updatedProject = await this.prisma.project.update({
-      where: { id },
-      data: {
-        assignedToId: surveyor.id,
-        clientName: dto.clientName,
-        clientPhone: dto.clientPhone,
-        clientAddress: dto.clientAddress,
-        system: dto.system,
-        customSystemName: finalSystemName,
-        glassType: finalGlassType,
-        unitPricePerM2: new Decimal(finalUnitPrice),
-        customConfig: finalConfig,
-      },
-      include: {
-        assignedTo: {
-          select: {
-            id: true,
-            fullName: true,
-            phone: true,
-            role: true,
-          },
-        },
-      },
-    })
+    const assignmentResult = await this.prisma.$transaction(
+      async (tx) => {
+        const currentProject = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, status: true },
+        })
+        if (
+          !currentProject ||
+          (currentProject.status !== ProjectStatus.SURVEYING && currentProject.status !== ProjectStatus.QUOTED)
+        ) {
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi phân công.')
+        }
 
-    // 4. Ghi Audit Log
-    await this.prisma.auditLog.create({
-      data: {
-        userId: shopOwnerId,
-        action: 'ASSIGN_SURVEYOR_WITH_SYSTEM_CONFIG',
-        targetEntity: 'Project',
-        targetId: id,
-        metaData: {
-          surveyorId: surveyor.id,
-          surveyorName: surveyor.fullName,
-          surveyorPhone: surveyor.phone,
-          clientPhone: dto.clientPhone,
-          clientAddress: dto.clientAddress,
-          system: dto.system,
-          systemName: finalSystemName,
-          glassType: finalGlassType,
-          unitPricePerM2: finalUnitPrice,
-        },
+        const workTask = await this.createAssignmentTask(tx, {
+          projectId: id,
+          taskType: TaskType.SURVEY,
+          assignedToId: surveyor.id,
+          durationMinutes,
+        })
+
+        const updated = await tx.project.update({
+          where: { id },
+          data: {
+            assignedToId: surveyor.id,
+            clientName: dto.clientName,
+            clientPhone: dto.clientPhone,
+            clientAddress: dto.clientAddress,
+            system: dto.system,
+            customSystemName: finalSystemName,
+            glassType: finalGlassType,
+            unitPricePerM2: new Decimal(finalUnitPrice),
+            customConfig: finalConfig,
+          },
+          include: {
+            assignedTo: {
+              select: { id: true, fullName: true, phone: true, role: true },
+            },
+          },
+        })
+
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'ASSIGN_SURVEYOR_WITH_SYSTEM_CONFIG',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              surveyorId: surveyor.id,
+              surveyorName: surveyor.fullName,
+              surveyorPhone: surveyor.phone,
+              clientPhone: dto.clientPhone,
+              clientAddress: dto.clientAddress,
+              system: dto.system,
+              systemName: finalSystemName,
+              glassType: finalGlassType,
+              unitPricePerM2: finalUnitPrice,
+              durationHours: durationMinutes / 60,
+              durationMinutes,
+            },
+          },
+        })
+
+        return { project: updated, workTask }
       },
-    })
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
 
     void this.notificationsService
       ?.notifyProjectAssigned({
@@ -633,7 +1040,8 @@ export class ProjectsService {
 
     return {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
-      project: updatedProject,
+      project: assignmentResult.project,
+      workTask: assignmentResult.workTask,
     }
   }
 
@@ -643,68 +1051,85 @@ export class ProjectsService {
    * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id },
-        select: { id: true, code: true, status: true },
-      })
+    const durationMinutes = getAssignmentDurationMinutes(dto)
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, code: true, status: true },
+        })
 
-      if (!project) {
-        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-      }
+        if (!project) {
+          throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+        }
 
-      if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
-        throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.')
-      }
+        if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
+          throw new BadRequestException(
+            'Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.',
+          )
+        }
 
-      const [doorCount, unapprovedDoorCount] = await Promise.all([
-        tx.door.count({ where: { projectId: id } }),
-        tx.door.count({
-          where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
-        }),
-      ])
-      if (doorCount === 0 || unapprovedDoorCount > 0) {
-        throw new BadRequestException('Chưa thể giao thợ cắt: tất cả bộ cửa phải được QC số đo duyệt đạt trước.')
-      }
+        const [doorCount, unapprovedDoorCount] = await Promise.all([
+          tx.door.count({ where: { projectId: id } }),
+          tx.door.count({
+            where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+          }),
+        ])
+        if (doorCount === 0 || unapprovedDoorCount > 0) {
+          throw new BadRequestException('Chưa thể giao thợ cắt: tất cả bộ cửa phải được QC số đo duyệt đạt trước.')
+        }
 
-      const fabricator = await tx.user.findFirst({
-        where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
-        select: { id: true, fullName: true, phone: true, role: true },
-      })
+        const fabricator = await tx.user.findFirst({
+          where: { id: dto.fabricatorId, role: UserRole.WORKSHOP_FABRICATOR, isActive: true },
+          select: { id: true, fullName: true, phone: true, role: true },
+        })
 
-      if (!fabricator) {
-        throw new BadRequestException('Thợ cắt không tồn tại, không hoạt động hoặc không có role WORKSHOP_FABRICATOR.')
-      }
+        if (!fabricator) {
+          throw new BadRequestException(
+            'Thợ cắt không tồn tại, không hoạt động hoặc không có role WORKSHOP_FABRICATOR.',
+          )
+        }
 
-      const updatedProject = await tx.project.update({
-        where: { id },
-        data: { assignedFabricatorId: fabricator.id },
-        select: {
-          id: true,
-          code: true,
-          status: true,
-          assignedFabricator: {
-            select: { id: true, fullName: true, phone: true, role: true },
+        const workTask = await this.createAssignmentTask(tx, {
+          projectId: id,
+          taskType: TaskType.CUT_ALUMINUM,
+          assignedToId: fabricator.id,
+          durationMinutes,
+        })
+
+        const updatedProject = await tx.project.update({
+          where: { id },
+          data: { assignedFabricatorId: fabricator.id },
+          select: {
+            id: true,
+            code: true,
+            status: true,
+            assignedFabricator: {
+              select: { id: true, fullName: true, phone: true, role: true },
+            },
           },
-        },
-      })
+        })
 
-      await tx.auditLog.create({
-        data: {
-          userId: shopOwnerId,
-          action: 'ASSIGN_PROJECT_FABRICATOR',
-          targetEntity: 'Project',
-          targetId: id,
-          metaData: {
-            fabricatorId: fabricator.id,
-            fabricatorName: fabricator.fullName,
-            projectStatus: project.status,
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'ASSIGN_PROJECT_FABRICATOR',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              fabricatorId: fabricator.id,
+              fabricatorName: fabricator.fullName,
+              projectStatus: project.status,
+              durationHours: durationMinutes / 60,
+              durationMinutes,
+            },
           },
-        },
-      })
+        })
 
-      return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject }
-    })
+        return { message: 'Đã giao dự án cho thợ cắt', project: updatedProject, workTask }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
 
     void this.notificationsService
       ?.notifyProjectAssigned({
@@ -714,104 +1139,6 @@ export class ProjectsService {
         projectId: id,
       })
       .catch(() => undefined)
-
-    return result
-  }
-
-  /**
-   * [CHỦ XƯỞNG] Giao một dự án cho một nhóm thợ lắp.
-   */
-  async assignInstallers(id: string, dto: AssignInstallersDto, shopOwnerId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id },
-        select: { id: true, code: true, status: true },
-      })
-
-      if (!project) {
-        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-      }
-
-      const allowedStatuses: ProjectStatus[] = [
-        ProjectStatus.MANUFACTURING,
-        ProjectStatus.READY_TO_SHIP,
-        ProjectStatus.INSTALLING,
-      ]
-      if (!allowedStatuses.includes(project.status)) {
-        throw new BadRequestException(
-          'Chỉ được giao thợ lắp khi dự án ở trạng thái MANUFACTURING, READY_TO_SHIP hoặc INSTALLING.',
-        )
-      }
-
-      const uniqueInstallerIds = [...new Set(dto.installerIds)]
-      if (uniqueInstallerIds.length !== dto.installerIds.length) {
-        throw new BadRequestException('Danh sách installerIds không được chứa ID trùng lặp.')
-      }
-
-      const installers = await tx.user.findMany({
-        where: {
-          id: { in: uniqueInstallerIds },
-          role: UserRole.ON_SITE_INSTALLER,
-          isActive: true,
-        },
-        select: { id: true, fullName: true, phone: true, role: true },
-      })
-
-      if (installers.length !== uniqueInstallerIds.length) {
-        throw new BadRequestException(
-          'Một hoặc nhiều thợ lắp không tồn tại, không hoạt động hoặc không có role ON_SITE_INSTALLER.',
-        )
-      }
-
-      const updatedProject = await tx.project.update({
-        where: { id },
-        data: {
-          assignedInstallers: {
-            set: uniqueInstallerIds.map((installerId) => ({ id: installerId })),
-          },
-        },
-        select: {
-          id: true,
-          code: true,
-          status: true,
-          assignedInstallers: {
-            select: { id: true, fullName: true, phone: true, role: true },
-            orderBy: { fullName: 'asc' },
-          },
-        },
-      })
-
-      await tx.auditLog.create({
-        data: {
-          userId: shopOwnerId,
-          action: 'ASSIGN_PROJECT_INSTALLERS',
-          targetEntity: 'Project',
-          targetId: id,
-          metaData: {
-            installerIds: uniqueInstallerIds,
-            installerNames: installers.map((installer) => installer.fullName),
-          },
-        },
-      })
-
-      const message =
-        installers.length === 1
-          ? `Đã phân công thợ lắp ${installers[0].fullName} cho dự án`
-          : `Đã phân công nhóm ${installers.length} thợ lắp cho dự án`
-
-      return { message, project: updatedProject }
-    })
-
-    for (const installerId of dto.installerIds) {
-      void this.notificationsService
-        ?.notifyProjectAssigned({
-          userId: installerId,
-          role: UserRole.ON_SITE_INSTALLER,
-          projectCode: result.project.code,
-          projectId: id,
-        })
-        .catch(() => undefined)
-    }
 
     return result
   }
@@ -1001,6 +1328,39 @@ export class ProjectsService {
         },
       })
 
+      const cuttingTask = await tx.task.findFirst({
+        where: {
+          projectId: id,
+          taskType: TaskType.CUT_ALUMINUM,
+          status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+        },
+        orderBy: { assignedAt: 'desc' },
+      })
+      if (cuttingTask) {
+        if (dto.isPassed) {
+          const completedAt = new Date()
+          await tx.task.update({
+            where: { id: cuttingTask.id },
+            data: {
+              status: TaskStatus.DONE,
+              completedAt,
+              durationSeconds: cuttingTask.startedAt
+                ? Math.max(0, Math.floor((completedAt.getTime() - cuttingTask.startedAt.getTime()) / 1000))
+                : cuttingTask.durationSeconds,
+            },
+          })
+        } else {
+          await tx.task.update({
+            where: { id: cuttingTask.id },
+            data: {
+              status: TaskStatus.REWORK,
+              reworkCount: { increment: 1 },
+              reworkReason: dto.failReason ?? null,
+            },
+          })
+        }
+      }
+
       let projectStatus: ProjectStatus = project.status
       if (dto.isPassed) {
         const transition = await tx.project.updateMany({
@@ -1086,6 +1446,12 @@ export class ProjectsService {
         )
       }
 
+      // QC theo từng thợ: bộ cửa phải có task lắp khung và thợ đã báo xong (DONE)
+      const frameTask = await this.findDoorTask(tx, projectId, doorId, TaskType.FRAME_ASSEMBLY)
+      if (!frameTask || frameTask.status !== TaskStatus.DONE) {
+        throw new BadRequestException(`Bộ cửa ${door.code} chưa được thợ lắp khung báo xong, QC chưa kiểm được.`)
+      }
+
       await tx.door.update({
         where: { id: doorId },
         data: {
@@ -1101,6 +1467,17 @@ export class ProjectsService {
           where: { projectId, doorId },
           data: { isAssembled: false, assembledAt: null, assembledById: null },
         })
+        // Trả task lắp khung của bộ cửa về REWORK để đúng thợ đó ráp lại
+        await tx.task.update({
+          where: { id: frameTask.id },
+          data: {
+            status: TaskStatus.REWORK,
+            completedAt: null,
+            completedQuota: 0,
+            reworkCount: { increment: 1 },
+            reworkReason: dto.failReason ?? null,
+          },
+        })
       }
 
       const ticket = await tx.qcTicket.create({
@@ -1108,6 +1485,8 @@ export class ProjectsService {
           projectId,
           doorId,
           inspectorId,
+          workerId: frameTask.assignedToId,
+          taskId: frameTask.id,
           stage: QcStage.FRAME_INSTALLATION_INSPECTION,
           isPassed: dto.isPassed,
           failReason: dto.failReason,
@@ -1122,7 +1501,14 @@ export class ProjectsService {
           action: dto.isPassed ? 'QC_FRAME_INSTALLATION_PASSED' : 'QC_FRAME_INSTALLATION_REJECTED',
           targetEntity: 'QcTicket',
           targetId: ticket.id,
-          metaData: { projectId, projectCode: door.project.code, doorId, doorCode: door.code },
+          metaData: {
+            projectId,
+            projectCode: door.project.code,
+            doorId,
+            doorCode: door.code,
+            workerId: frameTask.assignedToId,
+            workerName: frameTask.assignedTo.fullName,
+          },
         },
       })
 
@@ -1140,6 +1526,8 @@ export class ProjectsService {
         remainingDoorsNotPassed: doorsNotPassed,
         allFramesPassed: doorsNotPassed === 0,
         projectCode: door.project.code,
+        workerId: frameTask.assignedToId,
+        workerName: frameTask.assignedTo.fullName,
       }
     })
 
@@ -1162,6 +1550,8 @@ export class ProjectsService {
       qcTicketId: result.qcTicketId,
       remainingDoorsNotPassed: result.remainingDoorsNotPassed,
       allFramesPassed: result.allFramesPassed,
+      workerId: result.workerId,
+      workerName: result.workerName,
     }
   }
 
@@ -1194,6 +1584,7 @@ export class ProjectsService {
       }),
     ])
 
+    const frameTasks = await this.findLatestDoorTasks(id, TaskType.FRAME_ASSEMBLY)
     const linesByDoor = new Map<string, { total: number; assembled: number }>()
     for (const item of items) {
       const stat = linesByDoor.get(item.doorId) ?? { total: 0, assembled: 0 }
@@ -1214,6 +1605,11 @@ export class ProjectsService {
         frameQcStatus: door.frameQcStatus,
         frameQcCheckedAt: door.frameQcCheckedAt,
         frameQcFailReason: door.frameQcFailReason,
+        assignedWorker: frameTasks.get(door.id)?.assignedTo ?? null,
+        taskStatus: frameTasks.get(door.id)?.status ?? null,
+        taskDueAt: frameTasks.get(door.id)?.dueAt ?? null,
+        taskCompletedAt: frameTasks.get(door.id)?.completedAt ?? null,
+        taskReworkCount: frameTasks.get(door.id)?.reworkCount ?? 0,
       }
     })
 
@@ -1277,6 +1673,14 @@ export class ProjectsService {
       throw new NotFoundException(`Bộ cửa '${doorId}' không tồn tại trong công trình này.`)
     }
 
+    const siteTask = await this.prisma.task.findFirst({
+      where: { projectId, doorId, taskType: TaskType.ON_SITE_INSTALLATION, status: { not: TaskStatus.CANCELLED } },
+      orderBy: { assignedAt: 'desc' },
+    })
+    if (!siteTask || siteTask.status !== TaskStatus.DONE) {
+      throw new BadRequestException(`Bộ cửa ${door.code} chưa được thợ thi công báo xong (khung + kính).`)
+    }
+
     if (!dto.isPassed && !dto.failReason?.trim()) {
       throw new BadRequestException('Bắt buộc nhập lý do lỗi (failReason) khi nghiệm thu lắp đặt không đạt.')
     }
@@ -1303,11 +1707,28 @@ export class ProjectsService {
         },
       })
 
+      if (!dto.isPassed) {
+        // Lỗi: trả task về REWORK cho đúng thợ, bỏ tick kính để thợ làm lại và tick lại khi báo xong
+        await tx.task.update({
+          where: { id: siteTask.id },
+          data: {
+            status: TaskStatus.REWORK,
+            completedAt: null,
+            completedQuota: 0,
+            reworkCount: { increment: 1 },
+            reworkReason: dto.failReason ?? null,
+          },
+        })
+        await tx.doorGlassItem.updateMany({ where: { projectId, doorId }, data: { isInstalled: false } })
+      }
+
       const ticket = await tx.qcTicket.create({
         data: {
           projectId,
           doorId,
           inspectorId,
+          workerId: siteTask.assignedToId,
+          taskId: siteTask.id,
           stage: QcStage.ON_SITE_INSPECTION,
           isPassed: dto.isPassed,
           failReason: dto.failReason ?? null,
@@ -1383,7 +1804,7 @@ export class ProjectsService {
         projectId,
         doorCode: door.code,
         doorId,
-        installerIds: result.installerIds,
+        installerIds: [siteTask.assignedToId],
         failReason: dto.failReason,
         allDoorsPassed: result.allDoorsSitePassed,
       })
@@ -1445,6 +1866,15 @@ export class ProjectsService {
     const rejectedDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.REJECTED).length
     const pendingDoors = doors.filter((d) => d.siteQcStatus === QcItemStatus.PENDING).length
     const allDoorsSitePassed = totalDoors > 0 && passedDoors === totalDoors
+    const siteTasks = await this.findLatestDoorTasks(id, TaskType.ON_SITE_INSTALLATION)
+    const doorsWithWorker = doors.map((d) => ({
+      ...d,
+      assignedWorker: siteTasks.get(d.id)?.assignedTo ?? null,
+      taskStatus: siteTasks.get(d.id)?.status ?? null,
+      taskDueAt: siteTasks.get(d.id)?.dueAt ?? null,
+      taskCompletedAt: siteTasks.get(d.id)?.completedAt ?? null,
+      taskReworkCount: siteTasks.get(d.id)?.reworkCount ?? 0,
+    }))
 
     return {
       project: {
@@ -1460,7 +1890,7 @@ export class ProjectsService {
         allDoorsSitePassed,
       },
       assignedInstallers: project.assignedInstallers,
-      doors,
+      doors: doorsWithWorker,
     }
   }
 
@@ -1519,7 +1949,7 @@ export class ProjectsService {
       },
       assignedInstallers: project.assignedInstallers,
       totalTickets: qcTickets.length,
-      qcTickets,
+      qcTickets: await this.withWorkers(qcTickets),
     }
   }
 
@@ -1585,6 +2015,9 @@ export class ProjectsService {
       }
     }
 
+    // Vệ sinh bàn giao là việc của thợ đã thi công đúng bộ cửa này
+    const siteWorkerTask = await this.findDoorTask(this.prisma, projectId, doorId, TaskType.ON_SITE_INSTALLATION)
+
     await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.FINAL_HANDOVER, dto.evidenceKeys)
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1603,6 +2036,8 @@ export class ProjectsService {
           projectId,
           doorId,
           inspectorId,
+          workerId: siteWorkerTask?.assignedToId ?? null,
+          taskId: siteWorkerTask?.id ?? null,
           stage: QcStage.FINAL_HANDOVER,
           isPassed: dto.isPassed,
           failReason: dto.failReason ?? null,
@@ -1643,7 +2078,7 @@ export class ProjectsService {
         qcTicketId: ticket.id,
         remainingDoorsNotPassed,
         allDoorsHandoverPassed,
-        installerIds: project.assignedInstallers.map((i) => i.id),
+        installerIds: siteWorkerTask ? [siteWorkerTask.assignedToId] : project.assignedInstallers.map((i) => i.id),
       }
     })
 
@@ -1715,6 +2150,11 @@ export class ProjectsService {
     const handoverRejectedDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.REJECTED).length
     const handoverPendingDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.PENDING).length
     const readyForCompleteHandover = totalDoors > 0 && handoverPassedDoors === totalDoors
+    const siteTasks = await this.findLatestDoorTasks(id, TaskType.ON_SITE_INSTALLATION)
+    const doorsWithWorker = doors.map((d) => ({
+      ...d,
+      assignedWorker: siteTasks.get(d.id)?.assignedTo ?? null,
+    }))
 
     return {
       project: {
@@ -1731,7 +2171,7 @@ export class ProjectsService {
         readyForCompleteHandover,
       },
       assignedInstallers: project.assignedInstallers,
-      doors,
+      doors: doorsWithWorker,
     }
   }
 
@@ -1790,7 +2230,7 @@ export class ProjectsService {
       },
       assignedInstallers: project.assignedInstallers,
       totalTickets: qcTickets.length,
-      qcTickets,
+      qcTickets: await this.withWorkers(qcTickets),
     }
   }
 
@@ -2227,7 +2667,122 @@ export class ProjectsService {
       }),
     ])
 
-    return { project, glassOrder, qcTickets }
+    return { project, glassOrder, qcTickets: await this.withWorkers(qcTickets) }
+  }
+
+  /**
+   * [QC / CHỦ XƯỞNG] Hàng chờ QC gom theo từng thợ.
+   * Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa được QC (PENDING).
+   *   - frameDoors: lắp khung (dự án MANUFACTURING)
+   *   - siteDoors: thi công khung + kính (dự án INSTALLING)
+   */
+  async getQcWorkerQueue(query: { projectId?: string; workerId?: string }) {
+    const tasks = await this.prisma.task.findMany({
+      where: {
+        doorId: { not: null },
+        status: TaskStatus.DONE,
+        ...(query.projectId && { projectId: query.projectId }),
+        ...(query.workerId && { assignedToId: query.workerId }),
+        OR: [
+          {
+            taskType: TaskType.FRAME_ASSEMBLY,
+            project: { status: ProjectStatus.MANUFACTURING },
+            door: { frameQcStatus: QcItemStatus.PENDING },
+          },
+          {
+            taskType: TaskType.ON_SITE_INSTALLATION,
+            project: { status: ProjectStatus.INSTALLING },
+            door: { siteQcStatus: QcItemStatus.PENDING },
+          },
+        ],
+      },
+      include: {
+        assignedTo: { select: { id: true, fullName: true, phone: true } },
+        door: { select: { id: true, code: true, doorType: true } },
+        project: { select: { id: true, code: true, name: true, status: true } },
+      },
+      orderBy: { completedAt: 'asc' }, // báo xong trước thì QC trước
+    })
+
+    const byWorker = new Map<
+      string,
+      {
+        worker: { id: string; fullName: string; phone: string }
+        frameDoors: QcWorkerQueueRow[]
+        siteDoors: QcWorkerQueueRow[]
+      }
+    >()
+
+    for (const task of tasks) {
+      if (!task.door) continue
+      const group = byWorker.get(task.assignedToId) ?? { worker: task.assignedTo, frameDoors: [], siteDoors: [] }
+      const row: QcWorkerQueueRow = {
+        taskId: task.id,
+        doorId: task.door.id,
+        doorCode: task.door.code,
+        doorType: task.door.doorType,
+        project: task.project,
+        completedAt: task.completedAt,
+        dueAt: task.dueAt,
+        isLate: !!task.dueAt && !!task.completedAt && task.completedAt > task.dueAt,
+        reworkCount: task.reworkCount,
+      }
+      if (task.taskType === TaskType.FRAME_ASSEMBLY) group.frameDoors.push(row)
+      else group.siteDoors.push(row)
+      byWorker.set(task.assignedToId, group)
+    }
+
+    const workers = [...byWorker.values()].map((g) => ({
+      ...g,
+      pendingFrame: g.frameDoors.length,
+      pendingSite: g.siteDoors.length,
+    }))
+    return { totalWorkers: workers.length, totalPendingDoors: tasks.length, workers }
+  }
+
+  /** [QC / CHỦ XƯỞNG] Thống kê tỷ lệ QC đạt / lỗi theo từng thợ và từng công đoạn (từ QcTicket.workerId) */
+  async getQcWorkerStats(query: { projectId?: string }) {
+    const rows = await this.prisma.qcTicket.groupBy({
+      by: ['workerId', 'stage', 'isPassed'],
+      where: {
+        workerId: { not: null },
+        stage: {
+          in: [QcStage.FRAME_INSTALLATION_INSPECTION, QcStage.ON_SITE_INSPECTION, QcStage.FINAL_HANDOVER],
+        },
+        ...(query.projectId && { projectId: query.projectId }),
+      },
+      _count: { _all: true },
+    })
+
+    const workerIds = [...new Set(rows.map((r) => r.workerId).filter((id): id is string => !!id))]
+    const users = workerIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: workerIds } },
+          select: { id: true, fullName: true, phone: true },
+        })
+      : []
+    const userMap = new Map(users.map((u) => [u.id, u]))
+
+    const stats = new Map<string, Map<QcStage, { passed: number; failed: number }>>()
+    for (const r of rows) {
+      if (!r.workerId) continue
+      const stages = stats.get(r.workerId) ?? new Map<QcStage, { passed: number; failed: number }>()
+      const stat = stages.get(r.stage) ?? { passed: 0, failed: 0 }
+      if (r.isPassed) stat.passed += r._count._all
+      else stat.failed += r._count._all
+      stages.set(r.stage, stat)
+      stats.set(r.workerId, stages)
+    }
+
+    return [...stats.entries()].map(([workerId, stages]) => ({
+      worker: userMap.get(workerId) ?? { id: workerId, fullName: null, phone: null },
+      stages: Object.fromEntries(
+        [...stages.entries()].map(([stage, v]) => {
+          const total = v.passed + v.failed
+          return [stage, { ...v, total, passRate: total > 0 ? Math.round((v.passed / total) * 100) : 0 }]
+        }),
+      ),
+    }))
   }
 
   async getPendingSurveyQc() {
@@ -2319,6 +2874,49 @@ export class ProjectsService {
           data: { status: projectStatus },
         })
 
+        if (dto.isPassed && remainingDoors === 0) {
+          const surveyTask = await tx.task.findFirst({
+            where: {
+              projectId,
+              taskType: TaskType.SURVEY,
+              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+            },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (surveyTask) {
+            const completedAt = new Date()
+            await tx.task.update({
+              where: { id: surveyTask.id },
+              data: {
+                status: TaskStatus.DONE,
+                completedAt,
+                durationSeconds: surveyTask.startedAt
+                  ? Math.max(0, Math.floor((completedAt.getTime() - surveyTask.startedAt.getTime()) / 1000))
+                  : surveyTask.durationSeconds,
+              },
+            })
+          }
+        } else if (!dto.isPassed) {
+          const surveyTask = await tx.task.findFirst({
+            where: {
+              projectId,
+              taskType: TaskType.SURVEY,
+              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+            },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (surveyTask) {
+            await tx.task.update({
+              where: { id: surveyTask.id },
+              data: {
+                status: TaskStatus.REWORK,
+                reworkCount: { increment: 1 },
+                reworkReason: dto.failReason,
+              },
+            })
+          }
+        }
+
         await tx.auditLog.create({
           data: {
             userId: inspectorId,
@@ -2395,12 +2993,16 @@ export class ProjectsService {
     }
 
     if (nextStatus === ProjectStatus.INSTALLING) {
-      const installerProject = await this.prisma.project.findUnique({
-        where: { id },
-        select: { assignedInstallers: { select: { id: true } } },
+      const unassigned = await this.prisma.door.count({
+        where: {
+          projectId: id,
+          tasks: { none: { taskType: TaskType.ON_SITE_INSTALLATION, status: { not: TaskStatus.CANCELLED } } },
+        },
       })
-      if (!installerProject?.assignedInstallers.length) {
-        throw new BadRequestException('Chưa phân công thợ lắp đặt hiện trường cho công trình!')
+      if (unassigned > 0) {
+        throw new BadRequestException(
+          `Còn ${unassigned} bộ cửa chưa giao thợ thi công (POST /door-assignments/projects/{id}/site).`,
+        )
       }
     }
 
@@ -2583,38 +3185,42 @@ export class ProjectsService {
   }
 
   /**
-   * Chủ xưởng xem tình trạng phân công của các thợ lắp đang hoạt động.
+   * Chủ xưởng xem tình trạng phân công của các thợ lắp / thợ thi công đang hoạt động.
+   * Phân công theo TỪNG BỘ CỬA: thợ bận khi còn bộ cửa (task lắp khung / thi công) chưa xong.
    */
   async findAvailableInstallers() {
     const installers = await this.prisma.user.findMany({
-      where: {
-        role: UserRole.ON_SITE_INSTALLER,
-        isActive: true,
-      },
+      where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
       select: {
         id: true,
         fullName: true,
         phone: true,
         role: true,
-        installationProjects: {
-          where: { status: ProjectStatus.MANUFACTURING },
+        assignedTasks: {
+          where: {
+            doorId: { not: null },
+            taskType: { in: DOOR_TASK_TYPES },
+            status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+          },
           select: {
             id: true,
-            code: true,
-            name: true,
+            taskType: true,
             status: true,
-            clientName: true,
+            dueAt: true,
+            project: { select: { id: true, code: true, name: true } },
+            door: { select: { id: true, code: true } },
           },
-          orderBy: { updatedAt: 'desc' },
+          orderBy: { dueAt: 'asc' },
         },
       },
       orderBy: { fullName: 'asc' },
     })
 
-    return installers.map(({ installationProjects, ...installer }) => ({
+    return installers.map(({ assignedTasks, ...installer }) => ({
       ...installer,
-      isAvailable: installationProjects.length === 0,
-      activeProjects: installationProjects,
+      isAvailable: assignedTasks.length === 0,
+      activeDoorCount: assignedTasks.length,
+      activeDoors: assignedTasks,
     }))
   }
 

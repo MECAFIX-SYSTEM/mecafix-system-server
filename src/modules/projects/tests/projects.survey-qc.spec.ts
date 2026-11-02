@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common'
-import { ProjectStatus, QcStage, SurveyQcStatus } from '@prisma/client'
+import { ProjectStatus, QcStage, SurveyQcStatus, TaskStatus } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
@@ -24,9 +24,14 @@ describe('ProjectsService survey QC flow', () => {
     auditLog: {
       create: asyncMock(),
     },
+    task: {
+      findFirst: asyncMock(),
+      update: asyncMock(),
+    },
   }
   const prisma = {
     door: { findMany: asyncMock() },
+    task: { findMany: asyncMock(), findUnique: asyncMock(), updateMany: asyncMock() },
     $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   }
   const evidenceStorage = {
@@ -53,6 +58,7 @@ describe('ProjectsService survey QC flow', () => {
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.qcTicket.create.mockResolvedValue({ id: 'ticket-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
+    tx.task.findFirst.mockResolvedValue(null)
   })
 
   it('approves one pending door and quotes only when every door is approved', async () => {
@@ -81,6 +87,11 @@ describe('ProjectsService survey QC flow', () => {
 
   it('rejects a door with a reason and keeps the project surveying', async () => {
     tx.door.count.mockResolvedValue(1)
+    tx.task.findFirst.mockResolvedValue({
+      id: 'survey-task-1',
+      startedAt: new Date('2026-11-01T10:00:00.000Z'),
+      durationSeconds: 60,
+    })
 
     const result = await service.submitSurveyQc(
       'project-1',
@@ -100,6 +111,14 @@ describe('ProjectsService survey QC flow', () => {
         }),
       }),
     )
+    expect(tx.task.update).toHaveBeenCalledWith({
+      where: { id: 'survey-task-1' },
+      data: {
+        status: TaskStatus.REWORK,
+        reworkCount: { increment: 1 },
+        reworkReason: 'Chiều rộng khoang chưa chính xác',
+      },
+    })
     expect(result.projectStatus).toBe(ProjectStatus.SURVEYING)
   })
 
