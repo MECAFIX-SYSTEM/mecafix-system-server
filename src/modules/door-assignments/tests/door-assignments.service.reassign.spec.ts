@@ -115,4 +115,31 @@ describe('DoorAssignmentsService reassignment', () => {
       }),
     )
   })
+
+  it('calculates the due date from hours and additional minutes', async () => {
+    const assignedAt = new Date('2026-11-02T10:00:00.000Z')
+    jest.useFakeTimers().setSystemTime(assignedAt)
+
+    try {
+      await service.assign(
+        'project-1',
+        'SITE',
+        {
+          assignments: [{ doorId: 'door-1', installerId: 'installer-new', durationHours: 1, durationMinutes: 30 }],
+        },
+        'owner-1',
+      )
+
+      expect(task.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            assignedAt,
+            dueAt: new Date('2026-11-02T11:30:00.000Z'),
+          }),
+        }),
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

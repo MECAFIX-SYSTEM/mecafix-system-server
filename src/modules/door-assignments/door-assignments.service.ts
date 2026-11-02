@@ -11,6 +11,7 @@ import {
 import { GlassOrderStatus, Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { NotificationsService } from '../notifications/notifications.service'
+import { getAssignmentDurationMinutes } from '../projects/assignment-duration.util'
 import { AssignDoorsDto } from './dto/assign-doors.dto'
 import { DOOR_TASK_TYPES, isTaskOverdue } from './door-task.constants'
 
@@ -137,9 +138,12 @@ export class DoorAssignmentsService {
           previousInstallerName: string | null
           taskId: string | null
           durationHours: number
+          durationMinutes: number
         }[] = []
         for (const item of dto.assignments) {
           const door = doorMap.get(item.doorId)
+          const durationMinutes = getAssignmentDurationMinutes(item)
+          const durationHours = durationMinutes / 60
 
           const latest = await tx.task.findFirst({
             where: { projectId, doorId: item.doorId, taskType: cfg.taskType },
@@ -157,7 +161,7 @@ export class DoorAssignmentsService {
             if (!canReassign) {
               throw new ConflictException(`Bộ cửa ${door.code}: thợ đã bắt đầu làm, không thể đổi người hoặc gia hạn.`)
             }
-            const dueAt = new Date(assignedAt.getTime() + item.durationHours * 3_600_000)
+            const dueAt = new Date(assignedAt.getTime() + durationMinutes * 60_000)
             const updated = await tx.task.updateMany({
               where: {
                 id: latest.id,
@@ -183,7 +187,8 @@ export class DoorAssignmentsService {
               previousInstallerId: latest.assignedTo.id,
               previousInstallerName: latest.assignedTo.fullName,
               taskId: latest.id,
-              durationHours: item.durationHours,
+              durationHours,
+              durationMinutes,
             })
             await tx.auditLog.create({
               data: {
@@ -204,7 +209,7 @@ export class DoorAssignmentsService {
               },
             })
           } else {
-            const dueAt = new Date(assignedAt.getTime() + item.durationHours * 3_600_000)
+            const dueAt = new Date(assignedAt.getTime() + durationMinutes * 60_000)
             const createdTask = await tx.task.create({
               data: {
                 projectId,
@@ -223,7 +228,8 @@ export class DoorAssignmentsService {
               previousInstallerId: null,
               previousInstallerName: null,
               taskId: createdTask.id,
-              durationHours: item.durationHours,
+              durationHours,
+              durationMinutes,
             })
           }
         }
