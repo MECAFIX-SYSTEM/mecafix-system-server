@@ -38,9 +38,12 @@ import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
 import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
+import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
+import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { NotificationsService } from '../notifications/notifications.service'
+import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import {
   calculateDoorAreaM2,
   calculateProjectAreaM2,
@@ -59,6 +62,12 @@ const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, P
 /** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
 
+type FabricatorProjectStageInput = { id: string; status: ProjectStatus }
+
+type FabricatorStageProgress = FabricatorWorkProgress & {
+  projectStatus: ProjectStatus
+}
+
 @Injectable()
 export class ProjectsService {
   constructor(
@@ -69,6 +78,89 @@ export class ProjectsService {
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
   ) {}
+
+  private async getFabricatorStageProgress(
+    projects: FabricatorProjectStageInput[],
+  ): Promise<Map<string, FabricatorStageProgress>> {
+    const uniqueProjects = [...new Map(projects.map((project) => [project.id, project])).values()]
+    if (uniqueProjects.length === 0) return new Map()
+
+    const projectIds = uniqueProjects.map((project) => project.id)
+    const [trims, cutItems, requiredProfilesByProject] = await Promise.all([
+      this.prisma.projectProfileTrim.findMany({
+        where: { projectId: { in: projectIds } },
+        select: {
+          projectId: true,
+          ruleId: true,
+          isInspected: true,
+          inspectedAt: true,
+          qcStatus: true,
+          qcCheckedAt: true,
+        },
+      }),
+      this.prisma.doorCutItem.findMany({
+        where: { projectId: { in: projectIds } },
+        select: { projectId: true, isCut: true, qcStatus: true },
+      }),
+      Promise.all(
+        uniqueProjects
+          .filter((project) => project.status === ProjectStatus.QUOTED)
+          .map(async (project) => {
+            const items = await buildCutItems(this.prisma, project.id)
+            return [project.id, new Set(items.map((item) => item.ruleId))] as const
+          }),
+      ),
+    ])
+
+    const trimsByProject = new Map<string, typeof trims>()
+    for (const trim of trims) {
+      const current = trimsByProject.get(trim.projectId) ?? []
+      current.push(trim)
+      trimsByProject.set(trim.projectId, current)
+    }
+    const cutItemsByProject = new Map<string, typeof cutItems>()
+    for (const item of cutItems) {
+      const current = cutItemsByProject.get(item.projectId) ?? []
+      current.push(item)
+      cutItemsByProject.set(item.projectId, current)
+    }
+    const requiredProfiles = new Map(requiredProfilesByProject)
+
+    return new Map(
+      uniqueProjects.map((project) => {
+        const projectTrims = trimsByProject.get(project.id) ?? []
+        const projectCutItems = cutItemsByProject.get(project.id) ?? []
+        const requiredRuleIds = requiredProfiles.get(project.id)
+        const relevantTrims = requiredRuleIds
+          ? [...requiredRuleIds].map((ruleId) => projectTrims.find((trim) => trim.ruleId === ruleId))
+          : projectTrims
+        const inspectedTrims = relevantTrims.filter(
+          (trim): trim is (typeof projectTrims)[number] => trim !== undefined && trim.isInspected,
+        )
+        const materialPassed = inspectedTrims.filter(
+          (trim) =>
+            trim.qcStatus === QcItemStatus.PASSED &&
+            !(trim.qcCheckedAt && trim.inspectedAt && trim.inspectedAt > trim.qcCheckedAt),
+        )
+        const materialRejected = inspectedTrims.filter(
+          (trim) =>
+            trim.qcStatus === QcItemStatus.REJECTED &&
+            !(trim.qcCheckedAt && trim.inspectedAt && trim.inspectedAt > trim.qcCheckedAt),
+        )
+        const progress: FabricatorStageProgress = {
+          projectStatus: project.status,
+          totalProfileTypes: relevantTrims.length,
+          inspectedProfileTypes: inspectedTrims.length,
+          materialQcPassedProfileTypes: materialPassed.length,
+          materialQcRejectedProfileTypes: materialRejected.length,
+          totalCutItems: projectCutItems.length,
+          cutItemsCompleted: projectCutItems.filter((item) => item.isCut).length,
+          cutItemsQcPassed: projectCutItems.filter((item) => item.qcStatus === QcItemStatus.PASSED).length,
+        }
+        return [project.id, progress]
+      }),
+    )
+  }
 
   async ensureProjectExists(id: string) {
     const project = await this.prisma.project.findUnique({ where: { id }, select: { id: true } })
@@ -378,6 +470,10 @@ export class ProjectsService {
       },
       orderBy: { updatedAt: 'desc' },
     })
+    const fabricatorProgress =
+      userRole === UserRole.WORKSHOP_FABRICATOR
+        ? await this.getFabricatorStageProgress(projects)
+        : new Map<string, FabricatorStageProgress>()
 
     return projects.map((project) => {
       const now = new Date()
@@ -400,6 +496,26 @@ export class ProjectsService {
         doors,
         tasks: project.tasks.map((task) => ({
           ...task,
+          ...(task.taskType === TaskType.CUT_ALUMINUM &&
+            (() => {
+              const progress = fabricatorProgress.get(project.id)
+              const workStage = progress ? getFabricatorWorkStage(task.status, project.status, progress) : undefined
+              return {
+                workStage,
+                workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
+                workStageProgress: progress
+                  ? {
+                      totalProfileTypes: progress.totalProfileTypes,
+                      inspectedProfileTypes: progress.inspectedProfileTypes,
+                      materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
+                      materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
+                      totalCutItems: progress.totalCutItems,
+                      cutItemsCompleted: progress.cutItemsCompleted,
+                      cutItemsQcPassed: progress.cutItemsQcPassed,
+                    }
+                  : undefined,
+              }
+            })()),
           isOverdue:
             task.dueAt !== null &&
             task.dueAt.getTime() < now.getTime() &&
@@ -452,6 +568,11 @@ export class ProjectsService {
       },
       orderBy: [{ dueAt: 'asc' }, { assignedAt: 'desc' }],
     })
+    const fabricatorProgress = await this.getFabricatorStageProgress(
+      tasks
+        .filter((task) => task.taskType === TaskType.CUT_ALUMINUM)
+        .map((task) => ({ id: task.project.id, status: task.project.status })),
+    )
 
     return tasks.map((task) => {
       const dueAt = task.dueAt
@@ -463,6 +584,26 @@ export class ProjectsService {
         task.status !== TaskStatus.CANCELLED
       return {
         ...task,
+        ...(task.taskType === TaskType.CUT_ALUMINUM &&
+          (() => {
+            const progress = fabricatorProgress.get(task.projectId)
+            const workStage = progress ? getFabricatorWorkStage(task.status, task.project.status, progress) : undefined
+            return {
+              workStage,
+              workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
+              workStageProgress: progress
+                ? {
+                    totalProfileTypes: progress.totalProfileTypes,
+                    inspectedProfileTypes: progress.inspectedProfileTypes,
+                    materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
+                    materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
+                    totalCutItems: progress.totalCutItems,
+                    cutItemsCompleted: progress.cutItemsCompleted,
+                    cutItemsQcPassed: progress.cutItemsQcPassed,
+                  }
+                : undefined,
+            }
+          })()),
         isOverdue,
         overdueSeconds: isOverdue && dueAt ? Math.floor((now.getTime() - dueAt.getTime()) / 1000) : 0,
       }
@@ -2555,7 +2696,7 @@ export class ProjectsService {
             where: {
               projectId,
               taskType: TaskType.SURVEY,
-              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS] },
+              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
             },
             orderBy: { assignedAt: 'desc' },
           })
@@ -2569,6 +2710,25 @@ export class ProjectsService {
                 durationSeconds: surveyTask.startedAt
                   ? Math.max(0, Math.floor((completedAt.getTime() - surveyTask.startedAt.getTime()) / 1000))
                   : surveyTask.durationSeconds,
+              },
+            })
+          }
+        } else if (!dto.isPassed) {
+          const surveyTask = await tx.task.findFirst({
+            where: {
+              projectId,
+              taskType: TaskType.SURVEY,
+              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+            },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (surveyTask) {
+            await tx.task.update({
+              where: { id: surveyTask.id },
+              data: {
+                status: TaskStatus.REWORK,
+                reworkCount: { increment: 1 },
+                reworkReason: dto.failReason,
               },
             })
           }

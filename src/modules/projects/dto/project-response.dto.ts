@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { FABRICATOR_WORK_STAGE_LABELS, FabricatorWorkStage } from './fabricator-work-stage.enum'
 
 class AssignedWorkerResponseDto {
   @ApiProperty({ example: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d' })
@@ -45,6 +46,28 @@ class AssignedTaskResponseDto {
 
   @ApiPropertyOptional({ example: false })
   isOverdue?: boolean
+
+  @ApiPropertyOptional({
+    enum: FabricatorWorkStage,
+    description: 'Công đoạn hiện tại của task thợ cắt, được suy ra từ tiến độ kiểm tra/QC/cắt',
+  })
+  workStage?: FabricatorWorkStage
+
+  @ApiPropertyOptional({ example: FABRICATOR_WORK_STAGE_LABELS[FabricatorWorkStage.CUTTING_ALUMINUM] })
+  workStageLabel?: string
+
+  @ApiPropertyOptional({
+    description: 'Số lượng loại cây nhôm và thanh cắt đã kiểm tra, hoàn thành, QC đạt',
+  })
+  workStageProgress?: {
+    totalProfileTypes: number
+    inspectedProfileTypes: number
+    materialQcPassedProfileTypes: number
+    materialQcRejectedProfileTypes: number
+    totalCutItems: number
+    cutItemsCompleted: number
+    cutItemsQcPassed: number
+  }
 
   @ApiProperty({ type: AssignedWorkerResponseDto })
   assignedTo: AssignedWorkerResponseDto
