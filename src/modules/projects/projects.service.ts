@@ -1587,7 +1587,7 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const [doors, items] = await Promise.all([
+    const [doors, items, qcTickets] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId: id },
         orderBy: { code: 'asc' },
@@ -1604,9 +1604,22 @@ export class ProjectsService {
         where: { projectId: id },
         select: { doorId: true, isAssembled: true },
       }),
+      this.prisma.qcTicket.findMany({
+        where: { projectId: id, stage: QcStage.FRAME_INSTALLATION_INSPECTION },
+        include: { inspector: { select: { id: true, fullName: true, phone: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
     ])
 
     const frameTasks = await this.findLatestDoorTasks(id, TaskType.FRAME_ASSEMBLY)
+    const qcTicketsByDoor = new Map<string, typeof qcTickets>()
+    for (const ticket of qcTickets) {
+      if (!ticket.doorId) continue
+      const doorTickets = qcTicketsByDoor.get(ticket.doorId) ?? []
+      doorTickets.push(ticket)
+      qcTicketsByDoor.set(ticket.doorId, doorTickets)
+    }
+
     const linesByDoor = new Map<string, { total: number; assembled: number }>()
     for (const item of items) {
       const stat = linesByDoor.get(item.doorId) ?? { total: 0, assembled: 0 }
@@ -1627,6 +1640,7 @@ export class ProjectsService {
         frameQcStatus: door.frameQcStatus,
         frameQcCheckedAt: door.frameQcCheckedAt,
         frameQcFailReason: door.frameQcFailReason,
+        qcTickets: qcTicketsByDoor.get(door.id) ?? [],
         assignedWorker: frameTasks.get(door.id)?.assignedTo ?? null,
         taskStatus: frameTasks.get(door.id)?.status ?? null,
         taskDueAt: frameTasks.get(door.id)?.dueAt ?? null,

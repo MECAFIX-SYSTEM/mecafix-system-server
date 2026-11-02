@@ -38,12 +38,22 @@ describe('GlassService QC failure reasons', () => {
   it('returns the latest individual glass rejection reason and QC status', async () => {
     qcTicket.findMany.mockResolvedValue([
       {
+        id: 'ticket-1',
         isPassed: false,
         failReason: 'K-D01: Có vết xước',
         checkItems: {
-          glasses: [{ glassItemId: 'glass-1', isPassed: false, failReason: 'Có vết xước' }],
+          glasses: [
+            {
+              glassItemId: 'glass-1',
+              isPassed: false,
+              failReason: 'Có vết xước',
+              evidenceKeys: ['glass-evidence-1'],
+            },
+          ],
         },
+        evidenceImages: ['glass-evidence-1'],
         createdAt: new Date('2026-11-02T10:00:00Z'),
+        inspector: { id: 'qc-1', fullName: 'QC One', phone: null },
       },
     ])
 
@@ -60,6 +70,13 @@ describe('GlassService QC failure reasons', () => {
         id: 'glass-1',
         qcStatus: QcItemStatus.REJECTED,
         failReason: 'Có vết xước',
+        qcTickets: [
+          expect.objectContaining({
+            id: 'ticket-1',
+            inspector: { id: 'qc-1', fullName: 'QC One', phone: null },
+            evidenceImages: ['glass-evidence-1'],
+          }),
+        ],
       }),
     )
   })

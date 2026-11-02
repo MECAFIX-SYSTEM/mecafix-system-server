@@ -20,7 +20,7 @@ export class GlassController {
   @ApiOperation({
     summary: 'Số đo & số lượng kính của tất cả bộ cửa trong dự án, kèm trạng thái đặt từng bộ',
     description:
-      'Mỗi bộ cửa có `glasses[]` gồm id, mã tem, vị trí, loại kính, status đặt hàng, qcStatus QC mới nhất (PENDING / PASSED / REJECTED), failReason theo từng tấm, rộng/cao (mm), số lượng. Dùng để FE hiển thị lý do lỗi cụ thể trên tấm kính và xuất Excel. **SHOP_OWNER xem tất cả trạng thái; QC_INSPECTOR chỉ nhận các tấm kính có status đặt hàng = ORDERED hoặc DELIVERED.**',
+      'Mỗi bộ cửa có `glasses[]` gồm id, mã tem, vị trí, loại kính, status đặt hàng, qcStatus QC mới nhất (PENDING / PASSED / REJECTED), failReason theo từng tấm, qcTickets[] theo từng tấm (lịch sử biên bản, người kiểm, kết quả, checklist và ảnh minh chứng), rộng/cao (mm), số lượng. Dùng để FE hiển thị lý do lỗi và minh chứng QC trên đúng tấm kính, đồng thời xuất Excel. **SHOP_OWNER xem tất cả trạng thái; QC_INSPECTOR chỉ nhận các tấm kính có status đặt hàng = ORDERED hoặc DELIVERED.**',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách kính thành công' })
   getProjectGlass(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {

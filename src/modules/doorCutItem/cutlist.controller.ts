@@ -398,6 +398,7 @@ Trả các dòng \`DoorCutItem\` của dự án đã chốt sản xuất (từ \
 
 - **Thợ cắt**: lấy \`itemId\` ở đây để gọi \`PATCH /cut-list/{itemId}/cut-status\` hoặc \`POST /cut-list/items/bulk-cut-status\`.
   Dòng có \`qcStatus = REJECTED\` là thanh QC trả về (xem \`qcFailReason\`, \`reworkCount\`), cần cắt lại.
+- Mỗi dòng có \`qcTickets[]\`: lịch sử biên bản QC gắn với thanh, gồm người kiểm, kết quả, checklist, lý do và ảnh minh chứng (nếu có).
 - **QC**: dòng \`isCut = true\` và \`qcStatus = PENDING\` là thanh chờ kiểm. Duyệt qua \`PATCH /cut-list/items/{itemId}/qc\` hoặc \`POST /cut-list/items/bulk-qc-pass\`.
 - \`pieceLabel\` là mã viết bút lông lên thanh; một dòng có thể đại diện nhiều thanh cùng mã (\`quantity\`).
 - \`summary.allCutQcPassed = true\` khi mọi dòng đã cắt và QC đạt: lúc đó QC gọi \`POST /projects/{id}/qc/cutting\` để chuyển \`MANUFACTURING\`.
