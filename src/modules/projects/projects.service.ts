@@ -177,7 +177,7 @@ export class ProjectsService {
     )
   }
 
-  /** Task mới nhất (không tính đã hủy) của 1 bộ cửa theo loại việc, kèm thông tin thợ */
+  /** Task hiện hành của 1 bộ cửa theo loại việc, kèm thông tin thợ */
   private findDoorTask(
     db: Prisma.TransactionClient | PrismaService,
     projectId: string,
@@ -185,7 +185,7 @@ export class ProjectsService {
     taskType: TaskType,
   ) {
     return db.task.findFirst({
-      where: { projectId, doorId, taskType, status: { not: TaskStatus.CANCELLED } },
+      where: { projectId, doorId, taskType },
       orderBy: { assignedAt: 'desc' },
       include: { assignedTo: { select: { id: true, fullName: true, phone: true } } },
     })
@@ -194,7 +194,7 @@ export class ProjectsService {
   /** Task mới nhất của MỖI bộ cửa trong dự án theo loại việc (doorId -> task kèm thợ) */
   private async findLatestDoorTasks(projectId: string, taskType: TaskType) {
     const tasks = await this.prisma.task.findMany({
-      where: { projectId, doorId: { not: null }, taskType, status: { not: TaskStatus.CANCELLED } },
+      where: { projectId, doorId: { not: null }, taskType },
       orderBy: { assignedAt: 'desc' },
       include: { assignedTo: { select: { id: true, fullName: true, phone: true } } },
     })
@@ -225,13 +225,14 @@ export class ProjectsService {
     }
   }
 
-  private async createAssignmentTask(
+  private async assignOrReassignTask(
     tx: Prisma.TransactionClient,
     params: {
       projectId: string
       taskType: TaskType
       assignedToId: string
       durationMinutes: number
+      assignedById: string
     },
   ) {
     const latestTask = await tx.task.findFirst({
@@ -242,33 +243,59 @@ export class ProjectsService {
       orderBy: { assignedAt: 'desc' },
     })
 
-    if (latestTask?.status === TaskStatus.DONE) {
-      throw new ConflictException('Task đã hoàn thành, không thể phân công lại.')
-    }
-    if (
-      latestTask &&
-      latestTask.status !== TaskStatus.CANCELLED &&
-      (latestTask.status !== TaskStatus.TODO || latestTask.startedAt)
-    ) {
-      throw new ConflictException('Không thể đổi người hoặc gia hạn vì task đã bắt đầu làm.')
-    }
-
     const assignedAt = new Date()
-    if (latestTask && latestTask.status !== TaskStatus.CANCELLED) {
-      const cancelled = await tx.task.updateMany({
+    const dueAt = new Date(assignedAt.getTime() + params.durationMinutes * 60 * 1000)
+    if (latestTask) {
+      if (latestTask.status === TaskStatus.DONE) {
+        throw new ConflictException('Task đã hoàn thành, không thể phân công lại.')
+      }
+      const canReassign =
+        (latestTask.status === TaskStatus.TODO && latestTask.startedAt === null) ||
+        latestTask.status === TaskStatus.REWORK
+      if (!canReassign) {
+        throw new ConflictException('Không thể đổi người hoặc gia hạn vì task đã bắt đầu làm.')
+      }
+
+      const updated = await tx.task.updateMany({
         where: {
           id: latestTask.id,
-          status: TaskStatus.TODO,
-          startedAt: null,
+          assignedToId: latestTask.assignedToId,
+          status: latestTask.status,
+          startedAt: latestTask.startedAt,
         },
-        data: { status: TaskStatus.CANCELLED, cancelledAt: assignedAt },
+        data: {
+          assignedToId: params.assignedToId,
+          assignedAt,
+          dueAt,
+          overdueNotifiedAt: null,
+        },
       })
-      if (cancelled.count !== 1) {
-        throw new ConflictException('Task vừa được bắt đầu; không thể đổi người hoặc gia hạn.')
+      if (updated.count !== 1) {
+        throw new ConflictException('Task vừa thay đổi; không thể đổi người hoặc gia hạn.')
       }
+
+      await tx.auditLog.create({
+        data: {
+          userId: params.assignedById,
+          action: 'REASSIGN_WORK_TASK',
+          targetEntity: 'Task',
+          targetId: latestTask.id,
+          metaData: {
+            projectId: params.projectId,
+            taskType: params.taskType,
+            previousAssignedToId: latestTask.assignedToId,
+            assignedToId: params.assignedToId,
+            previousStatus: latestTask.status,
+            status: latestTask.status,
+            previousDueAt: latestTask.dueAt?.toISOString() ?? null,
+            dueAt: dueAt.toISOString(),
+          },
+        },
+      })
+
+      return tx.task.findUniqueOrThrow({ where: { id: latestTask.id } })
     }
 
-    const dueAt = new Date(assignedAt.getTime() + params.durationMinutes * 60 * 1000)
     return tx.task.create({
       data: {
         projectId: params.projectId,
@@ -452,7 +479,6 @@ export class ProjectsService {
       assignedToId: userId,
       doorId: { not: null },
       taskType: { in: DOOR_TASK_TYPES },
-      status: { not: TaskStatus.CANCELLED },
     }
     const assignmentFilter: Prisma.ProjectWhereInput =
       userRole === UserRole.SURVEYOR
@@ -587,8 +613,7 @@ export class ProjectsService {
             task.dueAt !== null &&
             task.dueAt.getTime() < now.getTime() &&
             task.completedAt === null &&
-            task.status !== TaskStatus.DONE &&
-            task.status !== TaskStatus.CANCELLED,
+            task.status !== TaskStatus.DONE,
         })),
         totalAreaM2: calculateProjectAreaM2(doors),
         totalQuoted: calculateProjectQuoted(
@@ -619,11 +644,7 @@ export class ProjectsService {
         : { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM, ...DOOR_TASK_TYPES] },
       ...(query.status && { status: query.status }),
       ...(query.overdueOnly && {
-        AND: [
-          { dueAt: { lt: now } },
-          { completedAt: null },
-          { status: { notIn: [TaskStatus.DONE, TaskStatus.CANCELLED] } },
-        ],
+        AND: [{ dueAt: { lt: now } }, { completedAt: null }, { status: { not: TaskStatus.DONE } }],
       }),
     }
 
@@ -648,8 +669,7 @@ export class ProjectsService {
         dueAt !== null &&
         dueAt.getTime() < now.getTime() &&
         task.completedAt === null &&
-        task.status !== TaskStatus.DONE &&
-        task.status !== TaskStatus.CANCELLED
+        task.status !== TaskStatus.DONE
       return {
         ...task,
         ...(task.taskType === TaskType.CUT_ALUMINUM &&
@@ -975,11 +995,12 @@ export class ProjectsService {
           throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi phân công.')
         }
 
-        const workTask = await this.createAssignmentTask(tx, {
+        const workTask = await this.assignOrReassignTask(tx, {
           projectId: id,
           taskType: TaskType.SURVEY,
           assignedToId: surveyor.id,
           durationMinutes,
+          assignedById: shopOwnerId,
         })
 
         const updated = await tx.project.update({
@@ -1090,11 +1111,12 @@ export class ProjectsService {
           )
         }
 
-        const workTask = await this.createAssignmentTask(tx, {
+        const workTask = await this.assignOrReassignTask(tx, {
           projectId: id,
           taskType: TaskType.CUT_ALUMINUM,
           assignedToId: fabricator.id,
           durationMinutes,
+          assignedById: shopOwnerId,
         })
 
         const updatedProject = await tx.project.update({
@@ -1674,7 +1696,7 @@ export class ProjectsService {
     }
 
     const siteTask = await this.prisma.task.findFirst({
-      where: { projectId, doorId, taskType: TaskType.ON_SITE_INSTALLATION, status: { not: TaskStatus.CANCELLED } },
+      where: { projectId, doorId, taskType: TaskType.ON_SITE_INSTALLATION },
       orderBy: { assignedAt: 'desc' },
     })
     if (!siteTask || siteTask.status !== TaskStatus.DONE) {
@@ -2996,7 +3018,7 @@ export class ProjectsService {
       const unassigned = await this.prisma.door.count({
         where: {
           projectId: id,
-          tasks: { none: { taskType: TaskType.ON_SITE_INSTALLATION, status: { not: TaskStatus.CANCELLED } } },
+          tasks: { none: { taskType: TaskType.ON_SITE_INSTALLATION } },
         },
       })
       if (unassigned > 0) {

@@ -36,7 +36,7 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
     const overdueTasks = await this.prisma.task.findMany({
       where: {
         taskType: { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM, ...DOOR_TASK_TYPES] },
-        status: { notIn: [TaskStatus.DONE, TaskStatus.CANCELLED] },
+        status: { not: TaskStatus.DONE },
         completedAt: null,
         dueAt: { lt: now },
         overdueNotifiedAt: null,
@@ -53,7 +53,7 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
       const claimed = await this.prisma.task.updateMany({
         where: {
           id: task.id,
-          status: { notIn: [TaskStatus.DONE, TaskStatus.CANCELLED] },
+          status: { not: TaskStatus.DONE },
           completedAt: null,
           dueAt: { lt: now },
           overdueNotifiedAt: null,

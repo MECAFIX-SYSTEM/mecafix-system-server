@@ -37,7 +37,7 @@ export class DoorAssignmentsService {
   ) {}
 
   /**
-   * project.assignedInstallers = các thợ đang có task theo bộ cửa (không tính task đã hủy).
+   * project.assignedInstallers = các thợ đang có task theo bộ cửa.
    * Luôn suy ra từ Task, không giao tay, để các API xem theo project vẫn chạy đúng.
    */
   private async syncProjectInstallers(tx: Prisma.TransactionClient, projectId: string) {
@@ -46,7 +46,6 @@ export class DoorAssignmentsService {
         projectId,
         doorId: { not: null },
         taskType: { in: DOOR_TASK_TYPES },
-        status: { not: TaskStatus.CANCELLED },
       },
       select: { assignedToId: true },
       distinct: ['assignedToId'],
@@ -131,17 +130,24 @@ export class DoorAssignmentsService {
 
         const assignedAt = new Date()
         const tasks = []
+        const assignmentAudit: {
+          doorCode: string
+          installerName: string
+          previousInstallerId: string | null
+          previousInstallerName: string | null
+          taskId: string | null
+          durationHours: number
+        }[] = []
         for (const item of dto.assignments) {
           const door = doorMap.get(item.doorId)
 
           const latest = await tx.task.findFirst({
             where: { projectId, doorId: item.doorId, taskType: cfg.taskType },
             orderBy: { assignedAt: 'desc' },
+            include: { assignedTo: { select: { id: true, fullName: true } } },
           })
 
-          let carriedRework = 0
-          let carriedReason: string | null = null
-          if (latest && latest.status !== TaskStatus.CANCELLED) {
+          if (latest) {
             if (latest.status === TaskStatus.DONE) {
               throw new ConflictException(`Bộ cửa ${door.code}: việc ${cfg.label} đã hoàn thành.`)
             }
@@ -151,33 +157,75 @@ export class DoorAssignmentsService {
             if (!canReassign) {
               throw new ConflictException(`Bộ cửa ${door.code}: thợ đã bắt đầu làm, không thể đổi người hoặc gia hạn.`)
             }
-            const cancelled = await tx.task.updateMany({
-              where: { id: latest.id, status: latest.status },
-              data: { status: TaskStatus.CANCELLED, cancelledAt: assignedAt },
+            const dueAt = new Date(assignedAt.getTime() + item.durationHours * 3_600_000)
+            const updated = await tx.task.updateMany({
+              where: {
+                id: latest.id,
+                assignedToId: latest.assignedToId,
+                status: latest.status,
+                startedAt: latest.startedAt,
+              },
+              data: {
+                assignedToId: item.installerId,
+                assignedAt,
+                dueAt,
+                overdueNotifiedAt: null,
+              },
             })
-            if (cancelled.count !== 1) {
+            if (updated.count !== 1) {
               throw new ConflictException(`Bộ cửa ${door.code}: task vừa thay đổi, hãy tải lại.`)
             }
-            carriedRework = latest.reworkCount
-            carriedReason = latest.status === TaskStatus.REWORK ? latest.reworkReason : null
-          }
-
-          tasks.push(
-            await tx.task.create({
+            const reassignedTask = await tx.task.findUniqueOrThrow({ where: { id: latest.id } })
+            tasks.push(reassignedTask)
+            assignmentAudit.push({
+              doorCode: door.code,
+              installerName: installerMap.get(item.installerId)?.fullName,
+              previousInstallerId: latest.assignedTo.id,
+              previousInstallerName: latest.assignedTo.fullName,
+              taskId: latest.id,
+              durationHours: item.durationHours,
+            })
+            await tx.auditLog.create({
+              data: {
+                userId: ownerId,
+                action: 'REASSIGN_DOOR_WORK_TASK',
+                targetEntity: 'Task',
+                targetId: latest.id,
+                metaData: {
+                  projectId,
+                  doorId: door.id,
+                  doorCode: door.code,
+                  taskType: cfg.taskType,
+                  previousAssignedToId: latest.assignedTo.id,
+                  assignedToId: item.installerId,
+                  status: latest.status,
+                  dueAt: dueAt.toISOString(),
+                },
+              },
+            })
+          } else {
+            const dueAt = new Date(assignedAt.getTime() + item.durationHours * 3_600_000)
+            const createdTask = await tx.task.create({
               data: {
                 projectId,
                 doorId: item.doorId,
                 assignedToId: item.installerId,
                 taskType: cfg.taskType,
-                // Giao lại cho bộ đang bị QC trả về thì vẫn giữ REWORK để thợ mới thấy đây là việc làm lại
-                status: carriedReason !== null ? TaskStatus.REWORK : TaskStatus.TODO,
+                status: TaskStatus.TODO,
                 assignedAt,
-                dueAt: new Date(assignedAt.getTime() + item.durationHours * 3_600_000),
-                reworkCount: carriedRework,
-                reworkReason: carriedReason,
+                dueAt,
               },
-            }),
-          )
+            })
+            tasks.push(createdTask)
+            assignmentAudit.push({
+              doorCode: door.code,
+              installerName: installerMap.get(item.installerId)?.fullName,
+              previousInstallerId: null,
+              previousInstallerName: null,
+              taskId: createdTask.id,
+              durationHours: item.durationHours,
+            })
+          }
         }
 
         await this.syncProjectInstallers(tx, projectId)
@@ -189,11 +237,7 @@ export class DoorAssignmentsService {
             targetEntity: 'Project',
             targetId: projectId,
             metaData: {
-              assignments: dto.assignments.map((a) => ({
-                doorCode: doorMap.get(a.doorId)?.code,
-                installerName: installerMap.get(a.installerId)?.fullName,
-                durationHours: a.durationHours,
-              })),
+              assignments: assignmentAudit,
             },
           },
         })
@@ -233,7 +277,6 @@ export class DoorAssignmentsService {
           projectId,
           doorId: { not: null },
           taskType: { in: DOOR_TASK_TYPES },
-          status: { not: TaskStatus.CANCELLED },
         },
         orderBy: { assignedAt: 'desc' },
         include: { assignedTo: { select: { id: true, fullName: true, phone: true } } },
@@ -272,7 +315,6 @@ export class DoorAssignmentsService {
         assignedToId: userId,
         doorId: { not: null },
         taskType: { in: DOOR_TASK_TYPES },
-        status: { not: TaskStatus.CANCELLED },
         ...(projectId && { projectId }),
       },
       orderBy: [{ dueAt: 'asc' }],

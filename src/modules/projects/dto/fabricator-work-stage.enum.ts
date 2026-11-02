@@ -9,7 +9,6 @@ export enum FabricatorWorkStage {
   WAITING_FINAL_CUTTING_QC = 'WAITING_FINAL_CUTTING_QC',
   REWORK = 'REWORK',
   DONE = 'DONE',
-  CANCELLED = 'CANCELLED',
 }
 
 export const FABRICATOR_WORK_STAGE_LABELS: Record<FabricatorWorkStage, string> = {
@@ -23,5 +22,4 @@ export const FABRICATOR_WORK_STAGE_LABELS: Record<FabricatorWorkStage, string> =
   [FabricatorWorkStage.WAITING_FINAL_CUTTING_QC]: 'Chờ QC chốt công đoạn cắt',
   [FabricatorWorkStage.REWORK]: 'Cần làm lại công đoạn',
   [FabricatorWorkStage.DONE]: 'Hoàn thành',
-  [FabricatorWorkStage.CANCELLED]: 'Đã hủy',
 }

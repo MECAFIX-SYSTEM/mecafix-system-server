@@ -18,7 +18,7 @@ describe('CutListService cut item workflow', () => {
       count: mockAsync(),
     },
     door: { findMany: mockAsync() },
-    task: { findFirst: mockAsync() },
+    task: { findFirst: mockAsync(), count: mockAsync() },
     auditLog: { create: mockAsync() },
   }
   const prisma = {
@@ -93,6 +93,7 @@ describe('CutListService cut item workflow', () => {
       status: ProjectStatus.READY_TO_SHIP,
       assignedInstallers: [{ id: 'installer-1' }],
     })
+    tx.task.count.mockResolvedValue(1)
     tx.doorCutItem.findMany.mockResolvedValue([
       {
         id: 'item-1',
@@ -119,13 +120,16 @@ describe('CutListService cut item workflow', () => {
         openingDirection: 'LEFT',
         rawWidth: { toString: () => '900' },
         rawHeight: { toString: () => '2100' },
+        tasks: [],
       },
     ])
 
     const result = await service.getCutItemsForAssembly('project-1', 'installer-1', UserRole.ON_SITE_INSTALLER)
 
     expect(tx.doorCutItem.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { projectId: 'project-1', isCut: true } }),
+      expect.objectContaining({
+        where: expect.objectContaining({ projectId: 'project-1', isCut: true }),
+      }),
     )
     expect(result.doors[0].items[0]).toEqual(
       expect.objectContaining({

@@ -20,7 +20,7 @@ export class DoorAssignmentsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao từng bộ cửa cho thợ lắp khung kèm thời hạn (MANUFACTURING)',
     description:
-      'Mỗi phần tử: doorId + installerId + durationHours. Nhiều thợ cùng làm 1 project, mỗi bộ cửa 1 thợ. Bộ cửa phải có đủ thanh nhôm đã cắt và QC đạt. Giao lại (đổi người / gia hạn) được khi thợ chưa bắt đầu hoặc bộ cửa đang REWORK.',
+      'Mỗi phần tử: doorId + installerId + durationHours. Nhiều thợ cùng làm 1 project, mỗi bộ cửa 1 thợ. Bộ cửa phải có đủ thanh nhôm đã cắt và QC đạt. Giao lại (đổi người / gia hạn) được khi task chưa bắt đầu hoặc đang REWORK; task hiện hành được cập nhật, không hủy/tạo task mới.',
   })
   assignFrame(
     @Param('projectId', ParseUUIDPipe) projectId: string,
