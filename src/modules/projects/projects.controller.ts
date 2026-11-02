@@ -77,7 +77,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Theo dõi task khảo sát và cắt',
     description:
-      'Lấy người được giao, project, trạng thái, thời điểm giao/bắt đầu/kết thúc, hạn dueAt và cờ isOverdue. Có thể lọc theo projectId, assignedToId, taskType, status hoặc overdueOnly.',
+      'Lấy người được giao, project, trạng thái, thời điểm giao/bắt đầu/kết thúc, hạn dueAt, cờ isOverdue và công đoạn hiện tại của thợ cắt (kiểm tra nhôm, chờ QC, cắt, chờ QC chốt). Công đoạn được suy ra từ dữ liệu kiểm tra/QC/cắt nên tự cập nhật sau thao tác tương ứng, không cần API đổi công đoạn riêng. Có thể lọc theo projectId, assignedToId, taskType, status hoặc overdueOnly.',
   })
   @ApiResponse({ status: 200, description: 'Danh sách task khảo sát và cắt kèm tình trạng đúng hạn' })
   async getWorkAssignments(@Query() query: QueryWorkAssignmentsDto) {
