@@ -97,6 +97,35 @@ export class ProjectsController {
     return this.projectsService.startWorkTask(taskId, user.id, user.role)
   }
 
+  @ApiTags('Luồng 3-4: QC theo từng thợ')
+  @Get('qc/worker-queue')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Hàng chờ QC gom theo từng thợ: bộ cửa nào của thợ nào đang chờ kiểm',
+    description:
+      'Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa QC (PENDING). frameDoors: lắp khung (dự án MANUFACTURING). siteDoors: thi công khung + kính (dự án INSTALLING). Lọc theo projectId hoặc workerId. Dùng doorId trong từng dòng để gọi POST /projects/{id}/qc/frame-installation/doors/{doorId} hoặc POST /projects/{id}/qc/on-site-installation/doors/{doorId}.',
+  })
+  @ApiQuery({ name: 'projectId', required: false })
+  @ApiQuery({ name: 'workerId', required: false })
+  @ApiResponse({ status: 200, description: 'Hàng chờ QC theo từng thợ' })
+  async getQcWorkerQueue(@Query('projectId') projectId?: string, @Query('workerId') workerId?: string) {
+    return this.projectsService.getQcWorkerQueue({ projectId, workerId })
+  }
+
+  @ApiTags('Luồng 3-4: QC theo từng thợ')
+  @Get('qc/worker-stats')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Thống kê tỷ lệ QC đạt / lỗi theo từng thợ và từng công đoạn',
+    description:
+      'Tính từ biên bản QC có workerId: QC khung (FRAME_INSTALLATION_INSPECTION), nghiệm thu lắp đặt (ON_SITE_INSPECTION), vệ sinh bàn giao (FINAL_HANDOVER). Biên bản cũ chưa có workerId không được tính. Lọc theo projectId nếu cần.',
+  })
+  @ApiQuery({ name: 'projectId', required: false })
+  @ApiResponse({ status: 200, description: 'Thống kê QC theo từng thợ' })
+  async getQcWorkerStats(@Query('projectId') projectId?: string) {
+    return this.projectsService.getQcWorkerStats({ projectId })
+  }
+
   @ApiTags('Luồng 1: Khảo sát & QC số đo')
   @Get('qc/survey/pending')
   @Roles(UserRole.QC_INSPECTOR)
