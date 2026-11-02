@@ -13,6 +13,7 @@ import { GlassOrderModule } from './modules/glassOrder/glassorder.module'
 import { ProjectsModule } from './modules/projects/projects.module'
 import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-profiles.module'
 import { QcModule } from './modules/qc/qc.module'
+import { DoorAssignmentsModule } from './modules/door-assignments/door-assignments.module'
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { QcModule } from './modules/qc/qc.module'
     GlassOrderModule,
     AluminumProfilesModule,
     QcModule,
+    DoorAssignmentsModule,
   ],
 })
 export class AppModule {}
