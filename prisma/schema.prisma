@@ -308,10 +308,13 @@ model QcTicket {
   evidenceImages Json // ["https://s3.../img1.jpg", "https://s3.../img2.jpg"]
   createdAt      DateTime @default(now())
   cutItemId      String?
+  workerId       String?
+  taskId         String?
 
   @@index([cutItemId])
   @@index([projectId])
   @@index([inspectorId])
+  @@index([workerId, stage])
 }
 
 // luồng 2 đặt kính tối ưu vật liệu
