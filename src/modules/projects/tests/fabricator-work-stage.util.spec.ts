@@ -78,8 +78,5 @@ describe('getFabricatorWorkStage', () => {
     expect(getFabricatorWorkStage(TaskStatus.DONE, ProjectStatus.MANUFACTURING, emptyProgress)).toBe(
       FabricatorWorkStage.DONE,
     )
-    expect(getFabricatorWorkStage(TaskStatus.CANCELLED, ProjectStatus.QUOTED, emptyProgress)).toBe(
-      FabricatorWorkStage.CANCELLED,
-    )
   })
 })

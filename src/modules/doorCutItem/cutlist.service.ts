@@ -1616,7 +1616,6 @@ export class CutListService {
     const myFrameTask = {
       assignedToId: userId,
       taskType: TaskType.FRAME_ASSEMBLY,
-      status: { not: TaskStatus.CANCELLED },
     }
 
     if (isInstaller) {
@@ -1638,7 +1637,7 @@ export class CutListService {
         frameQcStatus: true,
         frameQcFailReason: true,
         tasks: {
-          where: { taskType: TaskType.FRAME_ASSEMBLY, status: { not: TaskStatus.CANCELLED } },
+          where: { taskType: TaskType.FRAME_ASSEMBLY },
           orderBy: { assignedAt: 'desc' },
           take: 1,
           select: {
