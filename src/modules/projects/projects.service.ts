@@ -15,6 +15,7 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
+import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
   AluminumSystem,
   DoorType,
@@ -230,7 +231,7 @@ export class ProjectsService {
       projectId: string
       taskType: TaskType
       assignedToId: string
-      durationHours: number
+      durationMinutes: number
     },
   ) {
     const latestTask = await tx.task.findFirst({
@@ -267,7 +268,7 @@ export class ProjectsService {
       }
     }
 
-    const dueAt = new Date(assignedAt.getTime() + params.durationHours * 60 * 60 * 1000)
+    const dueAt = new Date(assignedAt.getTime() + params.durationMinutes * 60 * 1000)
     return tx.task.create({
       data: {
         projectId: params.projectId,
@@ -887,6 +888,7 @@ export class ProjectsService {
    * [CHỦ XƯỞNG] Giao việc cho thợ đo & Lưu cấu hình hệ nhôm, giá tiền cho công trình
    */
   async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
+    const durationMinutes = getAssignmentDurationMinutes(dto)
     const project = await this.prisma.project.findUnique({
       where: { id },
     })
@@ -977,7 +979,7 @@ export class ProjectsService {
           projectId: id,
           taskType: TaskType.SURVEY,
           assignedToId: surveyor.id,
-          durationHours: dto.durationHours,
+          durationMinutes,
         })
 
         const updated = await tx.project.update({
@@ -1016,7 +1018,8 @@ export class ProjectsService {
               systemName: finalSystemName,
               glassType: finalGlassType,
               unitPricePerM2: finalUnitPrice,
-              durationHours: dto.durationHours,
+              durationHours: durationMinutes / 60,
+              durationMinutes,
             },
           },
         })
@@ -1048,6 +1051,7 @@ export class ProjectsService {
    * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
+    const durationMinutes = getAssignmentDurationMinutes(dto)
     const result = await this.prisma.$transaction(
       async (tx) => {
         const project = await tx.project.findUnique({
@@ -1090,7 +1094,7 @@ export class ProjectsService {
           projectId: id,
           taskType: TaskType.CUT_ALUMINUM,
           assignedToId: fabricator.id,
-          durationHours: dto.durationHours,
+          durationMinutes,
         })
 
         const updatedProject = await tx.project.update({
@@ -1116,7 +1120,8 @@ export class ProjectsService {
               fabricatorId: fabricator.id,
               fabricatorName: fabricator.fullName,
               projectStatus: project.status,
-              durationHours: dto.durationHours,
+              durationHours: durationMinutes / 60,
+              durationMinutes,
             },
           },
         })

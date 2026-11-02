@@ -255,9 +255,11 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao việc cho thợ đo & Cấu hình hệ nhôm công trình',
     description: `
+Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổng số phút), hoặc cả hai (durationHours + durationMinutes từ 0 đến 59). Tổng thời hạn hợp lệ từ 1 phút đến 720 giờ. durationHours đơn lẻ tiếp tục tương thích request cũ.
+
 ### HƯỚNG DẪN 2 TRƯỜNG HỢP:
 1. **TRƯỜNG HỢP 1 (system = XINGFA_65):**
-   - Chỉ truyền: \`surveyorId\`, \`durationHours\`, \`clientName\`, \`clientPhone\`, \`clientAddress\`, \`system: "XINGFA_65"\`.
+   - Truyền thời hạn bằng đúng một trong các cách: \`durationMinutes\` (phút), \`durationHours\` (giờ, tương thích request cũ), hoặc kết hợp \`durationHours\` + \`durationMinutes\` (phút từ 0 đến 59). Tổng thời hạn từ 1 phút đến 720 giờ.
    - **KHÔNG CẦN TRUYỀN**: \`glassType\` (mặc định \`TEMPERED_8MM\`), \`customSystemName\`, \`unitPricePerM2\` (mặc định 2.500.000 đ), \`customFormula\`.
 
 2. **TRƯỜNG HỢP 2 (system = OTHER_SYSTEM):**
@@ -271,7 +273,7 @@ Mỗi dự án trả về đầy đủ:
   @ApiBody({
     type: AssignSurveyorDto,
     examples: {
-      '1. Trường hợp 1: XINGFA_65 (Chuẩn xưởng - Tối giản)': {
+      'XINGFA_65 - thời hạn 24 giờ': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
           durationHours: 24,
@@ -281,10 +283,10 @@ Mỗi dự án trả về đầy đủ:
           system: 'XINGFA_65',
         },
       },
-      '2. Trường hợp 2: OTHER_SYSTEM (Nhôm ngoài - Đủ tên, kính, giá & ít nhất 1 công thức)': {
+      'OTHER_SYSTEM - thời hạn 90 phút': {
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
-          durationHours: 24,
+          durationMinutes: 90,
           clientName: 'Anh Nam Villa Ecopark',
           clientPhone: '0988776655',
           clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
@@ -303,6 +305,17 @@ Mỗi dự án trả về đầy đủ:
           },
         },
       },
+      'XINGFA_65 - thời hạn 1 giờ 30 phút': {
+        value: {
+          surveyorId: 'uuid-tho-do-khao-sat',
+          durationHours: 1,
+          durationMinutes: 30,
+          clientName: 'Anh Nam Villa Ecopark',
+          clientPhone: '0988776655',
+          clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
+          system: 'XINGFA_65',
+        },
+      },
     },
   })
   @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
@@ -315,13 +328,16 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
     description:
-      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationHours. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu; sau khi bắt đầu thì không thể đổi qua API phân công này.',
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationMinutes, durationHours hoặc kết hợp (durationHours + durationMinutes từ 0 đến 59). Cho phép thời hạn từ 1 phút đến 720 giờ. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu; sau khi bắt đầu thì không thể đổi qua API phân công này.',
   })
   @ApiBody({
     type: AssignFabricatorDto,
     examples: {
       'Giao cho một thợ cắt': {
         value: { fabricatorId: 'e5db1081-c751-4d53-9aeb-fc4709f06f32', durationHours: 48 },
+      },
+      'Thời hạn lẻ 1 giờ 30 phút': {
+        value: { fabricatorId: 'e5db1081-c751-4d53-9a9b-fc4709f06f32', durationHours: 1, durationMinutes: 30 },
       },
     },
   })
