@@ -61,6 +61,8 @@ const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
 
 /** Số mã thanh tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
  * Dự án đã có sơ đồ cắt CHÍNH THỨC trong DB hay chưa.
@@ -1187,32 +1189,57 @@ export class CutListService {
       throw new BadRequestException('Dự án chưa chốt sản xuất, chưa có danh sách thanh cắt')
     }
 
-    const items = await this.prisma.doorCutItem.findMany({
-      where: { projectId },
-      orderBy: [{ profileCode: 'asc' }, { autoDoorLabel: 'asc' }, { pieceLabel: 'asc' }],
-      select: {
-        id: true,
-        doorId: true,
-        autoDoorLabel: true,
-        pieceLabel: true,
-        componentPosition: true,
-        partName: true,
-        profileCode: true,
-        profileName: true,
-        cutLengthMm: true,
-        cutAngleLeft: true,
-        cutAngleRight: true,
-        quantity: true,
-        isCut: true,
-        cutAt: true,
-        reworkCount: true,
-        qcStatus: true,
-        qcFailReason: true,
-        isAssembled: true,
-      },
-    })
+    const [items, qcTickets] = await Promise.all([
+      this.prisma.doorCutItem.findMany({
+        where: { projectId },
+        orderBy: [{ profileCode: 'asc' }, { autoDoorLabel: 'asc' }, { pieceLabel: 'asc' }],
+        select: {
+          id: true,
+          doorId: true,
+          autoDoorLabel: true,
+          pieceLabel: true,
+          componentPosition: true,
+          partName: true,
+          profileCode: true,
+          profileName: true,
+          cutLengthMm: true,
+          cutAngleLeft: true,
+          cutAngleRight: true,
+          quantity: true,
+          isCut: true,
+          cutAt: true,
+          reworkCount: true,
+          qcStatus: true,
+          qcFailReason: true,
+          isAssembled: true,
+        },
+      }),
+      this.prisma.qcTicket.findMany({
+        where: { projectId, stage: QcStage.CUTTING_INSPECTION },
+        include: { inspector: { select: { id: true, fullName: true, phone: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ])
 
     const qcPassed = items.filter((i) => i.qcStatus === QcItemStatus.PASSED).length
+    const qcTicketsByItem = new Map<string, typeof qcTickets>()
+    for (const ticket of qcTickets) {
+      if (ticket.cutItemId) {
+        const itemTickets = qcTicketsByItem.get(ticket.cutItemId) ?? []
+        itemTickets.push(ticket)
+        qcTicketsByItem.set(ticket.cutItemId, itemTickets)
+        continue
+      }
+
+      if (!isRecord(ticket.checkItems) || !Array.isArray(ticket.checkItems.bulkPassedItemIds)) continue
+      for (const itemId of ticket.checkItems.bulkPassedItemIds) {
+        if (typeof itemId !== 'string') continue
+        const itemTickets = qcTicketsByItem.get(itemId) ?? []
+        itemTickets.push(ticket)
+        qcTicketsByItem.set(itemId, itemTickets)
+      }
+    }
+
     return {
       project: { id: project.id, code: project.code, status: project.status },
       summary: {
@@ -1223,7 +1250,11 @@ export class CutListService {
         qcRejectedLines: items.filter((i) => i.qcStatus === QcItemStatus.REJECTED).length,
         allCutQcPassed: items.length > 0 && qcPassed === items.length,
       },
-      items: items.map((item) => ({ ...item, cutLengthMm: Number(item.cutLengthMm) })),
+      items: items.map((item) => ({
+        ...item,
+        cutLengthMm: Number(item.cutLengthMm),
+        qcTickets: qcTicketsByItem.get(item.id) ?? [],
+      })),
     }
   }
 
@@ -1616,7 +1647,6 @@ export class CutListService {
     const myFrameTask = {
       assignedToId: userId,
       taskType: TaskType.FRAME_ASSEMBLY,
-      status: { not: TaskStatus.CANCELLED },
     }
 
     if (isInstaller) {
@@ -1638,7 +1668,7 @@ export class CutListService {
         frameQcStatus: true,
         frameQcFailReason: true,
         tasks: {
-          where: { taskType: TaskType.FRAME_ASSEMBLY, status: { not: TaskStatus.CANCELLED } },
+          where: { taskType: TaskType.FRAME_ASSEMBLY },
           orderBy: { assignedAt: 'desc' },
           take: 1,
           select: {

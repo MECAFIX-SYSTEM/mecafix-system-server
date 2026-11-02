@@ -20,7 +20,7 @@ export class DoorAssignmentsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao từng bộ cửa cho thợ lắp khung kèm thời hạn (MANUFACTURING)',
     description:
-      'Mỗi phần tử: doorId + installerId + durationHours. Nhiều thợ cùng làm 1 project, mỗi bộ cửa 1 thợ. Bộ cửa phải có đủ thanh nhôm đã cắt và QC đạt. Giao lại (đổi người / gia hạn) được khi thợ chưa bắt đầu hoặc bộ cửa đang REWORK.',
+      'Mỗi phần tử: doorId + installerId và thời hạn bằng durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Ví dụ: 90 phút dùng durationMinutes: 90; 1 giờ 30 phút dùng durationHours: 1, durationMinutes: 30. Tổng thời hạn từ 1 phút đến 720 giờ. Nhiều thợ cùng làm 1 project, mỗi bộ cửa 1 thợ. Bộ cửa phải có đủ thanh nhôm đã cắt và QC đạt. Giao lại (đổi người / gia hạn) được khi task chưa bắt đầu hoặc đang REWORK; task hiện hành được cập nhật, không hủy/tạo task mới.',
   })
   assignFrame(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -34,7 +34,8 @@ export class DoorAssignmentsController {
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao từng bộ cửa (khung + kính) cho thợ thi công tại công trình kèm thời hạn',
-    description: 'Dự án ở READY_TO_SHIP hoặc INSTALLING; bộ cửa phải đã QC khung đạt.',
+    description:
+      'Mỗi phần tử nhận durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Ví dụ: 90 phút dùng durationMinutes: 90; 1 giờ 30 phút dùng durationHours: 1, durationMinutes: 30. Tổng thời hạn từ 1 phút đến 720 giờ. Dự án ở READY_TO_SHIP hoặc INSTALLING; bộ cửa phải đã QC khung đạt.',
   })
   assignSite(
     @Param('projectId', ParseUUIDPipe) projectId: string,

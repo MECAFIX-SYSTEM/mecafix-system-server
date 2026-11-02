@@ -12,9 +12,4 @@ export const DOOR_TASK_WORK_NAME: Record<string, string> = {
 export const isTaskOverdue = (
   t: { dueAt: Date | null; completedAt: Date | null; status: TaskStatus },
   now = new Date(),
-) =>
-  t.dueAt !== null &&
-  t.dueAt.getTime() < now.getTime() &&
-  t.completedAt === null &&
-  t.status !== TaskStatus.DONE &&
-  t.status !== TaskStatus.CANCELLED
+) => t.dueAt !== null && t.dueAt.getTime() < now.getTime() && t.completedAt === null && t.status !== TaskStatus.DONE

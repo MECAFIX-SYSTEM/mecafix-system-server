@@ -328,7 +328,7 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giao project cho một thợ cắt',
     description:
-      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationMinutes, durationHours hoặc kết hợp (durationHours + durationMinutes từ 0 đến 59). Cho phép thời hạn từ 1 phút đến 720 giờ. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu; sau khi bắt đầu thì không thể đổi qua API phân công này.',
+      'Giao project cho đúng một tài khoản đang hoạt động có role WORKSHOP_FABRICATOR và tạo Task CUT_ALUMINUM với hạn theo durationMinutes, durationHours hoặc kết hợp (durationHours + durationMinutes từ 0 đến 59). Cho phép thời hạn từ 1 phút đến 720 giờ. Cho phép khi project ở QUOTED hoặc PRODUCTION_CONFIRMED. Có thể đổi thợ/gia hạn khi task chưa bắt đầu hoặc đang REWORK; task hiện hành được cập nhật, không hủy/tạo task mới.',
   })
   @ApiBody({
     type: AssignFabricatorDto,
@@ -490,7 +490,7 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
   @ApiOperation({
     summary: '[QC / CHỦ XƯỞNG] Xem tiến độ ráp và QC khung theo từng bộ cửa',
     description:
-      'Trả từng bộ cửa: số dòng thanh, số dòng đã ráp, isAssembled, frameQcStatus (PENDING | PASSED | REJECTED), lý do lỗi gần nhất; kèm summary và allFramesPassed. QC dùng để biết bộ nào đã ráp xong chờ kiểm.',
+      'Trả từng bộ cửa: số dòng thanh, số dòng đã ráp, isAssembled, frameQcStatus (PENDING | PASSED | REJECTED), lý do lỗi gần nhất và qcTickets[] gồm lịch sử biên bản QC: người kiểm, kết quả, checklist, lý do và ảnh minh chứng; kèm summary và allFramesPassed.',
   })
   @ApiParam({ name: 'id', description: 'ID project (UUID)' })
   @ApiResponse({ status: 200, description: 'Tiến độ ráp và QC khung' })

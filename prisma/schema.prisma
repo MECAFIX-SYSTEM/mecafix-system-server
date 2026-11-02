@@ -61,7 +61,6 @@ enum TaskStatus {
   IN_PROGRESS
   DONE
   REWORK
-  CANCELLED
 }
 
 enum OpeningDirection {
@@ -522,7 +521,6 @@ model Task {
   assignedAt        DateTime  @default(now()) @db.Timestamptz(3)
   dueAt             DateTime? @db.Timestamptz(3)
   overdueNotifiedAt DateTime? @db.Timestamptz(3)
-  cancelledAt       DateTime? @db.Timestamptz(3)
 
   createdAt DateTime @default(now())
 

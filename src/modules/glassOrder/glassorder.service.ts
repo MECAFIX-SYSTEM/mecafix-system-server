@@ -7,7 +7,7 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common'
-import { GlassOrderStatus, GlassType, Prisma, ProjectStatus, UserRole } from '@prisma/client'
+import { GlassOrderStatus, GlassType, Prisma, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PrismaService } from '../../database/prisma.service'
 import { UpdateDoorGlassQuantityDto } from './dto/update-quantity-glass.dto'
@@ -61,6 +61,67 @@ function readGlassComponents(value: unknown): GlassComponent[] {
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 const itemKey = (doorId: string, position: string | null) => `${doorId}::${position ?? ''}`
+
+type GlassQcTicket = {
+  id: string
+  isPassed: boolean
+  failReason: string | null
+  checkItems: Prisma.JsonValue
+  evidenceImages: Prisma.JsonValue
+  createdAt: Date
+  inspector: { id: string; fullName: string; phone: string | null }
+}
+
+type GlassQcState = {
+  qcStatus: QcItemStatus
+  failReason: string | null
+  qcTickets: Array<
+    Omit<GlassQcTicket, 'checkItems' | 'evidenceImages'> & { checkItems: unknown; evidenceImages: unknown }
+  >
+}
+
+function buildLatestGlassQcStates(tickets: GlassQcTicket[]): Map<string, GlassQcState> {
+  const states = new Map<string, GlassQcState>()
+
+  for (const ticket of tickets) {
+    if (!isRecord(ticket.checkItems) || !Array.isArray(ticket.checkItems.glasses)) continue
+    const glassEntries = ticket.checkItems.glasses
+    for (const value of glassEntries) {
+      if (!isRecord(value)) continue
+      const glassItemId = value.glassItemId
+      const isPassed = value.isPassed
+      if (typeof glassItemId !== 'string' || typeof isPassed !== 'boolean') continue
+      const itemFailReason = typeof value.failReason === 'string' ? value.failReason : null
+      const state = states.get(glassItemId)
+      const evidenceKeys = Array.isArray(value.evidenceKeys)
+        ? value.evidenceKeys.filter((key): key is string => typeof key === 'string')
+        : null
+      const evidenceImages = evidenceKeys ?? (glassEntries.length === 1 ? ticket.evidenceImages : [])
+      const qcTicket = {
+        id: ticket.id,
+        isPassed: ticket.isPassed,
+        failReason: isPassed ? null : (itemFailReason ?? (glassEntries.length === 1 ? ticket.failReason : null)),
+        checkItems: { glasses: [value] },
+        evidenceImages,
+        createdAt: ticket.createdAt,
+        inspector: ticket.inspector,
+      }
+
+      if (state) {
+        state.qcTickets.push(qcTicket)
+        continue
+      }
+
+      states.set(glassItemId, {
+        qcStatus: isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
+        failReason: isPassed ? null : qcTicket.failReason,
+        qcTickets: [qcTicket],
+      })
+    }
+  }
+
+  return states
+}
 
 @Injectable()
 export class GlassService {
@@ -349,12 +410,12 @@ export class GlassService {
   }
 
   /**
-   * Dựng dữ liệu trả về cho FE. Trạng thái chỉ nằm ở DoorGlassItem.status (từng tấm kính), không có trạng thái gộp.
+   * Dựng dữ liệu trả về cho FE, kèm kết quả QC mới nhất theo từng tấm kính.
    * @param options.hidePending true = chỉ giữ tấm kính ORDERED và DELIVERED (dành cho QC_INSPECTOR)
    */
   private async buildView(project: { id: string; code: string }, options: { hidePending?: boolean } = {}) {
     const projectId = project.id
-    const [allDoors, allItems] = await Promise.all([
+    const [allDoors, allItems, qcTickets] = await Promise.all([
       this.prisma.door.findMany({
         where: { projectId },
         select: { id: true, code: true, doorType: true, quantity: true },
@@ -364,7 +425,13 @@ export class GlassService {
         where: { projectId },
         orderBy: [{ autoDoorLabel: 'asc' }, { componentPosition: 'asc' }],
       }),
+      this.prisma.qcTicket.findMany({
+        where: { projectId, stage: QcStage.GLASS_INSPECTION },
+        include: { inspector: { select: { id: true, fullName: true, phone: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
     ])
+    const glassQcStates = buildLatestGlassQcStates(qcTickets)
 
     // QC chỉ thấy tấm ORDERED/DELIVERED, tấm PENDING bị loại hoàn toàn khỏi kết quả
     const items = options.hidePending ? allItems.filter((i) => i.status !== GlassOrderStatus.PENDING) : allItems
@@ -409,6 +476,9 @@ export class GlassService {
           position: i.componentPosition,
           glassType: i.glassType,
           status: i.status,
+          qcStatus: glassQcStates.get(i.id)?.qcStatus ?? QcItemStatus.PENDING,
+          failReason: glassQcStates.get(i.id)?.failReason ?? null,
+          qcTickets: glassQcStates.get(i.id)?.qcTickets ?? [],
           widthMm: Number(i.widthMm),
           heightMm: Number(i.heightMm),
           quantity: i.quantity,

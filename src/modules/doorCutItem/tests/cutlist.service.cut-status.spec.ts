@@ -18,7 +18,8 @@ describe('CutListService cut item workflow', () => {
       count: mockAsync(),
     },
     door: { findMany: mockAsync() },
-    task: { findFirst: mockAsync() },
+    task: { findFirst: mockAsync(), count: mockAsync() },
+    qcTicket: { findMany: mockAsync() },
     auditLog: { create: mockAsync() },
   }
   const prisma = {
@@ -93,6 +94,7 @@ describe('CutListService cut item workflow', () => {
       status: ProjectStatus.READY_TO_SHIP,
       assignedInstallers: [{ id: 'installer-1' }],
     })
+    tx.task.count.mockResolvedValue(1)
     tx.doorCutItem.findMany.mockResolvedValue([
       {
         id: 'item-1',
@@ -119,13 +121,16 @@ describe('CutListService cut item workflow', () => {
         openingDirection: 'LEFT',
         rawWidth: { toString: () => '900' },
         rawHeight: { toString: () => '2100' },
+        tasks: [],
       },
     ])
 
     const result = await service.getCutItemsForAssembly('project-1', 'installer-1', UserRole.ON_SITE_INSTALLER)
 
     expect(tx.doorCutItem.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { projectId: 'project-1', isCut: true } }),
+      expect.objectContaining({
+        where: expect.objectContaining({ projectId: 'project-1', isCut: true }),
+      }),
     )
     expect(result.doors[0].items[0]).toEqual(
       expect.objectContaining({
@@ -139,6 +144,56 @@ describe('CutListService cut item workflow', () => {
         doorCode: 'D1',
         rawWidthMm: 900,
         rawHeightMm: 2100,
+      }),
+    )
+  })
+
+  it('returns QC tickets and evidence on each cut item', async () => {
+    tx.project.findUnique.mockResolvedValue({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      assignedFabricatorId: 'fabricator-1',
+    })
+    tx.doorCutItem.findMany.mockResolvedValue([
+      {
+        id: 'item-1',
+        doorId: 'door-1',
+        autoDoorLabel: 'D01',
+        pieceLabel: 'D01-KBĐ',
+        profileCode: 'C3303',
+        cutLengthMm: { toString: () => '2100' },
+        quantity: 1,
+        isCut: true,
+        qcStatus: 'REJECTED',
+        qcFailReason: 'Sai chiều dài',
+      },
+    ])
+    tx.qcTicket.findMany.mockResolvedValue([
+      {
+        id: 'ticket-1',
+        cutItemId: 'item-1',
+        isPassed: false,
+        failReason: 'Sai chiều dài',
+        checkItems: { pieceLabel: 'D01-KBĐ' },
+        evidenceImages: ['cut-evidence-1'],
+        createdAt: new Date('2026-11-02T10:00:00Z'),
+        inspector: { id: 'qc-1', fullName: 'QC One', phone: null },
+      },
+    ])
+
+    const result = await service.listCutItems('project-1', 'owner-1', UserRole.SHOP_OWNER)
+
+    expect(result.items[0]).toEqual(
+      expect.objectContaining({
+        qcFailReason: 'Sai chiều dài',
+        qcTickets: [
+          expect.objectContaining({
+            id: 'ticket-1',
+            evidenceImages: ['cut-evidence-1'],
+            inspector: { id: 'qc-1', fullName: 'QC One', phone: null },
+          }),
+        ],
       }),
     )
   })

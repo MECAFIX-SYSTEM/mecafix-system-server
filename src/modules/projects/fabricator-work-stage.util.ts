@@ -16,7 +16,6 @@ export function getFabricatorWorkStage(
   projectStatus: ProjectStatus,
   progress: FabricatorWorkProgress,
 ): FabricatorWorkStage {
-  if (taskStatus === TaskStatus.CANCELLED) return FabricatorWorkStage.CANCELLED
   if (taskStatus === TaskStatus.DONE) return FabricatorWorkStage.DONE
   if (taskStatus === TaskStatus.REWORK) return FabricatorWorkStage.REWORK
   if (taskStatus === TaskStatus.TODO) return FabricatorWorkStage.NOT_STARTED
