@@ -43,7 +43,7 @@ import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
 import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
-import { DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
+import { CLEANING_PROJECT_STATUSES, DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
 import { NotificationsService } from '../notifications/notifications.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import {
@@ -726,6 +726,11 @@ export class ProjectsService {
     }
     if (task.taskType === TaskType.ON_SITE_INSTALLATION && task.project.status !== ProjectStatus.INSTALLING) {
       throw new BadRequestException('Chỉ bắt đầu thi công khi dự án đang ở INSTALLING.')
+    }
+    if (task.taskType === TaskType.HANDOVER_CLEANING && !CLEANING_PROJECT_STATUSES.includes(task.project.status)) {
+      throw new BadRequestException(
+        `Chỉ bắt đầu vệ sinh bàn giao khi dự án đang ở ${CLEANING_PROJECT_STATUSES.join(' / ')}.`,
+      )
     }
 
     const startedAt = task.startedAt ?? new Date()
@@ -2051,8 +2056,21 @@ export class ProjectsService {
       }
     }
 
-    // Vệ sinh bàn giao là việc của thợ đã thi công đúng bộ cửa này
-    const siteWorkerTask = await this.findDoorTask(this.prisma, projectId, doorId, TaskType.ON_SITE_INSTALLATION)
+    // Cửa đã vệ sinh đạt thì không chấm lại
+    if (door.handoverQcStatus === QcItemStatus.PASSED) {
+      throw new BadRequestException(`Bộ cửa '${door.code}' đã nghiệm thu vệ sinh đạt, không cần chấm lại.`)
+    }
+
+    // Vệ sinh bàn giao do thợ được giao (HANDOVER_CLEANING) làm; thợ báo xong (DONE) thì QC mới chấm
+    const cleaningTask = await this.findDoorTask(this.prisma, projectId, doorId, TaskType.HANDOVER_CLEANING)
+    if (!cleaningTask) {
+      throw new BadRequestException(
+        `Bộ cửa ${door.code} chưa được giao thợ vệ sinh (POST /door-assignments/projects/{id}/cleaning).`,
+      )
+    }
+    if (cleaningTask.status !== TaskStatus.DONE) {
+      throw new BadRequestException(`Bộ cửa ${door.code} chưa được thợ báo vệ sinh xong, QC chưa chấm được.`)
+    }
 
     await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.FINAL_HANDOVER, dto.evidenceKeys)
 
@@ -2067,13 +2085,27 @@ export class ProjectsService {
         },
       })
 
+      if (!dto.isPassed) {
+        // Lỗi: trả task vệ sinh về REWORK cho đúng thợ làm lại
+        await tx.task.update({
+          where: { id: cleaningTask.id },
+          data: {
+            status: TaskStatus.REWORK,
+            completedAt: null,
+            completedQuota: 0,
+            reworkCount: { increment: 1 },
+            reworkReason: dto.failReason ?? null,
+          },
+        })
+      }
+
       const ticket = await tx.qcTicket.create({
         data: {
           projectId,
           doorId,
           inspectorId,
-          workerId: siteWorkerTask?.assignedToId ?? null,
-          taskId: siteWorkerTask?.id ?? null,
+          workerId: cleaningTask.assignedToId,
+          taskId: cleaningTask.id,
           stage: QcStage.FINAL_HANDOVER,
           isPassed: dto.isPassed,
           failReason: dto.failReason ?? null,
@@ -2114,7 +2146,7 @@ export class ProjectsService {
         qcTicketId: ticket.id,
         remainingDoorsNotPassed,
         allDoorsHandoverPassed,
-        installerIds: siteWorkerTask ? [siteWorkerTask.assignedToId] : project.assignedInstallers.map((i) => i.id),
+        installerIds: [cleaningTask.assignedToId],
       }
     })
 
@@ -2186,11 +2218,22 @@ export class ProjectsService {
     const handoverRejectedDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.REJECTED).length
     const handoverPendingDoors = doors.filter((d) => d.handoverQcStatus === QcItemStatus.PENDING).length
     const readyForCompleteHandover = totalDoors > 0 && handoverPassedDoors === totalDoors
-    const siteTasks = await this.findLatestDoorTasks(id, TaskType.ON_SITE_INSTALLATION)
+    const cleaningTasks = await this.findLatestDoorTasks(id, TaskType.HANDOVER_CLEANING)
     const doorsWithWorker = doors.map((d) => ({
       ...d,
-      assignedWorker: siteTasks.get(d.id)?.assignedTo ?? null,
+      assignedWorker: cleaningTasks.get(d.id)?.assignedTo ?? null,
+      taskId: cleaningTasks.get(d.id)?.id ?? null,
+      taskStatus: cleaningTasks.get(d.id)?.status ?? null,
+      taskDueAt: cleaningTasks.get(d.id)?.dueAt ?? null,
+      taskCompletedAt: cleaningTasks.get(d.id)?.completedAt ?? null,
+      taskReworkCount: cleaningTasks.get(d.id)?.reworkCount ?? 0,
     }))
+    const cleaningUnassignedDoors = doors.filter(
+      (d) =>
+        d.siteQcStatus === QcItemStatus.PASSED &&
+        d.handoverQcStatus !== QcItemStatus.PASSED &&
+        !cleaningTasks.has(d.id),
+    ).length
 
     return {
       project: {
@@ -2204,6 +2247,7 @@ export class ProjectsService {
         handoverPassedDoors,
         handoverRejectedDoors,
         handoverPendingDoors,
+        cleaningUnassignedDoors,
         readyForCompleteHandover,
       },
       assignedInstallers: project.assignedInstallers,
@@ -2711,6 +2755,7 @@ export class ProjectsService {
    * Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa được QC (PENDING).
    *   - frameDoors: lắp khung (dự án MANUFACTURING)
    *   - siteDoors: thi công khung + kính (dự án INSTALLING)
+   *   - cleaningDoors: vệ sinh bàn giao (dự án INSTALLING / QC_PASSED / HANDING_OVER)
    */
   async getQcWorkerQueue(query: { projectId?: string; workerId?: string }) {
     const tasks = await this.prisma.task.findMany({
@@ -2730,6 +2775,11 @@ export class ProjectsService {
             project: { status: ProjectStatus.INSTALLING },
             door: { siteQcStatus: QcItemStatus.PENDING },
           },
+          {
+            taskType: TaskType.HANDOVER_CLEANING,
+            project: { status: { in: CLEANING_PROJECT_STATUSES } },
+            door: { handoverQcStatus: QcItemStatus.PENDING },
+          },
         ],
       },
       include: {
@@ -2746,12 +2796,18 @@ export class ProjectsService {
         worker: { id: string; fullName: string; phone: string }
         frameDoors: QcWorkerQueueRow[]
         siteDoors: QcWorkerQueueRow[]
+        cleaningDoors: QcWorkerQueueRow[]
       }
     >()
 
     for (const task of tasks) {
       if (!task.door) continue
-      const group = byWorker.get(task.assignedToId) ?? { worker: task.assignedTo, frameDoors: [], siteDoors: [] }
+      const group = byWorker.get(task.assignedToId) ?? {
+        worker: task.assignedTo,
+        frameDoors: [],
+        siteDoors: [],
+        cleaningDoors: [],
+      }
       const row: QcWorkerQueueRow = {
         taskId: task.id,
         doorId: task.door.id,
@@ -2764,6 +2820,7 @@ export class ProjectsService {
         reworkCount: task.reworkCount,
       }
       if (task.taskType === TaskType.FRAME_ASSEMBLY) group.frameDoors.push(row)
+      else if (task.taskType === TaskType.HANDOVER_CLEANING) group.cleaningDoors.push(row)
       else group.siteDoors.push(row)
       byWorker.set(task.assignedToId, group)
     }
@@ -2772,6 +2829,7 @@ export class ProjectsService {
       ...g,
       pendingFrame: g.frameDoors.length,
       pendingSite: g.siteDoors.length,
+      pendingCleaning: g.cleaningDoors.length,
     }))
     return { totalWorkers: workers.length, totalPendingDoors: tasks.length, workers }
   }

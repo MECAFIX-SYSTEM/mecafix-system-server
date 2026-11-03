@@ -103,7 +103,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[QC / CHỦ XƯỞNG] Hàng chờ QC gom theo từng thợ: bộ cửa nào của thợ nào đang chờ kiểm',
     description:
-      'Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa QC (PENDING). frameDoors: lắp khung (dự án MANUFACTURING). siteDoors: thi công khung + kính (dự án INSTALLING). Lọc theo projectId hoặc workerId. Dùng doorId trong từng dòng để gọi POST /projects/{id}/qc/frame-installation/doors/{doorId} hoặc POST /projects/{id}/qc/on-site-installation/doors/{doorId}.',
+      'Chỉ gồm bộ cửa mà thợ đã báo xong (task DONE) và chưa QC (PENDING). frameDoors: lắp khung (dự án MANUFACTURING). siteDoors: thi công khung + kính (dự án INSTALLING). cleaningDoors: vệ sinh bàn giao (dự án INSTALLING / QC_PASSED / HANDING_OVER). Lọc theo projectId hoặc workerId. Dùng doorId trong từng dòng để gọi POST /projects/{id}/qc/frame-installation/doors/{doorId} POST /projects/{id}/qc/on-site-installation/doors/{doorId} hoặc POST /projects/{id}/qc/handover/doors/{doorId}.',
   })
   @ApiQuery({ name: 'projectId', required: false })
   @ApiQuery({ name: 'workerId', required: false })
@@ -681,9 +681,9 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
 2. **Lau kính & Hút bụi**: Kính sạch trong 2 mặt, không dính vệt keo/silicone, hút sạch bụi bẩn rãnh ray trượt.
 3. **Phụ kiện bàn giao**: Đầy đủ phụ kiện (chìa khóa cơ, nắp chụp lỗ vít, hít/chặn cửa).
 
-- **Điều kiện tiên quyết**: Bộ cửa phải có \`siteQcStatus = PASSED\` (đã nghiệm thu lắp đặt xong ở Luồng 4).
+- **Điều kiện tiên quyết**: Bộ cửa phải có \`siteQcStatus = PASSED\` (đã nghiệm thu lắp đặt xong ở Luồng 4), đã được giao thợ vệ sinh (\`POST /door-assignments/projects/{id}/cleaning\`) và thợ đã báo xong (\`POST /door-assignments/tasks/{taskId}/complete-cleaning\`). Bộ đã \`handoverQcStatus = PASSED\` không chấm lại.
 - **isPassed = true**: Cả 3 tiêu chí phải đạt. Bộ cửa chuyển \`handoverQcStatus = PASSED\`. Bắt buộc gửi ảnh minh chứng hoàn thiện.
-- **isPassed = false**: Bắt buộc nhập \`failReason\` và ảnh minh chứng lỗi. Bộ cửa chuyển \`handoverQcStatus = REJECTED\`.
+- **isPassed = false**: Bắt buộc nhập \`failReason\` và ảnh minh chứng lỗi. Bộ cửa chuyển \`handoverQcStatus = REJECTED\`, task vệ sinh về \`REWORK\` để đúng thợ đó làm lại (QC/chủ xưởng có thể giao lại / gia hạn qua API cleaning).
 - Khi 100% các bộ cửa đạt \`handoverQcStatus = PASSED\`, hệ thống tự động thông báo Chủ xưởng để tiến hành chốt hoàn thành bàn giao.
     `,
   })

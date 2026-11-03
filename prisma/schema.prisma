@@ -54,6 +54,7 @@ enum TaskType {
   CUT_ALUMINUM
   FRAME_ASSEMBLY
   ON_SITE_INSTALLATION
+  HANDOVER_CLEANING
 }
 
 enum TaskStatus {
