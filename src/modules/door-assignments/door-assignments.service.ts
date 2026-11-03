@@ -13,9 +13,9 @@ import { PrismaService } from '../../database/prisma.service'
 import { NotificationsService } from '../notifications/notifications.service'
 import { getAssignmentDurationMinutes } from '../projects/assignment-duration.util'
 import { AssignDoorsDto } from './dto/assign-doors.dto'
-import { DOOR_TASK_TYPES, isTaskOverdue } from './door-task.constants'
+import { CLEANING_PROJECT_STATUSES, DOOR_TASK_TYPES, isTaskOverdue } from './door-task.constants'
 
-export type AssignKind = 'FRAME' | 'SITE'
+export type AssignKind = 'FRAME' | 'SITE' | 'CLEANING'
 
 const INSTALLER_ROLE = UserRole.ON_SITE_INSTALLER
 
@@ -26,6 +26,17 @@ const KIND_CONFIG: Record<AssignKind, { taskType: TaskType; statuses: ProjectSta
     statuses: [ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING],
     label: 'thi công (khung + kính) tại công trình',
   },
+  CLEANING: {
+    taskType: TaskType.HANDOVER_CLEANING,
+    statuses: CLEANING_PROJECT_STATUSES,
+    label: 'vệ sinh bàn giao',
+  },
+}
+
+const ASSIGN_AUDIT_ACTION: Record<AssignKind, string> = {
+  FRAME: 'ASSIGN_DOOR_FRAME_ASSEMBLY',
+  SITE: 'ASSIGN_DOOR_SITE_INSTALLATION',
+  CLEANING: 'ASSIGN_DOOR_HANDOVER_CLEANING',
 }
 
 @Injectable()
@@ -83,7 +94,7 @@ export class DoorAssignmentsService {
 
         const doors = await tx.door.findMany({
           where: { projectId, id: { in: doorIds } },
-          select: { id: true, code: true, frameQcStatus: true, siteQcStatus: true },
+          select: { id: true, code: true, frameQcStatus: true, siteQcStatus: true, handoverQcStatus: true },
         })
         if (doors.length !== doorIds.length) throw new BadRequestException('Có bộ cửa không thuộc dự án này.')
         const doorMap = new Map(doors.map((d) => [d.id, d]))
@@ -109,12 +120,22 @@ export class DoorAssignmentsService {
                 `Bộ cửa ${door.code} còn thanh nhôm chưa cắt hoặc chưa QC đạt, chưa giao lắp khung được.`,
               )
             }
-          } else {
+          } else if (kind === 'SITE') {
             if (door.frameQcStatus !== QcItemStatus.PASSED) {
               throw new BadRequestException(`Bộ cửa ${door.code} chưa QC khung đạt, chưa thể giao thi công.`)
             }
             if (door.siteQcStatus === QcItemStatus.PASSED) {
               throw new BadRequestException(`Bộ cửa ${door.code} đã nghiệm thu lắp đặt đạt.`)
+            }
+          } else {
+            // CLEANING: chỉ giao vệ sinh khi bộ cửa đã nghiệm thu lắp đặt đạt và chưa vệ sinh đạt
+            if (door.siteQcStatus !== QcItemStatus.PASSED) {
+              throw new BadRequestException(
+                `Bộ cửa ${door.code} chưa nghiệm thu lắp đặt đạt, chưa thể giao vệ sinh bàn giao.`,
+              )
+            }
+            if (door.handoverQcStatus === QcItemStatus.PASSED) {
+              throw new BadRequestException(`Bộ cửa ${door.code} đã nghiệm thu vệ sinh đạt.`)
             }
           }
         }
@@ -236,14 +257,25 @@ export class DoorAssignmentsService {
 
         await this.syncProjectInstallers(tx, projectId)
 
+        // Giao vệ sinh đầu tiên: dự án đã QC lắp đặt đạt hết thì sang HANDING_OVER
+        let projectStatus: ProjectStatus = project.status
+        if (kind === 'CLEANING' && project.status === ProjectStatus.QC_PASSED) {
+          const moved = await tx.project.updateMany({
+            where: { id: projectId, status: ProjectStatus.QC_PASSED },
+            data: { status: ProjectStatus.HANDING_OVER },
+          })
+          if (moved.count === 1) projectStatus = ProjectStatus.HANDING_OVER
+        }
+
         await tx.auditLog.create({
           data: {
             userId: ownerId,
-            action: kind === 'FRAME' ? 'ASSIGN_DOOR_FRAME_ASSEMBLY' : 'ASSIGN_DOOR_SITE_INSTALLATION',
+            action: ASSIGN_AUDIT_ACTION[kind],
             targetEntity: 'Project',
             targetId: projectId,
             metaData: {
               assignments: assignmentAudit,
+              projectStatus,
             },
           },
         })
@@ -276,7 +308,14 @@ export class DoorAssignmentsService {
       this.prisma.door.findMany({
         where: { projectId },
         orderBy: { code: 'asc' },
-        select: { id: true, code: true, doorType: true, frameQcStatus: true, siteQcStatus: true },
+        select: {
+          id: true,
+          code: true,
+          doorType: true,
+          frameQcStatus: true,
+          siteQcStatus: true,
+          handoverQcStatus: true,
+        },
       }),
       this.prisma.task.findMany({
         where: {
@@ -299,6 +338,7 @@ export class DoorAssignmentsService {
       ...d,
       frameAssembly: pick(d.id, TaskType.FRAME_ASSEMBLY),
       siteInstallation: pick(d.id, TaskType.ON_SITE_INSTALLATION),
+      cleaning: pick(d.id, TaskType.HANDOVER_CLEANING),
     }))
 
     return {
@@ -307,6 +347,10 @@ export class DoorAssignmentsService {
         totalDoors: rows.length,
         frameUnassigned: rows.filter((r) => !r.frameAssembly && r.frameQcStatus !== QcItemStatus.PASSED).length,
         siteUnassigned: rows.filter((r) => !r.siteInstallation).length,
+        // Bộ đã nghiệm thu lắp đặt đạt, chưa vệ sinh đạt và chưa giao ai
+        cleaningUnassigned: rows.filter(
+          (r) => r.siteQcStatus === QcItemStatus.PASSED && r.handoverQcStatus !== QcItemStatus.PASSED && !r.cleaning,
+        ).length,
       },
       doors: rows,
     }
@@ -334,6 +378,7 @@ export class DoorAssignmentsService {
             rawHeight: true,
             frameQcStatus: true,
             siteQcStatus: true,
+            handoverQcStatus: true,
           },
         },
         project: { select: { id: true, code: true, name: true, status: true, clientAddress: true } },
@@ -410,6 +455,71 @@ export class DoorAssignmentsService {
 
       return {
         message: `Đã báo thi công xong bộ cửa ${task.door?.code} (khung + kính), chờ QC nghiệm thu.`,
+        taskId,
+        durationSeconds,
+        isLate,
+      }
+    })
+  }
+
+  // ---------------------------------------------------------------------------
+  // THỢ BÁO ĐÃ VỆ SINH XONG 1 BỘ CỬA, CHỜ QC NGHIỆM THU VỆ SINH
+  // ---------------------------------------------------------------------------
+  async completeCleaningTask(taskId: string, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const task = await tx.task.findUnique({
+        where: { id: taskId },
+        include: {
+          door: { select: { id: true, code: true, siteQcStatus: true, handoverQcStatus: true } },
+          project: { select: { code: true, status: true } },
+        },
+      })
+      if (!task || task.taskType !== TaskType.HANDOVER_CLEANING || !task.doorId) {
+        throw new NotFoundException('Không tìm thấy task vệ sinh bàn giao')
+      }
+      if (task.assignedToId !== userId) throw new ForbiddenException('Task này không được giao cho bạn.')
+      if (task.status !== TaskStatus.IN_PROGRESS) {
+        throw new BadRequestException('Bạn cần bấm bắt đầu task trước khi báo hoàn thành.')
+      }
+      if (!CLEANING_PROJECT_STATUSES.includes(task.project.status)) {
+        throw new BadRequestException(
+          `Chỉ báo hoàn thành vệ sinh khi dự án ở ${CLEANING_PROJECT_STATUSES.join(' / ')} (hiện tại: ${task.project.status}).`,
+        )
+      }
+      if (task.door?.siteQcStatus !== QcItemStatus.PASSED) {
+        throw new BadRequestException(`Bộ cửa ${task.door?.code} chưa nghiệm thu lắp đặt đạt.`)
+      }
+
+      const completedAt = new Date()
+      const durationSeconds = task.startedAt
+        ? Math.max(0, Math.floor((completedAt.getTime() - task.startedAt.getTime()) / 1000))
+        : task.durationSeconds
+
+      const updated = await tx.task.updateMany({
+        where: { id: taskId, assignedToId: userId, status: TaskStatus.IN_PROGRESS },
+        data: { status: TaskStatus.DONE, completedAt, completedQuota: 1, durationSeconds },
+      })
+      if (updated.count !== 1) throw new ConflictException('Task vừa thay đổi, hãy tải lại.')
+
+      // Báo xong (kể cả làm lại sau khi QC trả về): về PENDING chờ QC chấm lại
+      await tx.door.update({
+        where: { id: task.doorId },
+        data: { handoverQcStatus: QcItemStatus.PENDING, handoverQcFailReason: null },
+      })
+
+      const isLate = !!task.dueAt && completedAt > task.dueAt
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'COMPLETE_DOOR_HANDOVER_CLEANING',
+          targetEntity: 'Door',
+          targetId: task.doorId,
+          metaData: { projectId: task.projectId, doorCode: task.door?.code, durationSeconds, isLate },
+        },
+      })
+
+      return {
+        message: `Đã báo vệ sinh xong bộ cửa ${task.door?.code}, chờ QC nghiệm thu vệ sinh.`,
         taskId,
         durationSeconds,
         isLate,
