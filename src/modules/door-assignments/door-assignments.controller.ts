@@ -45,6 +45,21 @@ export class DoorAssignmentsController {
     return this.service.assign(projectId, 'SITE', dto, user.id)
   }
 
+  @Post('projects/:projectId/cleaning')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Giao từng bộ cửa cho thợ lắp đi vệ sinh bàn giao kèm thời hạn',
+    description:
+      'Mỗi phần tử: doorId + installerId và thời hạn bằng durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Tổng thời hạn từ 1 phút đến 720 giờ. Dự án ở INSTALLING, QC_PASSED hoặc HANDING_OVER; bộ cửa phải đã nghiệm thu lắp đặt đạt (siteQcStatus = PASSED) và chưa vệ sinh đạt. Dự án đang QC_PASSED sẽ tự chuyển HANDING_OVER sau lần giao đầu tiên. Giao lại (đổi người / gia hạn) được khi task chưa bắt đầu hoặc đang REWORK (QC trả về). Thợ bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start rồi báo xong qua POST /door-assignments/tasks/{taskId}/complete-cleaning.',
+  })
+  assignCleaning(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: AssignDoorsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.service.assign(projectId, 'CLEANING', dto, user.id)
+  }
+
   @Get('projects/:projectId')
   @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
   @ApiOperation({ summary: '[CHỦ XƯỞNG / QC] Xem từng bộ cửa đang giao cho ai, hạn, trạng thái, quá hạn' })
@@ -69,5 +84,16 @@ export class DoorAssignmentsController {
   })
   completeSite(@Param('taskId', ParseUUIDPipe) taskId: string, @CurrentUser() user: User) {
     return this.service.completeSiteTask(taskId, user.id)
+  }
+
+  @Post('tasks/:taskId/complete-cleaning')
+  @Roles(UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[THỢ LẮP] Báo đã vệ sinh xong bộ cửa, chờ QC nghiệm thu vệ sinh bàn giao',
+    description:
+      'Phải bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start trước. Task chuyển DONE, bộ cửa về handoverQcStatus = PENDING để QC chấm (POST /projects/{id}/qc/handover/doors/{doorId}). Bộ bị QC trả về (task REWORK) thì làm lại rồi báo xong lại bằng chính API này.',
+  })
+  completeCleaning(@Param('taskId', ParseUUIDPipe) taskId: string, @CurrentUser() user: User) {
+    return this.service.completeCleaningTask(taskId, user.id)
   }
 }
