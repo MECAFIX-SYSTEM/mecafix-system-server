@@ -3,7 +3,7 @@ name: Deploy Mecafix Backend
 on:
   push:
     branches:
-      - main # Đổi thành master hoặc nhánh chính của bạn
+      - main # Đổi thành master nếu repo của bạn dùng nhánh chính là master
 
 jobs:
   build-and-push:
@@ -42,19 +42,39 @@ jobs:
       - name: Sync .env and Restart Container
         uses: appleboy/ssh-action@v1.0.3
         env:
-          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: ENV_PRODUCTION
+          envs: DATABASE_URL,JWT_SECRET,MONGODB_URI,S3_ACCESS_KEY_ID,S3_BUCKET_NAME,S3_ENDPOINT,S3_REGION,S3_SECRET_ACCESS_KEY
           script: |
             cd /var/www/mecafix-server
-            # Tự động ghi nội dung từ GitHub Secret ra file .env trên VPS
-            echo "$ENV_PRODUCTION" > .env
+
+            # Tự động xuất các secret thành file .env cho container
+            cat << EOF > .env
+            NODE_ENV=production
+            PORT=3000
+            DATABASE_URL=$DATABASE_URL
+            JWT_SECRET=$JWT_SECRET
+            MONGODB_URI=$MONGODB_URI
+            S3_ACCESS_KEY_ID=$S3_ACCESS_KEY_ID
+            S3_BUCKET_NAME=$S3_BUCKET_NAME
+            S3_ENDPOINT=$S3_ENDPOINT
+            S3_REGION=$S3_REGION
+            S3_SECRET_ACCESS_KEY=$S3_SECRET_ACCESS_KEY
+            EOF
+
             chmod 600 .env
 
-            # Kéo image mới và khởi động lại backend
+            # Kéo image mới và khởi chạy container
             docker compose pull backend
             docker compose up -d backend
             docker image prune -f
