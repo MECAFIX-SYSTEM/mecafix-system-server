@@ -1,0 +1,80 @@
+name: Deploy Mecafix Backend
+
+on:
+  push:
+    branches:
+      - main # Đổi thành master nếu repo của bạn dùng nhánh chính là master
+
+jobs:
+  build-and-push:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/mecafix-server:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/mecafix-server:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync .env and Restart Container
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: DATABASE_URL,JWT_SECRET,MONGODB_URI,S3_ACCESS_KEY_ID,S3_BUCKET_NAME,S3_ENDPOINT,S3_REGION,S3_SECRET_ACCESS_KEY
+          script: |
+            cd /var/www/mecafix-server
+
+            # Tự động xuất các secret thành file .env cho container
+            cat << EOF > .env
+            NODE_ENV=production
+            PORT=3000
+            DATABASE_URL=$DATABASE_URL
+            JWT_SECRET=$JWT_SECRET
+            MONGODB_URI=$MONGODB_URI
+            S3_ACCESS_KEY_ID=$S3_ACCESS_KEY_ID
+            S3_BUCKET_NAME=$S3_BUCKET_NAME
+            S3_ENDPOINT=$S3_ENDPOINT
+            S3_REGION=$S3_REGION
+            S3_SECRET_ACCESS_KEY=$S3_SECRET_ACCESS_KEY
+            EOF
+
+            chmod 600 .env
+
+            # Kéo image mới và khởi chạy container
+            docker compose pull backend
+            docker compose up -d backend
+            docker image prune -f
