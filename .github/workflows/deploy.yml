@@ -59,6 +59,7 @@ jobs:
           script: |
             cd /var/www/mecafix-server
 
+            # Tự động ghi giá trị secrets vào file .env
             cat << EOF > .env
             NODE_ENV=production
             PORT=3000
@@ -72,8 +73,10 @@ jobs:
             S3_SECRET_ACCESS_KEY=$S3_SECRET_ACCESS_KEY
             EOF
 
+            # Khóa file: chỉ user sở hữu có quyền đọc/ghi
             chmod 600 .env
 
+            # Cập nhật và khởi động container
             docker compose pull backend
             docker compose up -d backend
             docker image prune -f
