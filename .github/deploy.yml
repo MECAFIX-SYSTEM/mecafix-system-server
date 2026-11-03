@@ -3,7 +3,8 @@ name: Deploy Mecafix Backend
 on:
   push:
     branches:
-      - main # Đổi thành master nếu repo của bạn dùng nhánh chính là master
+      - main
+  workflow_dispatch:
 
 jobs:
   build-and-push:
@@ -58,7 +59,6 @@ jobs:
           script: |
             cd /var/www/mecafix-server
 
-            # Tự động xuất các secret thành file .env cho container
             cat << EOF > .env
             NODE_ENV=production
             PORT=3000
@@ -74,7 +74,6 @@ jobs:
 
             chmod 600 .env
 
-            # Kéo image mới và khởi chạy container
             docker compose pull backend
             docker compose up -d backend
             docker image prune -f
