@@ -2733,11 +2733,19 @@ export class ProjectsService {
         where: {
           projectId: id,
           stage: {
-            in: [QcStage.CUTTING_INSPECTION, QcStage.FRAME_INSTALLATION_INSPECTION, QcStage.GLASS_INSPECTION],
+            in: [
+              QcStage.SURVEY_INSPECTION,
+              QcStage.MATERIAL_INSPECTION,
+              QcStage.CUTTING_INSPECTION,
+              QcStage.FRAME_INSTALLATION_INSPECTION,
+              QcStage.GLASS_INSPECTION,
+              QcStage.FINAL_HANDOVER,
+            ],
           },
         },
         include: {
           inspector: { select: { id: true, fullName: true, phone: true } },
+          door: { select: { id: true, code: true, doorType: true } },
         },
         orderBy: { createdAt: 'desc' },
       }),
@@ -2748,6 +2756,94 @@ export class ProjectsService {
     ])
 
     return { project, glassOrder, qcTickets: await this.withWorkers(qcTickets) }
+  }
+
+  /** Đếm đạt / lỗi của danh sách biên bản QC (dùng cho các API history theo công đoạn) */
+  private summarizeQcTickets(tickets: { isPassed: boolean }[]) {
+    const passedTickets = tickets.filter((t) => t.isPassed).length
+    return {
+      totalTickets: tickets.length,
+      passedTickets,
+      failedTickets: tickets.length - passedTickets,
+    }
+  }
+
+  /**
+   * [Luồng 1] Lịch sử biên bản QC số đo của các bộ cửa do thợ đo khảo sát (QcStage: SURVEY_INSPECTION).
+   * Kèm thợ đo được phân công, trạng thái QC số đo hiện tại của từng bộ cửa.
+   */
+  async getSurveyQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedTo: { select: { id: true, fullName: true, phone: true, role: true } },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const [doors, qcTickets] = await Promise.all([
+      this.prisma.door.findMany({
+        where: { projectId: id },
+        orderBy: { code: 'asc' },
+        select: { id: true, code: true, doorType: true, surveyQcStatus: true },
+      }),
+      this.prisma.qcTicket.findMany({
+        where: { projectId: id, stage: QcStage.SURVEY_INSPECTION },
+        include: {
+          door: { select: { id: true, code: true, doorType: true, rawWidth: true, rawHeight: true } },
+          inspector: { select: { id: true, fullName: true, phone: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ])
+
+    return {
+      project: { id: project.id, code: project.code, status: project.status },
+      assignedSurveyor: project.assignedTo,
+      ...this.summarizeQcTickets(qcTickets),
+      doors,
+      qcTickets: await this.withWorkers(qcTickets),
+    }
+  }
+
+  /**
+   * Lịch sử biên bản QC kiểm tra cây nhôm của thợ cắt trước khi cắt (QcStage: MATERIAL_INSPECTION).
+   * Biên bản loại này không gắn doorId; checkItems chứa ruleId, profileCode, trimMm, fabricatorNote
+   * (hoặc bulkPassedRuleIds khi duyệt đạt hàng loạt).
+   */
+  async getMaterialQcHistory(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        assignedFabricator: { select: { id: true, fullName: true, phone: true, role: true } },
+      },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const qcTickets = await this.prisma.qcTicket.findMany({
+      where: { projectId: id, stage: QcStage.MATERIAL_INSPECTION },
+      include: {
+        inspector: { select: { id: true, fullName: true, phone: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return {
+      project: { id: project.id, code: project.code, status: project.status },
+      assignedFabricator: project.assignedFabricator,
+      ...this.summarizeQcTickets(qcTickets),
+      qcTickets: await this.withWorkers(qcTickets),
+    }
   }
 
   /**
