@@ -575,14 +575,45 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
   @Get(':id/qc/production-history')
   @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[QC / CHỦ XƯỞNG] Xem lịch sử QC sản xuất và kính',
+    summary:
+      '[QC / CHỦ XƯỞNG] Xem lịch sử toàn bộ biên bản QC của dự án (đo, kiểm tra nhôm, cắt, khung, kính, vệ sinh)',
     description:
-      'Trả các biên bản QC cắt (từng thanh, hàng loạt, cấp project), QC khung (từng bộ cửa), QC kính theo thời gian giảm dần, gồm lý do lỗi, hạng mục kiểm tra, object key ảnh minh chứng và người kiểm tra. Biên bản có cutItemId là QC từng thanh; có doorId là QC theo bộ cửa. Để xem ảnh trong bucket private, gọi GET /projects/{id}/qc/evidence-url?key={objectKey} để nhận URL có thời hạn.',
+      'Trả các biên bản QC số đo (SURVEY_INSPECTION), kiểm tra cây nhôm (MATERIAL_INSPECTION), cắt (từng thanh, hàng loạt, cấp project), QC khung (từng bộ cửa), QC kính và vệ sinh bàn giao (FINAL_HANDOVER) theo thời gian giảm dần, gồm lý do lỗi, hạng mục kiểm tra, object key ảnh minh chứng, người kiểm tra và bộ cửa (door) nếu có. Phân biệt công đoạn bằng field stage. Biên bản có cutItemId là QC từng thanh; có doorId là QC theo bộ cửa; MATERIAL_INSPECTION không có doorId. Để xem ảnh trong bucket private, gọi GET /projects/{id}/qc/evidence-url?key={objectKey} để nhận URL có thời hạn.',
   })
   @ApiResponse({ status: 200, description: 'Lịch sử QC sản xuất và trạng thái đơn kính' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy project' })
   async getProductionQcHistory(@Param('id') id: string) {
     return this.projectsService.getProductionQcHistory(id)
+  }
+
+  @ApiTags('Luồng 1: Khảo sát & QC số đo')
+  @Get(':id/qc/survey-history')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Xem lịch sử biên bản QC số đo của thợ đo',
+    description:
+      'Trả các biên bản QC số đo (QcTicket stage SURVEY_INSPECTION) theo thời gian giảm dần: bộ cửa, người QC, kết quả đạt / lỗi, lý do lỗi, checkItems (checklist và số đo tại thời điểm QC), object key ảnh minh chứng. Kèm thợ đo được phân công (assignedSurveyor), trạng thái QC số đo hiện tại từng bộ cửa (doors[].surveyQcStatus) và tổng hợp totalTickets / passedTickets / failedTickets. Xem ảnh bằng GET /projects/{id}/qc/evidence-url?key={objectKey}.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Lịch sử biên bản QC số đo' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy công trình' })
+  async getSurveyQcHistory(@Param('id') id: string) {
+    return this.projectsService.getSurveyQcHistory(id)
+  }
+
+  @ApiTags('Luồng 3: Sản xuất & QC')
+  @Get(':id/qc/material-history')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Xem lịch sử biên bản QC kiểm tra cây nhôm của thợ cắt',
+    description:
+      'Trả các biên bản QC kiểm tra cây nhôm trước khi cắt (QcTicket stage MATERIAL_INSPECTION) theo thời gian giảm dần: người QC, kết quả đạt / lỗi, lý do lỗi, object key ảnh minh chứng. checkItems gồm ruleId, profileCode, trimMm, fabricatorNote (duyệt từng loại cây) hoặc bulkPassedRuleIds, profiles, count (duyệt đạt hàng loạt). Biên bản loại này không có doorId. Kèm thợ cắt được giao (assignedFabricator) và tổng hợp totalTickets / passedTickets / failedTickets.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Lịch sử biên bản QC kiểm tra cây nhôm' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy công trình' })
+  async getMaterialQcHistory(@Param('id') id: string) {
+    return this.projectsService.getMaterialQcHistory(id)
   }
 
   // =========================================================================
