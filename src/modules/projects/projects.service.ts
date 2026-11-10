@@ -14,6 +14,7 @@ import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
+import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
@@ -440,7 +441,9 @@ export class ProjectsService {
         const { doors, ...projectData } = project
         const totalAreaM2 = calculateProjectAreaM2(doors)
         const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-        const totalQuoted = calculateProjectQuoted(doors, unitPricePerM2)
+        const calculatedTotalQuoted = calculateProjectQuoted(doors, unitPricePerM2)
+        const storedTotalQuoted = Number(project.totalQuoted)
+        const totalQuoted = storedTotalQuoted > 0 ? storedTotalQuoted : calculatedTotalQuoted
         const status = project.status
 
         const needsQuoteSync = project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED
@@ -448,7 +451,7 @@ export class ProjectsService {
           needsQuoteSync &&
           (status !== project.status ||
             Number(project.totalAreaM2) !== totalAreaM2 ||
-            Number(project.totalQuoted) !== totalQuoted)
+            (storedTotalQuoted === 0 && calculatedTotalQuoted > 0))
         ) {
           await this.prisma.project.update({
             where: { id: project.id },
@@ -616,10 +619,10 @@ export class ProjectsService {
             task.status !== TaskStatus.DONE,
         })),
         totalAreaM2: calculateProjectAreaM2(doors),
-        totalQuoted: calculateProjectQuoted(
-          project.doors,
-          Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
-        ),
+        totalQuoted:
+          Number(project.totalQuoted) > 0
+            ? Number(project.totalQuoted)
+            : calculateProjectQuoted(project.doors, Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65),
         surveyProgress: {
           totalDoors: doors.length,
           measuredDoors,
@@ -816,19 +819,21 @@ export class ProjectsService {
     const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
     const status = project.status
     const totalAreaM2 = calculateProjectAreaM2(project.doors)
-    const totalProjectPrice = calculateProjectQuoted(project.doors, unitPricePerM2)
+    const calculatedTotalProjectPrice = calculateProjectQuoted(project.doors, unitPricePerM2)
+    const storedTotalQuoted = Number(project.totalQuoted)
+    const effectiveTotalQuoted = storedTotalQuoted > 0 ? storedTotalQuoted : calculatedTotalProjectPrice
     if (
       (project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED) &&
       (status !== project.status ||
         Number(project.totalAreaM2) !== totalAreaM2 ||
-        Number(project.totalQuoted) !== totalProjectPrice)
+        (storedTotalQuoted === 0 && calculatedTotalProjectPrice > 0))
     ) {
       await this.prisma.project.update({
         where: { id: project.id },
         data: {
           status,
           totalAreaM2: new Decimal(totalAreaM2),
-          totalQuoted: new Decimal(totalProjectPrice),
+          totalQuoted: new Decimal(effectiveTotalQuoted),
         },
       })
     }
@@ -904,8 +909,8 @@ export class ProjectsService {
       updatedAt: project.updatedAt,
       doors,
       totalAreaM2,
-      totalQuoted: totalProjectPrice,
-      totalProjectPrice: doors.reduce((total, door) => total + door.totalDoorPrice, 0),
+      totalQuoted: effectiveTotalQuoted,
+      totalProjectPrice: effectiveTotalQuoted,
     }
   }
 
@@ -1251,6 +1256,113 @@ export class ProjectsService {
 
       return {
         message: 'Đã cập nhật đơn giá và tính lại báo giá cho dự án',
+        project: {
+          ...updatedProject,
+          unitPricePerM2: Number(updatedProject.unitPricePerM2),
+          totalAreaM2: Number(updatedProject.totalAreaM2),
+          totalQuoted: Number(updatedProject.totalQuoted),
+        },
+      }
+    })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Điều chỉnh tổng giá tiền (totalQuoted) cuối cùng cho dự án sau khi đã chạy giá.
+   */
+  async updateTotalPrice(id: string, dto: UpdateProjectTotalPriceDto, shopOwnerId: string) {
+    const rawTotalQuoted = dto.totalPrice ?? dto.totalQuoted
+    if (
+      rawTotalQuoted === undefined ||
+      rawTotalQuoted === null ||
+      Number.isNaN(Number(rawTotalQuoted)) ||
+      Number(rawTotalQuoted) <= 0
+    ) {
+      throw new BadRequestException('Vui lòng cung cấp totalPrice hoặc totalQuoted hợp lệ lớn hơn 0.')
+    }
+    const newTotalQuoted = Number(rawTotalQuoted)
+
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          status: true,
+          unitPricePerM2: true,
+          totalQuoted: true,
+          doors: {
+            select: {
+              rawWidth: true,
+              rawHeight: true,
+              componentMeasurements: true,
+              quantity: true,
+              surveyQcStatus: true,
+              variantRule: {
+                select: {
+                  requiresMullionDimension: true,
+                  components: true,
+                },
+              },
+            },
+          },
+        },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException(
+          'Chỉ được điều chỉnh tổng giá tiền sau khi toàn bộ bộ cửa đã khảo sát và dự án ở trạng thái QUOTED.',
+        )
+      }
+
+      if (project.doors.length === 0 || project.doors.some((door) => door.surveyQcStatus !== SurveyQcStatus.APPROVED)) {
+        throw new BadRequestException('Không thể chốt tổng giá tiền khi còn bộ cửa chưa được QC số đo duyệt đạt.')
+      }
+
+      const totalAreaM2 = calculateProjectAreaM2(project.doors)
+      const oldTotalQuoted = Number(project.totalQuoted)
+      const oldUnitPricePerM2 = Number(project.unitPricePerM2)
+
+      // Tự động tính lại đơn giá m² và làm tròn lên (Math.ceil) theo yêu cầu
+      const newUnitPricePerM2 = totalAreaM2 > 0 ? Math.ceil(newTotalQuoted / totalAreaM2) : oldUnitPricePerM2
+
+      const updatedProject = await tx.project.update({
+        where: { id },
+        data: {
+          unitPricePerM2: new Decimal(newUnitPricePerM2),
+          totalAreaM2: new Decimal(totalAreaM2),
+          totalQuoted: new Decimal(newTotalQuoted),
+        },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          unitPricePerM2: true,
+          totalAreaM2: true,
+          totalQuoted: true,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'UPDATE_PROJECT_TOTAL_PRICE',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            oldTotalQuoted,
+            newTotalQuoted,
+            oldUnitPricePerM2,
+            newUnitPricePerM2,
+            totalAreaM2,
+          },
+        },
+      })
+
+      return {
+        message: 'Đã cập nhật tổng giá tiền báo giá cho dự án',
         project: {
           ...updatedProject,
           unitPricePerM2: Number(updatedProject.unitPricePerM2),
