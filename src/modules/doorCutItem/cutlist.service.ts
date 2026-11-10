@@ -44,6 +44,7 @@ import { BulkQcInspectTrimDto, QcInspectTrimDto } from './dto/qc-inspect-trim.dt
 import { PrismaService } from '../../database/prisma.service'
 import { CutPieceInput, DEFAULT_KERF_MM, optimizeCutting } from '../../common/utils/cutting-optimizer'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
+import { BulkAdjustTrimDto } from './dto/bulk-adjust-trim.dto'
 import { UpdateCutSettingsDto } from './dto/update-cut-settings.dto'
 import { QcCutItemDto } from './dto/qc-cut-item.dto'
 import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
@@ -802,6 +803,122 @@ export class CutListService {
       })
 
       return this.toPreviewDetail(plan, meta)
+    }, LONG_TX_OPTIONS)
+  }
+
+  /** Thợ cắt kiểm tra NHIỀU loại cây trong 1 lần gọi (cây tốt gửi trimMm = 0). Tất cả hoặc không có gì. */
+  async bulkAdjustTrim(projectId: string, dto: BulkAdjustTrimDto, userId: string) {
+    const ruleIds = dto.items.map((i) => i.ruleId)
+    if (new Set(ruleIds).size !== ruleIds.length) {
+      throw new BadRequestException('ruleId bị trùng trong danh sách gửi lên.')
+    }
+
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { status: true, assignedFabricatorId: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy dự án')
+    if (project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở QUOTED')
+    }
+    if (project.assignedFabricatorId !== userId) {
+      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
+    }
+    await this.assertFabricatorTaskStarted(projectId, userId)
+
+    return this.bulkAdjustTrimBeforeConfirm(projectId, dto, userId)
+  }
+
+  private async bulkAdjustTrimBeforeConfirm(projectId: string, dto: BulkAdjustTrimDto, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
+      if (current?.status !== ProjectStatus.QUOTED) {
+        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
+      }
+
+      // Chạy thử toàn bộ số trim mới; có thanh dài hơn cây khả dụng thì buildPreview ném 400 và không lưu gì
+      const overrides = new Map<string, number>(dto.items.map((i) => [i.ruleId, i.trimMm]))
+      const { plans, list } = await this.buildPreview(projectId, tx, overrides)
+
+      const planByRule = new Map(plans.map((p) => [p.ruleId, p]))
+      const unknown = dto.items.filter((i) => !planByRule.has(i.ruleId))
+      if (unknown.length > 0) {
+        throw new NotFoundException(
+          `Các loại cây sau không nằm trong danh sách cây cần cắt của dự án: ${unknown
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .map((i) => i.ruleId)
+            .join(', ')}`,
+        )
+      }
+
+      const beforeRows = await tx.projectProfileTrim.findMany({
+        where: { projectId, ruleId: { in: dto.items.map((i) => i.ruleId) } },
+        select: { ruleId: true, trimMm: true },
+      })
+      const beforeMap = new Map(beforeRows.map((r) => [r.ruleId, Number(r.trimMm)]))
+
+      const now = new Date()
+      for (const item of dto.items) {
+        const profileCode = planByRule.get(item.ruleId)?.profileCode ?? item.ruleId
+        await tx.projectProfileTrim.upsert({
+          where: { projectId_ruleId: { projectId, ruleId: item.ruleId } },
+          create: {
+            projectId,
+            ruleId: item.ruleId,
+            profileCode,
+            trimMm: item.trimMm,
+            note: item.note ?? null,
+            inspectorId: userId,
+            isInspected: true,
+            inspectedAt: now,
+          },
+          update: {
+            profileCode,
+            trimMm: item.trimMm,
+            note: item.note ?? null,
+            inspectorId: userId,
+            isInspected: true,
+            inspectedAt: now,
+            // Kiểm lại thì kết quả QC cũ mất hiệu lực (giữ qcCheckedAt để nhận ra needsReQc)
+            qcStatus: QcItemStatus.PENDING,
+            qcFailReason: null,
+          },
+        })
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'BULK_INSPECT_ALUMINUM_TRIM',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: {
+            count: dto.items.length,
+            items: dto.items.map((i) => ({
+              ruleId: i.ruleId,
+              profileCode: planByRule.get(i.ruleId)?.profileCode ?? i.ruleId,
+              trimMmBefore: beforeMap.get(i.ruleId) ?? 0,
+              trimMmAfter: i.trimMm,
+              note: i.note ?? null,
+            })),
+          },
+        },
+      })
+
+      const updatedIds = new Set(dto.items.map((i) => i.ruleId))
+      const inspectedCount = list.filter((r) => r.isTrimInspected).length
+      return {
+        message: `Đã kiểm tra ${dto.items.length} loại cây`,
+        updatedProfiles: dto.items.length,
+        summary: {
+          totalProfileTypes: list.length,
+          inspectedProfileTypes: inspectedCount,
+          pendingProfileTypes: list.length - inspectedCount,
+          allInspected: list.length > 0 && inspectedCount === list.length,
+        },
+        // Bản xem trước mới của các loại cây vừa cập nhật (số cây cần lấy có thể đã thay đổi)
+        profiles: list.filter((r) => updatedIds.has(r.ruleId)),
+      }
     }, LONG_TX_OPTIONS)
   }
 
