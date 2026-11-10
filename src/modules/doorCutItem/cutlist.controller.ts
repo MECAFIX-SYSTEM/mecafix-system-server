@@ -5,6 +5,7 @@
  *
  * QUOTED:
  *   PATCH :ruleId/trim            Thợ cắt kiểm cây, nhập phần hỏng       (WORKSHOP_FABRICATOR)
+ *   POST  inspection/bulk-trim    Thợ cắt kiểm tra NHIỀU loại cây         (WORKSHOP_FABRICATOR)
  *   PATCH :ruleId/settings        Chủ xưởng chỉnh lưỡi cưa / số dư        (SHOP_OWNER)
  *   POST  reset-settings          Reset về mặc định                       (SHOP_OWNER)
  *   GET   inspection              Tình trạng kiểm tra cây nhôm            (SHOP_OWNER, WORKSHOP_FABRICATOR, QC_INSPECTOR)
@@ -40,6 +41,7 @@ import {
 import { User, UserRole } from '@prisma/client'
 import { CutListService } from './cutlist.service'
 import { AdjustTrimDto } from './dto/adjust-trim.dto'
+import { BulkAdjustTrimDto } from './dto/bulk-adjust-trim.dto'
 import { MarkCutItemCompleteDto } from './dto/mark-cut-item-complete.dto'
 import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
 import { QcCutItemDto } from './dto/qc-cut-item.dto'
@@ -854,6 +856,78 @@ Mỗi loại cây có:
     @CurrentUser() user: User,
   ) {
     return this.cutListService.bulkQcInspectTrimPass(projectId, dto, user.id)
+  }
+
+  // -------------------------------------------------------------------------
+  // POST /projects/:projectId/cut-list/inspection/bulk-trim  -  Thợ cắt kiểm tra hàng loạt
+  // -------------------------------------------------------------------------
+  @Post('inspection/bulk-trim')
+  @Roles(UserRole.WORKSHOP_FABRICATOR)
+  @ApiOperation({
+    summary: '[THỢ CẮT] Kiểm tra NHIỀU loại cây nhôm trong 1 lần gọi (nhập phần hỏng / xác nhận cây tốt)',
+    description: `
+Giống \`PATCH /cut-list/{ruleId}/trim\` nhưng gửi cả danh sách (tối đa 100 loại cây). Chỉ dùng khi dự án \`QUOTED\`,
+thợ cắt được giao dự án và đã bấm bắt đầu task cắt nhôm.
+
+- Mỗi phần tử: \`ruleId\`, \`trimMm\` (0 đến 500), \`note\` (tùy chọn). **Cây tốt gửi \`trimMm = 0\`** để được ghi là đã kiểm tra.
+- \`ruleId\` không được trùng nhau trong 1 lần gửi.
+- **Tất cả hoặc không có gì**: có \`ruleId\` không thuộc dự án, hoặc sau khi trừ phần hỏng có thanh dài hơn cây khả dụng thì trả lỗi và không lưu loại cây nào.
+- Loại cây được kiểm tra lại thì kết quả QC cũ mất hiệu lực (\`qcStatus\` về \`PENDING\`), QC phải duyệt lại.
+- Ghi 1 AuditLog tổng (\`BULK_INSPECT_ALUMINUM_TRIM\`).
+
+### Response 201
+\`{ success: true, data: { message, updatedProfiles, summary, profiles } }\`
+- \`summary.allInspected = true\` khi mọi loại cây của dự án đã được kiểm tra.
+- \`profiles\`: bản xem trước mới của các loại cây vừa gửi (\`totalStockBars\`, \`wastePercentage\` đã tính lại).
+    `,
+  })
+  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
+  @ApiBody({
+    type: BulkAdjustTrimDto,
+    examples: {
+      'Kiểm tra nhiều cây (1 cây hỏng, các cây còn lại tốt)': {
+        value: {
+          items: [
+            { ruleId: SAMPLE_RULE_ID, trimMm: 50, note: 'Đầu cây bị móp khi vận chuyển' },
+            { ruleId: 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d', trimMm: 0 },
+            { ruleId: 'a1b2c3d4-0003-7a8b-9c0d-1e2f3a4b5c6d', trimMm: 0 },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã kiểm tra hàng loạt',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          message: 'Đã kiểm tra 3 loại cây',
+          updatedProfiles: 3,
+          summary: { totalProfileTypes: 5, inspectedProfileTypes: 3, pendingProfileTypes: 2, allInspected: false },
+          profiles: SAMPLE_LIST.slice(0, 3),
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Dự án không ở QUOTED, chưa bắt đầu task cắt nhôm, ruleId trùng, trimMm ngoài 0-500 hoặc có thanh dài hơn cây khả dụng',
+  })
+  @ApiForbiddenResponse({
+    description: 'Không phải WORKSHOP_FABRICATOR hoặc không được giao dự án này',
+    schema: errorSchema(403, NOT_ASSIGNED_MESSAGE, `${BASE_PATH}/inspection/bulk-trim`),
+  })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy dự án hoặc có loại cây không thuộc dự án' })
+  @ApiResponse({ status: 409, description: 'Dự án vừa được chủ xưởng chốt sản xuất' })
+  bulkAdjustTrim(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: BulkAdjustTrimDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.cutListService.bulkAdjustTrim(projectId, dto, user.id)
   }
 
   // -------------------------------------------------------------------------
