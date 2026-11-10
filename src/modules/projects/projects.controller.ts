@@ -6,6 +6,7 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
+import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
@@ -804,6 +805,35 @@ Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá 
   @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
   async updateUnitPrice(@Param('id') id: string, @Body() dto: UpdateProjectUnitPriceDto, @CurrentUser() user: User) {
     return this.projectsService.updateUnitPrice(id, dto, user.id)
+  }
+
+  @Patch(':id/total-price')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Điều chỉnh tổng giá tiền báo giá (totalQuoted) cuối cùng cho dự án',
+    description: `
+Chỉ dùng sau khi toàn bộ bộ cửa đã được đo và dự án ở trạng thái \`QUOTED\`, trước khi duyệt kỹ thuật/sản xuất.
+
+Cho phép chủ xưởng điều chỉnh trực tiếp tổng giá tiền báo giá cuối cùng của công trình (ví dụ: làm tròn tiền, chiết khấu hoặc thỏa thuận giá trọn gói với khách hàng). Mọi lần thay đổi được ghi audit log.
+
+Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
+    `,
+  })
+  @ApiBody({
+    type: UpdateProjectTotalPriceDto,
+    examples: {
+      'Chốt tổng tiền 5.700.000 đ': {
+        value: { totalPrice: 5700000 },
+      },
+      'Hoặc truyền qua trường totalQuoted': {
+        value: { totalQuoted: 5700000 },
+      },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Đã cập nhật tổng giá tiền báo giá cho dự án' })
+  @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
+  async updateTotalPrice(@Param('id') id: string, @Body() dto: UpdateProjectTotalPriceDto, @CurrentUser() user: User) {
+    return this.projectsService.updateTotalPrice(id, dto, user.id)
   }
 
   @Patch(':id/status')
