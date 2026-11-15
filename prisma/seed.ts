@@ -4,12 +4,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import 'dotenv/config'
-import { PrismaClient, UserRole } from '@prisma/client'
+import { PrismaClient, UserRole, AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
 
-const allVariantRules = require('./allVariantRules-cuoicung.json')
+const allVariantRules = require('./allVariantRules-prod.json')
+const profileProductionRules = require('./alu-profile.json')
 
 // Khởi tạo connection pool với DATABASE_URL
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
@@ -50,6 +51,11 @@ async function main() {
     {
       phone: '0905556666',
       fullName: 'Hoàng Thợ Lắp Đặt',
+      role: UserRole.ON_SITE_INSTALLER,
+    },
+    {
+      phone: '0907778888',
+      fullName: 'Dương Thợ Lắp Đặt',
       role: UserRole.ON_SITE_INSTALLER,
     },
   ]
@@ -112,6 +118,35 @@ async function main() {
   }
 
   console.log(`✅ Đã nạp thành công toàn bộ ${allVariantRules.length} quy tắc biến thể cửa (DoorVariantRule)!`)
+
+  // -------------------------------------------------------------------------
+  // 4. MASTER DATA: QUY TẮC CÂY NHÔM SẢN XUẤT (PROFILE PRODUCTION RULES)
+  // -------------------------------------------------------------------------
+  for (const p of profileProductionRules) {
+    const profileData = {
+      system: (p.system as AluminumSystem) ?? AluminumSystem.XINGFA_65,
+      customSystemName: p.customSystemName ?? null,
+      profileName: p.profileName,
+      standardLengthMm: p.standardLengthMm ?? 5800.0,
+      doorType: p.doorType as DoorType,
+      role: p.role as ProfileRole,
+      supportedSwing: p.supportedSwing as SupportedSwing,
+      pieceAllowanceMm: p.pieceAllowanceMm ?? 0,
+      verticalQty: p.verticalQty ?? 2,
+      horizontalQty: p.horizontalQty ?? 2,
+    }
+
+    await prisma.profileProductionRule.upsert({
+      where: { profileCode: p.profileCode },
+      update: profileData,
+      create: {
+        profileCode: p.profileCode,
+        ...profileData,
+      },
+    })
+  }
+
+  console.log(`✅ Đã nạp thành công toàn bộ ${profileProductionRules.length} quy tắc cây nhôm (ProfileProductionRule)!`)
 }
 
 main()

@@ -1,0 +1,93 @@
+[
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3328",
+    "profileName": "Khung bao cửa đi",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_DOOR",
+    "role": "FRAME",
+    "supportedSwing": "NONE",
+    "pieceAllowanceMm": 700,
+    "verticalQty": 2,
+    "horizontalQty": 1
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3303",
+    "profileName": "Cây cánh mở ra ngoài của cửa đi",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_DOOR",
+    "role": "SASH",
+    "supportedSwing": "OUT",
+    "pieceAllowanceMm": 700,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3332",
+    "profileName": "Cây cánh mở trong của cửa đi",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_DOOR",
+    "role": "SASH",
+    "supportedSwing": "IN",
+    "pieceAllowanceMm": 700,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3318",
+    "profileName": "Khung bao cửa sổ",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_WINDOW",
+    "role": "FRAME",
+    "supportedSwing": "NONE",
+    "pieceAllowanceMm": 500,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3310",
+    "profileName": "Cây cánh mở trong của cửa sổ",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_WINDOW",
+    "role": "SASH",
+    "supportedSwing": "IN",
+    "pieceAllowanceMm": 500,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3322",
+    "profileName": "Cây cánh mở ra ngoài của cửa sổ",
+    "standardLengthMm": 5800,
+    "doorType": "CASEMENT_WINDOW",
+    "role": "SASH",
+    "supportedSwing": "OUT",
+    "pieceAllowanceMm": 500,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  },
+  {
+    "system": "XINGFA_65",
+    "customSystemName": null,
+    "profileCode": "C3209",
+    "profileName": "Khung bao ô fix",
+    "standardLengthMm": 5800,
+    "doorType": "FIXED_WINDOW",
+    "role": "FRAME",
+    "supportedSwing": "NONE",
+    "pieceAllowanceMm": 500,
+    "verticalQty": 2,
+    "horizontalQty": 2
+  }
+]
