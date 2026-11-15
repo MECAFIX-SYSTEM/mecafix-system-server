@@ -52,6 +52,11 @@ async function main() {
       fullName: 'Hoàng Thợ Lắp Đặt',
       role: UserRole.ON_SITE_INSTALLER,
     },
+    {
+      phone: '0908889999',
+      fullName: 'Dương Thợ Lắp Đặt',
+      role: UserRole.ON_SITE_INSTALLER,
+    },
   ]
 
   for (const user of seedUsers) {
