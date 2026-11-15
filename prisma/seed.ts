@@ -9,7 +9,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
 
-const allVariantRules = require('./allVariantRules-cuoicung.json')
+const allVariantRules = require('./allVariantRules-prod.json')
 
 // Khởi tạo connection pool với DATABASE_URL
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
