@@ -6,18 +6,27 @@ import { CuttingBar, CuttingCut, Item, OptimizeResult } from './types'
 interface BuildArgs {
   bars: Item[][]
   stockLength: number
-  /** Chiều dài khả dụng = stockLength - trimMm */
-  capacity: number
-  trimMm: number
+  /** Phần méo của từng cây, thẳng hàng với `bars` */
+  trims: number[]
   /** Số dư mong muốn. 0 = Option 1 (mọi đoạn dư là hao phí) */
   allowance: number
+  /**
+   * true: sắp cây lấp đầy nhất lên đầu (các cây giống hệt nhau nên đánh số lại được).
+   * false: giữ nguyên thứ tự, barIndex = số cây vật lý (khi mỗi cây méo khác nhau).
+   */
+  sortByFill: boolean
 }
 
-export function buildResult({ bars: rawBars, stockLength, capacity, trimMm, allowance }: BuildArgs): OptimizeResult {
-  // Cây lấp đầy nhất lên đầu (barIndex = 1)
-  const bars = [...rawBars].sort((a, b) => sumSize(b) - sumSize(a))
+export function buildResult({ bars: rawBars, stockLength, trims, allowance, sortByFill }: BuildArgs): OptimizeResult {
+  const paired = rawBars.map((bar, i) => ({ bar, trimMm: trims[i] ?? 0 }))
+  if (sortByFill) paired.sort((a, b) => sumSize(b.bar) - sumSize(a.bar))
 
-  const cuttingPatterns: CuttingBar[] = bars.map((bar, index) => {
+  // L?U ? (l?i 3): khi sortByFill=true (c?c c?y m?o gi?ng nhau), paired ?? s?p l?i theo ?? ??y,
+  // n?n barIndex = th? t? c?t (1 = ??y nh?t), KH?NG ph?i c?y v?t l?.
+  // Khi sortByFill=false (c?c c?y m?o kh?c nhau), th? t? gi? nguy?n n?n barIndex = c?y v?t l?.
+  // ?? tra trimMm/tr?ng th?i QC ??ng c?y v?t l?, ??c t? barStates (BarInspection[]) thay v? cuttingPatterns.
+  const cuttingPatterns: CuttingBar[] = paired.map(({ bar, trimMm }, index) => {
+    const capacity = stockLength - trimMm
     const cuts = [...bar]
       .sort((a, b) => b.length - a.length)
       .map((item): CuttingCut => ({

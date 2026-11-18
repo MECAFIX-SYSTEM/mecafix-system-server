@@ -16,8 +16,10 @@ export interface CutPieceInput {
 export interface OptimizeOptions {
   /** Bề dày lưỡi cưa (mm). Mặc định DEFAULT_KERF_MM */
   kerfMm?: number
-  /** Phần méo bỏ ở đầu cây (mm). Mặc định 0 */
+  /** Phần méo mặc định bỏ ở đầu mỗi cây (mm), dùng cho cây không có trong barTrims. Mặc định 0 */
   trimMm?: number
+  /** Phần méo RIÊNG của từng cây: barTrims[0] là cây số 1, barTrims[1] là cây số 2... Cây không có thì dùng trimMm */
+  barTrims?: number[]
   /** Số dư mong muốn (mm). Chỉ PRIORITIZE_REUSABLE_OFFCUTS dùng. Mặc định 0 */
   allowanceMm?: number
   /** Mặc định MIN_STOCK_BARS */
@@ -35,6 +37,7 @@ export interface CuttingCut {
 export interface CuttingBar {
   barIndex: number
   stockLength: number
+  /** Phần méo của RIÊNG cây này */
   trimMm: number
   kerfLossMm: number
   offcutMm: number
