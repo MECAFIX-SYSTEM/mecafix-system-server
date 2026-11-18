@@ -3,16 +3,18 @@
  *
  * LUỒNG:
  *   0. Số đo từng bộ cửa được BÓC TÁCH thành các thanh nhôm cần cắt bởi `buildCutItems`.
- *   0b. Dự án QUOTED: thợ cắt được giao kiểm tra cây nhôm, nhập phần hỏng theo từng loại cây (`adjustTrim`).
+ *   0b. Dự án QUOTED: thợ cắt kiểm tra TỪNG CÂY nhôm của từng loại, nhập phần méo riêng từng cây (`adjustTrim`).
  *   0c. Dự án QUOTED: chủ xưởng chỉnh lưỡi cưa / số dư / chiến lược (`updateCutSettings`, `resetCutSettings`).
  *   1. Chủ xưởng chốt: QUOTED -> PRODUCTION_CONFIRMED (`confirmProduction`). Ghi DoorCutItem + CutListPlan.
- *      Điều kiện: thợ cắt đã kiểm tra MỌI loại cây (isInspected) VÀ QC đã duyệt ĐẠT MỌI loại cây (qcStatus hiệu lực = PASSED).
+ *      Điều kiện: thợ cắt đã kiểm tra MỌI CÂY của MỌI loại VÀ QC đã duyệt ĐẠT MỌI CÂY.
  *   2. PRODUCTION_CONFIRMED - THỢ CẮT: `listCutItems` lấy từng thanh (itemId) -> `markCutItemComplete` / `bulkMarkCutItems`.
  *   3. PRODUCTION_CONFIRMED - QC: `qcCutItem` / `bulkQcPassCutItems`.
  *        Đạt: qcStatus = PASSED. Lỗi: qcStatus = REJECTED, isCut = false, reworkCount + 1 (trả thợ cắt cắt lại).
  *      Khi mọi thanh PASSED, QC gọi POST /projects/:id/qc/cutting để sang MANUFACTURING (ProjectsService).
  *   4. MANUFACTURING - THỢ LẮP: `getCutItemsForAssembly` (gom theo bộ cửa) -> `markDoorAssembled`.
  *      QC khung từng bộ cửa nằm ở ProjectsService (`submitDoorFrameQc`).
+ *
+ * KIỂM TRA TỪNG CÂY: dữ liệu từng cây lưu trong ProjectProfileTrim.note (xem bar-inspection.ts), không đổi DB.
  *
  * THỨ TỰ HIỂN THỊ: Loại cửa (cửa đi -> cửa sổ -> ô fix) -> Khung bao trước, Cánh sau -> mã cây nhôm.
  * Thuật toán nằm ở cutting-optimizer.ts (hàm thuần). Service này chỉ lo DB.
@@ -53,6 +55,17 @@ import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { NotificationsService } from '../notifications/notifications.service'
 
 import { buildCutItems } from './cut-item-builder'
+import {
+  BarInspection,
+  BarInspectionView,
+  aggregateBars,
+  encodeBars,
+  isBarInspected,
+  isLegacyRow,
+  readBars,
+  summarizeNotes,
+  toBarView,
+} from './bar-inspection'
 
 /** Client dùng được cho cả PrismaService thường lẫn transaction (tx) */
 type Db = Prisma.TransactionClient
@@ -85,6 +98,31 @@ const SUMMARY_SELECT = {
   pieceAllowanceMm: true,
   updatedAt: true,
 } satisfies Prisma.CutListPlanSelect
+
+/** Các cột của ProjectProfileTrim dùng cho kiểm tra / QC từng cây */
+const TRIM_SELECT = {
+  id: true,
+  ruleId: true,
+  profileCode: true,
+  trimMm: true,
+  note: true,
+  isInspected: true,
+  inspectedAt: true,
+  qcStatus: true,
+  qcFailReason: true,
+  qcCheckedAt: true,
+  qcCheckedById: true,
+} satisfies Prisma.ProjectProfileTrimSelect
+
+type TrimRow = Prisma.ProjectProfileTrimGetPayload<{ select: typeof TRIM_SELECT }>
+
+/** Số méo dùng để chạy thuật toán cho 1 loại cây */
+interface RuleTrims {
+  /** Số méo cho cây không có trong barTrims (dòng cũ kiểm tra theo cả loại) */
+  defaultTrimMm: number
+  /** barTrims[0] = cây số 1... */
+  barTrims: number[]
+}
 
 /** Lưỡi cưa / số dư chủ xưởng chỉnh riêng cho 1 loại cây của 1 dự án. undefined = dùng mặc định */
 interface CutSetting {
@@ -123,7 +161,7 @@ interface PreviewSummaryRow {
 type PreviewMeta = Pick<
   Enriched<PreviewSummaryRow>,
   'doorType' | 'role' | 'supportedSwing' | 'standardLengthMm' | 'totalPieces' | 'cutSequence' | 'trimMm'
-> & { isTrimInspected: boolean }
+> & { isTrimInspected: boolean; requiredBars: number; inspectedBars: number; bars: BarInspectionView[] }
 
 /** Dạng chung của 1 chi tiết cắt (từ DB hoặc từ buildCutItems) đủ để bung thành thanh */
 interface CutItemLike {
@@ -198,50 +236,102 @@ export class CutListService {
     )
   }
 
-  /** Số mm hỏng/méo thợ cắt đã nhập theo từng loại cây của dự án (ruleId -> trimMm) */
-  private async loadTrims(db: Db, projectId: string): Promise<Map<string, number>> {
-    const rows = await db.projectProfileTrim.findMany({
-      where: { projectId },
-      select: { ruleId: true, trimMm: true },
-    })
-    return new Map(rows.map((r) => [r.ruleId, Number(r.trimMm)]))
+  // ===========================================================================
+  // KIỂM TRA TỪNG CÂY: đọc / ghi ProjectProfileTrim
+  // ===========================================================================
+
+  /** Mọi dòng kiểm tra cây của dự án (ruleId -> dòng) */
+  private async loadTrimRows(db: Db, projectId: string): Promise<Map<string, TrimRow>> {
+    const rows = await db.projectProfileTrim.findMany({ where: { projectId }, select: TRIM_SELECT })
+    return new Map<string, TrimRow>(rows.map((r) => [r.ruleId, r]))
   }
 
-  /**
-   * Lưỡi cưa / số dư / chiến lược đã lưu theo từng loại cây (ruleId -> setting), đọc từ CutListPlan trong DB.
-   *   - Dự án QUOTED: chỉ có field chủ xưởng ĐÃ chỉnh (cột null = chưa chỉnh, buildPlans sẽ lấy theo danh mục / mặc định).
-   *   - Dự án đã chốt: dòng CutListPlan lưu đúng số đã dùng lúc chốt.
-   */
-  private async loadCutSettings(db: Db, projectId: string): Promise<Map<string, CutSetting>> {
-    const rows = await db.cutListPlan.findMany({
-      where: { projectId },
-      select: { ruleId: true, kerfMm: true, pieceAllowanceMm: true, optimizationStrategy: true },
-    })
-    return new Map(
-      rows.map((r) => [
-        r.ruleId,
-        {
-          optimizationStrategy: r.optimizationStrategy,
-          ...(r.kerfMm !== null && { kerfMm: Number(r.kerfMm) }),
-          ...(r.pieceAllowanceMm !== null && { pieceAllowanceMm: Number(r.pieceAllowanceMm) }),
-        },
-      ]),
-    )
+  /** Số méo từng cây của 1 loại để chạy thuật toán */
+  private ruleTrimsOf(row?: TrimRow): RuleTrims {
+    if (!row) return { defaultTrimMm: 0, barTrims: [] }
+    if (isLegacyRow(row)) return { defaultTrimMm: Number(row.trimMm) || 0, barTrims: [] }
+    return { defaultTrimMm: 0, barTrims: readBars(row, 0, true).map((b) => b.trimMm) }
   }
 
-  /** Các loại cây thợ cắt đã kiểm tra (ProjectProfileTrim.isInspected = true) */
-  private async loadInspectedRuleIds(db: Db, projectId: string): Promise<Set<string>> {
-    const rows = await db.projectProfileTrim.findMany({
-      where: { projectId, isInspected: true },
-      select: { ruleId: true },
-    })
-    return new Set(rows.map((r) => r.ruleId))
+  /** Số méo lớn nhất của 1 loại cây (để hiển thị trong danh sách) */
+  private maxTrimOf(row?: TrimRow): number {
+    if (!row) return 0
+    if (isLegacyRow(row)) return Number(row.trimMm) || 0
+    return Math.max(0, ...readBars(row, 0, true).map((b) => b.trimMm))
   }
 
-  /** Gắn isTrimInspected (đọc từ ProjectProfileTrim.isInspected) vào từng dòng */
-  private async withInspection<T extends { ruleId: string }>(db: Db, projectId: string, rows: T[]) {
-    const inspected = await this.loadInspectedRuleIds(db, projectId)
-    return rows.map((r) => ({ ...r, isTrimInspected: inspected.has(r.ruleId) }))
+  /** Ghi lại các cột tổng hợp của 1 loại cây theo số cây `n` hiện cần (không đổi dữ liệu từng cây) */
+  private async syncTrimAggregates(db: Db, projectId: string, ruleId: string, n: number) {
+    const row = await db.projectProfileTrim.findUnique({
+      where: { projectId_ruleId: { projectId, ruleId } },
+      select: TRIM_SELECT,
+    })
+    if (!row || isLegacyRow(row)) return
+    const agg = aggregateBars(readBars(row, n))
+    await db.projectProfileTrim.update({
+      where: { id: row.id },
+      data: {
+        trimMm: agg.trimMm,
+        isInspected: agg.isInspected,
+        inspectedAt: agg.inspectedAt,
+        qcStatus: agg.qcStatus,
+        qcFailReason: agg.qcFailReason,
+        qcCheckedAt: agg.qcCheckedAt,
+        qcCheckedById: agg.qcCheckedById,
+      },
+    })
+  }
+
+  /** Ghi dữ liệu từng cây của 1 dòng đã có. Dùng note cũ làm khóa lạc quan: có người ghi chen vào thì báo xung đột */
+  private async writeBars(db: Db, row: TrimRow, bars: BarInspection[], n: number) {
+    const agg = aggregateBars(bars.slice(0, n))
+    const updated = await db.projectProfileTrim.updateMany({
+      where: { id: row.id, note: row.note },
+      data: {
+        note: encodeBars(bars),
+        trimMm: agg.trimMm,
+        isInspected: agg.isInspected,
+        inspectedAt: agg.inspectedAt,
+        qcStatus: agg.qcStatus,
+        qcFailReason: agg.qcFailReason,
+        qcCheckedAt: agg.qcCheckedAt,
+        qcCheckedById: agg.qcCheckedById,
+      },
+    })
+    if (updated.count !== 1) {
+      throw new ConflictException('Loại cây này vừa được cập nhật, hãy tải lại và thử lại')
+    }
+  }
+
+  /** Cây cần thao tác: không truyền = mọi cây 1..n. Truyền thì phải nằm trong 1..n */
+  private resolveBarTargets(barIndexes: number[] | undefined, n: number, profileCode: string): number[] {
+    if (!barIndexes) return Array.from({ length: n }, (_, k) => k + 1)
+    const invalid = barIndexes.filter((i) => i < 1 || i > n)
+    if (invalid.length > 0) {
+      throw new BadRequestException(
+        `Loại cây ${profileCode} hiện chỉ cần ${n} cây, không có cây số ${invalid.join(', ')}`,
+      )
+    }
+    return [...new Set(barIndexes)].sort((a, b) => a - b)
+  }
+
+  /** Gắn trạng thái kiểm tra từng cây vào từng dòng (dùng cho sơ đồ đã lưu) */
+  private async withInspection<T extends { ruleId: string; totalStockBars: number }>(
+    db: Db,
+    projectId: string,
+    rows: T[],
+  ) {
+    const trimRows = await this.loadTrimRows(db, projectId)
+    return rows.map((r) => {
+      const bars = readBars(trimRows.get(r.ruleId), r.totalStockBars)
+      return {
+        ...r,
+        isTrimInspected: bars.length > 0 && bars.every(isBarInspected),
+        requiredBars: bars.length,
+        inspectedBars: bars.filter(isBarInspected).length,
+        bars: bars.map(toBarView),
+      }
+    })
   }
 
   /**
@@ -262,7 +352,7 @@ export class CutListService {
       select: { id: true, doorType: true, role: true, supportedSwing: true, standardLengthMm: true },
     })
     const ruleMap = new Map(rules.map((r) => [r.id, r]))
-    const trims = await this.loadTrims(db, projectId)
+    const trimRows = await this.loadTrimRows(db, projectId)
 
     let pieceCountMap = pieceCounts
     if (!pieceCountMap) {
@@ -287,7 +377,7 @@ export class CutListService {
           supportedSwing: rule?.supportedSwing ?? null,
           standardLengthMm: rule ? Number(rule.standardLengthMm) : null,
           totalPieces: counts.get(p.ruleId) ?? 0,
-          trimMm: trims.get(p.ruleId) ?? 0,
+          trimMm: this.maxTrimOf(trimRows.get(p.ruleId)),
         }
       })
       .sort(
@@ -305,22 +395,15 @@ export class CutListService {
 
   /**
    * Chỉ TÍNH, KHÔNG ghi DB: bóc tách số đo các bộ cửa thành thanh nhôm rồi chạy tối ưu từng loại cây.
-   *   - trim (phần hỏng) lấy từ ProjectProfileTrim, `trimOverrides` ghi đè để chạy thử.
+   *   - Số méo lấy THEO TỪNG CÂY từ ProjectProfileTrim (cây chưa kiểm tra tính là 0mm).
    *   - kerf + số dư lấy theo thứ tự: `settingOverrides` (chạy thử) > cài đặt chủ xưởng đã lưu (CutListPlan khi QUOTED)
    *     > mặc định (lưỡi 3mm, số dư theo ProfileProductionRule.pieceAllowanceMm).
+   * Trả thêm barStates: trạng thái kiểm tra / QC của từng cây (1..totalStockBars) của mỗi loại cây.
    */
-  private async buildPlans(
-    db: Db,
-    projectId: string,
-    trimOverrides?: Map<string, number>,
-    settingOverrides?: Map<string, CutSetting>,
-  ) {
+  private async buildPlans(db: Db, projectId: string, settingOverrides?: Map<string, CutSetting>) {
     const items = await buildCutItems(db, projectId)
 
-    const trims = await this.loadTrims(db, projectId)
-    if (trimOverrides) {
-      for (const [ruleId, trimMm] of trimOverrides) trims.set(ruleId, trimMm)
-    }
+    const trimRows = await this.loadTrimRows(db, projectId)
 
     const settings = await this.loadCutSettings(db, projectId)
     if (settingOverrides) {
@@ -349,11 +432,12 @@ export class CutListService {
       const allowanceMm = setting?.pieceAllowanceMm ?? Number(rule.pieceAllowanceMm)
       const kerfMm = setting?.kerfMm ?? DEFAULT_KERF_MM
       const optimizationStrategy = setting?.optimizationStrategy ?? CutOptimizationStrategy.MIN_STOCK_BARS
-      const trimMm = trims.get(ruleId) ?? 0
+      const trims = this.ruleTrimsOf(trimRows.get(ruleId))
 
       const result = optimizeCutting(this.toPieces(list), Number(rule.standardLengthMm), {
         kerfMm,
-        trimMm,
+        trimMm: trims.defaultTrimMm,
+        barTrims: trims.barTrims,
         allowanceMm,
         strategy: optimizationStrategy,
       })
@@ -371,12 +455,28 @@ export class CutListService {
       })
     }
 
-    // Loại cây đang được nhập trim ở lần gọi này (trimOverrides) cũng tính là đã kiểm tra
-    const inspectedRuleIds = await this.loadInspectedRuleIds(db, projectId)
-    if (trimOverrides) {
-      for (const ruleId of trimOverrides.keys()) inspectedRuleIds.add(ruleId)
+    // Trạng thái từng cây: loại cây được xem là đã kiểm tra khi MỌI cây 1..totalStockBars đã được thợ cắt kiểm
+    const barStates = new Map<string, BarInspection[]>()
+    const inspectedRuleIds = new Set<string>()
+    for (const plan of plans) {
+      const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
+      barStates.set(plan.ruleId, bars)
+      if (bars.length > 0 && bars.every(isBarInspected)) inspectedRuleIds.add(plan.ruleId)
     }
-    return { plans, items, inspectedRuleIds }
+    return { plans, items, inspectedRuleIds, barStates }
+  }
+
+  /** Ghi DoorCutItem và CutListPlan (ghi đè bản cũ) từ kết quả buildPlans */
+  private async savePlans(
+    db: Db,
+    projectId: string,
+    built: { plans: Prisma.CutListPlanCreateManyInput[]; items: Prisma.DoorCutItemCreateManyInput[] },
+  ) {
+    await db.doorCutItem.deleteMany({ where: { projectId } })
+    await db.doorCutItem.createMany({ data: built.items })
+
+    await db.cutListPlan.deleteMany({ where: { projectId } })
+    await db.cutListPlan.createMany({ data: built.plans })
   }
 
   /**
@@ -384,14 +484,9 @@ export class CutListService {
    * buildPlans chạy TRƯỚC khi xóa CutListPlan nên đọc được cài đặt chủ xưởng đã chỉnh (khi QUOTED).
    */
   async optimizeInTx(db: Db, projectId: string) {
-    const { plans, items } = await this.buildPlans(db, projectId)
-
-    await db.doorCutItem.deleteMany({ where: { projectId } })
-    await db.doorCutItem.createMany({ data: items })
-
-    await db.cutListPlan.deleteMany({ where: { projectId } })
-    await db.cutListPlan.createMany({ data: plans })
-    return plans
+    const built = await this.buildPlans(db, projectId)
+    await this.savePlans(db, projectId, built)
+    return built.plans
   }
 
   /** Chốt đơn sản xuất: bóc tách + tối ưu + QUOTED -> PRODUCTION_CONFIRMED + AuditLog, trong 1 transaction. */
@@ -415,41 +510,44 @@ export class CutListService {
       assignedFabricatorId = project.assignedFabricatorId
       projectCode = project.code
 
-      // Kiểm tra thợ cắt đã kiểm xong cây nhôm TRƯỚC khi chạy tối ưu (tốn kém)
-      const requiredRuleIds = [...new Set((await buildCutItems(tx, projectId)).map((item) => item.ruleId))]
-      const inspectedBefore = await this.loadInspectedRuleIds(tx, projectId)
-      const missingRuleIds = requiredRuleIds.filter((ruleId) => !inspectedBefore.has(ruleId))
-      if (missingRuleIds.length > 0) {
-        const missingRules = await tx.profileProductionRule.findMany({
-          where: { id: { in: missingRuleIds } },
-          select: { profileCode: true },
-          orderBy: { profileCode: 'asc' },
-        })
+      // Tính sơ đồ 1 lần (đã trừ méo từng cây), rồi kiểm tra MỌI CÂY của MỌI loại đã kiểm tra + QC đạt.
+      // LƯŨ Ý (lỗi 2): số cây (totalStockBars) có thể thay đổi sau khi thợ cắt nhập méo (VD 5 → 6 cây).
+      // Cây mới sinh ra sẽ chưa có dữ liệu kiểm tra → readBars trả emptyBar → bị bắt ở notInspected.
+      // QC phải duyệt lại cây mới này trước khi chốt sản xuất được.
+      const built = await this.buildPlans(tx, projectId)
+      const trimRows = await this.loadTrimRows(tx, projectId)
+      const sortedPlans = [...built.plans].sort((a, b) => a.profileCode.localeCompare(b.profileCode))
+
+      const notInspected: string[] = []
+      const notQcPassed: string[] = []
+      for (const plan of sortedPlans) {
+        const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
+        const missing = bars.filter((b) => !isBarInspected(b)).map((b) => b.barIndex)
+        if (missing.length > 0) {
+          notInspected.push(`${plan.profileCode} (cây ${missing.join(', ')})`)
+          continue
+        }
+        // Thợ cắt kiểm lại sau lần QC thì trạng thái QC của cây đó đã về PENDING
+        const notPassed = bars.filter((b) => b.qcStatus !== QcItemStatus.PASSED).map((b) => b.barIndex)
+        if (notPassed.length > 0) notQcPassed.push(`${plan.profileCode} (cây ${notPassed.join(', ')})`)
+      }
+      if (notInspected.length > 0) {
         throw new BadRequestException(
-          `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${missingRuleIds.length} loại cây chưa kiểm tra (${missingRules
-            .map((r) => r.profileCode)
-            .join(', ')})`,
+          `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${notInspected.length} loại cây chưa kiểm tra đủ (${notInspected
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .join('; ')}${notInspected.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
         )
       }
-
-      // QC phải duyệt ĐẠT việc kiểm tra của thợ cắt cho MỌI loại cây.
-      // Dùng effectiveTrimQcStatus: thợ cắt kiểm lại SAU lần QC gần nhất thì kết quả QC cũ mất hiệu lực (coi như PENDING).
-      const trimRows = await tx.projectProfileTrim.findMany({
-        where: { projectId, ruleId: { in: requiredRuleIds } },
-        select: { ruleId: true, profileCode: true, inspectedAt: true, qcStatus: true, qcCheckedAt: true },
-        orderBy: { profileCode: 'asc' },
-      })
-      const notQcPassed = trimRows.filter((row) => this.effectiveTrimQcStatus(row) !== QcItemStatus.PASSED)
       if (notQcPassed.length > 0) {
         throw new BadRequestException(
           `QC chưa duyệt đạt việc kiểm tra cây nhôm: còn ${notQcPassed.length} loại cây (${notQcPassed
             .slice(0, MAX_LABELS_IN_MESSAGE)
-            .map((r) => r.profileCode)
-            .join(', ')}${notQcPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
+            .join('; ')}${notQcPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
         )
       }
 
-      const plans = await this.optimizeInTx(tx, projectId)
+      await this.savePlans(tx, projectId, built)
+      const plans = built.plans
 
       // Đổi trạng thái có điều kiện: 2 người bấm chốt cùng lúc thì chỉ 1 người thành công
       const transition = await tx.project.updateMany({
@@ -459,6 +557,18 @@ export class CutListService {
       if (transition.count !== 1) {
         throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
       }
+
+      // LUU Y: barIndex trong cuttingPatterns khi cac cay co meo giong nhau (sortByFill=true)
+      // la thu tu cat, khong phai cay vat ly. De lay meo dung tung cay vat ly, doc tu barStates.
+      const trimmedBars = plans
+        .map((p) => ({
+          profileCode: p.profileCode,
+          bars: (built.barStates.get(p.ruleId) ?? [])
+            .filter((b) => b.trimMm > 0)
+            .map((b) => ({ barIndex: b.barIndex, trimMm: b.trimMm })),
+        }))
+        .filter((p) => p.bars.length > 0)
+
       await tx.auditLog.create({
         data: {
           userId,
@@ -469,12 +579,7 @@ export class CutListService {
             profileTypes: plans.length,
             totalStockBars: plans.reduce((sum, p) => sum + p.totalStockBars, 0),
             fabricatorInspected: true,
-            trimmedProfiles: Array.from((await this.loadTrims(tx, projectId)).entries())
-              .filter(([, trimMm]) => trimMm > 0)
-              .map(([ruleId, trimMm]) => ({
-                profileCode: plans.find((p) => p.ruleId === ruleId)?.profileCode ?? ruleId,
-                trimMm,
-              })),
+            trimmedBars,
             cutSettings: plans.map((p) => ({
               profileCode: p.profileCode,
               kerfMm: Number(p.kerfMm),
@@ -514,17 +619,8 @@ export class CutListService {
    * XEM TRƯỚC khi dự án còn QUOTED: bóc tách từ số đo các bộ cửa và chạy thuật toán, KHÔNG ghi DB.
    * Kết quả có isPreview = true, id/updatedAt/createdAt = null.
    */
-  private async buildPreview(
-    projectId: string,
-    db: Db = this.prisma,
-    trimOverrides?: Map<string, number>,
-    settingOverrides?: Map<string, CutSetting>,
-  ) {
-    const { plans, items, inspectedRuleIds } = await this.buildPlans(db, projectId, trimOverrides, settingOverrides)
-    const trims = await this.loadTrims(db, projectId)
-    if (trimOverrides) {
-      for (const [ruleId, trimMm] of trimOverrides) trims.set(ruleId, trimMm)
-    }
+  private async buildPreview(projectId: string, db: Db = this.prisma, settingOverrides?: Map<string, CutSetting>) {
+    const { plans, items, inspectedRuleIds, barStates } = await this.buildPlans(db, projectId, settingOverrides)
 
     const pieceCounts = new Map<string, number>()
     for (const item of items) {
@@ -544,13 +640,22 @@ export class CutListService {
       pieceAllowanceMm: Number(p.pieceAllowanceMm ?? 0),
       updatedAt: null,
     }))
-    const list = (await this.enrich(db, summaries, pieceCounts)).map((r) => ({
-      ...r,
-      trimMm: trims.get(r.ruleId) ?? 0,
-      isPreview: true,
-      isTrimInspected: inspectedRuleIds.has(r.ruleId),
-    }))
-    return { plans, list }
+    const list = (await this.enrich(db, summaries, pieceCounts)).map((r) => {
+      const bars = barStates.get(r.ruleId) ?? []
+      const plan = plans.find((p) => p.ruleId === r.ruleId)
+      const patterns = (plan?.cuttingPatterns ?? []) as unknown as { trimMm: number }[]
+      return {
+        ...r,
+        // Số méo lớn nhất trong các cây thực sự dùng (chi tiết từng cây nằm trong bars / cuttingPatterns)
+        trimMm: Math.max(0, ...patterns.map((b) => b.trimMm)),
+        isPreview: true,
+        isTrimInspected: inspectedRuleIds.has(r.ruleId),
+        requiredBars: bars.length,
+        inspectedBars: bars.filter(isBarInspected).length,
+        bars: bars.map(toBarView),
+      }
+    })
+    return { plans, list, barStates }
   }
 
   /** Dựng chi tiết 1 loại cây (có cuttingPatterns) của bản xem trước */
@@ -569,6 +674,9 @@ export class CutListService {
       totalPieces: meta.totalPieces,
       cutSequence: meta.cutSequence,
       isTrimInspected: meta.isTrimInspected,
+      requiredBars: meta.requiredBars,
+      inspectedBars: meta.inspectedBars,
+      bars: meta.bars,
       isPreview: true,
     }
   }
@@ -629,14 +737,17 @@ export class CutListService {
   }
 
   /** Enrich 1 loại cây nhưng `cutSequence` phải đúng vị trí trong CẢ dự án, nên lấy danh sách đầy đủ rồi chọn. */
-  private async enrichOne<T extends { projectId: string; ruleId: string; profileCode: string }>(plan: T) {
+  private async enrichOne<T extends { projectId: string; ruleId: string; profileCode: string; totalStockBars: number }>(
+    plan: T,
+  ) {
     const all = await this.prisma.cutListPlan.findMany({
       where: { projectId: plan.projectId },
       select: SUMMARY_SELECT,
     })
     const sequenced = await this.enrich(this.prisma, all)
     const meta = sequenced.find((s) => s.ruleId === plan.ruleId)
-    const inspected = await this.loadInspectedRuleIds(this.prisma, plan.projectId)
+    const trimRows = await this.loadTrimRows(this.prisma, plan.projectId)
+    const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
     return {
       ...plan,
       doorType: meta?.doorType ?? null,
@@ -646,13 +757,16 @@ export class CutListService {
       totalPieces: meta?.totalPieces ?? 0,
       cutSequence: meta?.cutSequence ?? 0,
       trimMm: meta?.trimMm ?? 0,
-      isTrimInspected: inspected.has(plan.ruleId),
+      isTrimInspected: bars.length > 0 && bars.every(isBarInspected),
+      requiredBars: bars.length,
+      inspectedBars: bars.filter(isBarInspected).length,
+      bars: bars.map(toBarView),
       isPreview: false,
     }
   }
 
   // ===========================================================================
-  // 2b. TÌNH TRẠNG KIỂM TRA CÂY NHÔM CỦA THỢ CẮT
+  // 2b. TÌNH TRẠNG KIỂM TRA TỪNG CÂY NHÔM CỦA THỢ CẮT
   // ===========================================================================
 
   async getInspection(projectId: string, userId: string, role: UserRole) {
@@ -668,35 +782,40 @@ export class CutListService {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
 
-    const profileTypes =
+    type ProfileTypeRow = { ruleId: string; profileCode: string; profileName: string; totalStockBars: number }
+    const profileTypes: ProfileTypeRow[] =
       project.status === ProjectStatus.QUOTED
         ? (await this.buildPreview(projectId)).list.map((r) => ({
             ruleId: r.ruleId,
             profileCode: r.profileCode,
             profileName: r.profileName,
+            totalStockBars: r.totalStockBars,
           }))
         : hasOfficialPlan(project.status)
           ? await this.prisma.cutListPlan.findMany({
               where: { projectId },
-              select: { ruleId: true, profileCode: true, profileName: true },
+              select: { ruleId: true, profileCode: true, profileName: true, totalStockBars: true },
               orderBy: { profileCode: 'asc' },
             })
           : []
 
-    const trimRows = await this.prisma.projectProfileTrim.findMany({
-      where: { projectId },
-      select: { ruleId: true, trimMm: true, note: true, isInspected: true, inspectedAt: true },
-    })
-    const trimByRule = new Map(trimRows.map((t) => [t.ruleId, t]))
+    const trimRows = await this.loadTrimRows(this.prisma, projectId)
 
     const profiles = profileTypes.map((p) => {
-      const trim = trimByRule.get(p.ruleId)
+      const bars = readBars(trimRows.get(p.ruleId), p.totalStockBars)
+      const agg = aggregateBars(bars)
       return {
-        ...p,
-        isInspected: trim?.isInspected ?? false,
-        trimMm: trim ? Number(trim.trimMm) : 0,
-        note: trim?.note ?? null,
-        inspectedAt: trim?.inspectedAt ?? null,
+        ruleId: p.ruleId,
+        profileCode: p.profileCode,
+        profileName: p.profileName,
+        isInspected: agg.isInspected,
+        requiredBars: bars.length,
+        inspectedBars: bars.filter(isBarInspected).length,
+        trimMm: agg.trimMm,
+        note: summarizeNotes(bars),
+        inspectedAt: agg.inspectedAt,
+        pendingBarIndexes: bars.filter((b) => !isBarInspected(b)).map((b) => b.barIndex),
+        bars: bars.map(toBarView),
       }
     })
     const inspectedCount = profiles.filter((p) => p.isInspected).length
@@ -712,6 +831,8 @@ export class CutListService {
       assignedFabricator: project.assignedFabricator,
       totalProfileTypes: profiles.length,
       inspectedProfileTypes: inspectedCount,
+      totalBars: profiles.reduce((sum, p) => sum + p.requiredBars, 0),
+      inspectedBars: profiles.reduce((sum, p) => sum + p.inspectedBars, 0),
       completed: profiles.length > 0 && inspectedCount === profiles.length,
       lastInspectedAt,
       pendingProfiles: profiles.filter((p) => !p.isInspected),
@@ -720,10 +841,11 @@ export class CutListService {
   }
 
   // ===========================================================================
-  // 3. THỢ CẮT NHẬP PHẦN HỎNG / MÉO, CHẠY LẠI RIÊNG 1 LOẠI CÂY
+  // 3. THỢ CẮT KIỂM TRA TỪNG CÂY, NHẬP PHẦN MÉO RIÊNG TỪNG CÂY, CHẠY LẠI RIÊNG 1 LOẠI CÂY
   // ===========================================================================
 
-  async adjustTrim(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
+  /** Quyền + trạng thái chung cho các API thợ cắt nhập phần hỏng/méo (1 loại cây hoặc nhiều loại cây) */
+  private async assertCanInspectAluminum(projectId: string, userId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
       select: { status: true, assignedFabricatorId: true },
@@ -736,8 +858,197 @@ export class CutListService {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
     await this.assertFabricatorTaskStarted(projectId, userId)
+  }
 
+  async adjustTrim(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
+    await this.assertCanInspectAluminum(projectId, userId)
     return this.adjustTrimBeforeConfirm(projectId, ruleId, dto, userId)
+  }
+
+  /**
+   * Thợ cắt kiểm tra NHIỀU loại cây trong 1 lần gọi.
+   * Mỗi phần tử hỗ trợ 2 cách (giống PATCH :ruleId/trim nhưng có thêm ruleId):
+   *   - bars[]: kiểm tra TỪNG CÂY riêng (barIndex + trimMm). Không gửi cùng trimMm.
+   *   - trimMm: áp dụng cùng 1 số méo cho MỌI cây hiện có của loại (tương thích cũ).
+   * Tất cả hoặc không có gì: lỗi ở loại cây nào thì cả transaction bị hủy.
+   * Loại cây được kiểm tra lại thì kết quả QC cũ mất hiệu lực (qcStatus về PENDING).
+   */
+  async bulkAdjustTrim(projectId: string, dto: BulkAdjustTrimDto, userId: string) {
+    await this.assertCanInspectAluminum(projectId, userId)
+
+    const ruleIds = dto.items.map((item) => item.ruleId)
+    if (new Set(ruleIds).size !== ruleIds.length) {
+      throw new BadRequestException('ruleId bị trùng trong danh sách items')
+    }
+
+    // Kiểm tra sớm: mỗi item phải có bars[] hoặc trimMm, không được có cả hai
+    for (const item of dto.items) {
+      if (item.bars !== undefined && item.trimMm !== undefined) {
+        throw new BadRequestException(
+          `Loại cây ${item.ruleId}: chỉ gửi bars (từng cây) hoặc trimMm (cả loại), không gửi cả hai`,
+        )
+      }
+      if (item.bars === undefined && item.trimMm === undefined) {
+        throw new BadRequestException(
+          `Loại cây ${item.ruleId}: phải truyền bars (kiểm tra từng cây) hoặc trimMm (áp dụng cho mọi cây)`,
+        )
+      }
+      if (item.bars !== undefined) {
+        const indexes = item.bars.map((b) => b.barIndex)
+        if (new Set(indexes).size !== indexes.length) {
+          throw new BadRequestException(`Loại cây ${item.ruleId}: barIndex bị trùng trong danh sách bars`)
+        }
+      }
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
+      if (current?.status !== ProjectStatus.QUOTED) {
+        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
+      }
+
+      // Số cây hiện cần của từng loại (tính trước khi đổi số méo)
+      const before = await this.buildPlans(tx, projectId)
+      const planByRule = new Map<string, Prisma.CutListPlanCreateManyInput>(before.plans.map((p) => [p.ruleId, p]))
+      const unknownRules = ruleIds.filter((id) => !planByRule.has(id))
+      if (unknownRules.length > 0) {
+        throw new NotFoundException(
+          `Các loại cây (ruleId) không nằm trong danh sách cây cần cắt của dự án: ${unknownRules
+            .slice(0, MAX_LABELS_IN_MESSAGE)
+            .join(', ')}`,
+        )
+      }
+
+      const trimRows = await this.loadTrimRows(tx, projectId)
+      const now = new Date()
+      const audit: Prisma.InputJsonObject[] = []
+
+      for (const item of dto.items) {
+        const plan = planByRule.get(item.ruleId)
+        if (!plan) throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+
+        const n = plan.totalStockBars
+        const bars = readBars(trimRows.get(item.ruleId), n, true).map((b) => ({ ...b }))
+        const trimBefore = Math.max(0, ...bars.map((b) => b.trimMm))
+
+        if (item.bars !== undefined) {
+          // Kiểu mới: kiểm tra từng cây riêng (giống adjustTrimBeforeConfirm với dto.bars)
+          const tooHigh = item.bars.filter((e) => e.barIndex > n).map((e) => e.barIndex)
+          if (tooHigh.length > 0) {
+            throw new BadRequestException(
+              `Loại cây ${plan.profileCode} hiện cần ${n} cây, không có cây số ${tooHigh.join(', ')}`,
+            )
+          }
+          for (const e of item.bars) {
+            bars[e.barIndex - 1] = {
+              ...bars[e.barIndex - 1],
+              trimMm: e.trimMm,
+              note: e.note ?? null,
+              inspectedAt: now.toISOString(),
+              qcStatus: QcItemStatus.PENDING,
+              qcFailReason: null,
+            }
+          }
+        } else {
+          // Kiểu cũ: áp dụng trimMm chung cho mọi cây 1..n
+          // Cây kiểm lại thì kết quả QC cũ của cây đó mất hiệu lực (về PENDING, qcCheckedAt giữ nguyên để nhận ra needsReQc)
+          const trimMm = item.trimMm
+          for (let i = 0; i < n; i++) {
+            bars[i] = {
+              ...bars[i],
+              trimMm,
+              note: item.note ?? null,
+              inspectedAt: now.toISOString(),
+              qcStatus: QcItemStatus.PENDING,
+              qcFailReason: null,
+            }
+          }
+        }
+
+        const agg = aggregateBars(bars)
+        const common = {
+          profileCode: plan.profileCode,
+          trimMm: agg.trimMm,
+          note: encodeBars(bars),
+          inspectorId: userId,
+          isInspected: agg.isInspected,
+          inspectedAt: agg.inspectedAt,
+          qcStatus: agg.qcStatus,
+          qcFailReason: agg.qcFailReason,
+          qcCheckedAt: agg.qcCheckedAt,
+          qcCheckedById: agg.qcCheckedById,
+        }
+        await tx.projectProfileTrim.upsert({
+          where: { projectId_ruleId: { projectId, ruleId: item.ruleId } },
+          create: { projectId, ruleId: item.ruleId, ...common },
+          update: common,
+        })
+
+        audit.push({
+          ruleId: item.ruleId,
+          profileCode: plan.profileCode,
+          bars: n,
+          trimMmBefore: trimBefore,
+          trimMmAfter: item.trimMm ?? Math.max(0, ...(item.bars ?? []).map((b) => b.trimMm)),
+          note: item.note ?? null,
+        })
+      }
+
+      // Chạy lại thuật toán 1 lần cho cả dự án. Lỗi (VD thanh dài hơn cây khả dụng) thì cả transaction bị hủy
+      const { plans, list } = await this.buildPreview(projectId, tx)
+
+      // Số cây có thể đổi sau khi trừ méo (VD 5 -> 6 cây): ghi lại các cột tổng hợp theo số cây mới
+      for (const item of dto.items) {
+        const plan = plans.find((p) => p.ruleId === item.ruleId)
+        if (!plan) throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+        await this.syncTrimAggregates(tx, projectId, item.ruleId, plan.totalStockBars)
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'BULK_INSPECT_ALUMINUM_TRIM',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: { count: dto.items.length, profiles: audit },
+        },
+      })
+
+      const sent = new Set(ruleIds)
+      const inspectedProfileTypes = list.filter((l) => l.isTrimInspected).length
+      return {
+        message: `Đã kiểm tra ${dto.items.length} loại cây`,
+        updatedProfiles: dto.items.length,
+        summary: {
+          totalProfileTypes: list.length,
+          inspectedProfileTypes,
+          pendingProfileTypes: list.length - inspectedProfileTypes,
+          allInspected: list.length > 0 && inspectedProfileTypes === list.length,
+        },
+        profiles: list.filter((l) => sent.has(l.ruleId)),
+      }
+    }, LONG_TX_OPTIONS)
+  }
+
+  /** Danh sách cây + số méo từ body. Kiểu cũ (chỉ trimMm) áp dụng cho mọi cây hiện có `currentBars` */
+  private resolveTrimEntries(dto: AdjustTrimDto, currentBars: number) {
+    if (dto.bars !== undefined && dto.trimMm !== undefined) {
+      throw new BadRequestException('Chỉ gửi bars (từng cây) hoặc trimMm (cả loại), không gửi cả hai')
+    }
+    if (dto.bars !== undefined) {
+      const indexes = dto.bars.map((b) => b.barIndex)
+      if (new Set(indexes).size !== indexes.length) {
+        throw new BadRequestException('barIndex bị trùng trong danh sách bars')
+      }
+      return dto.bars.map((b) => ({ barIndex: b.barIndex, trimMm: b.trimMm, note: b.note ?? null }))
+    }
+    if (dto.trimMm === undefined) {
+      throw new BadRequestException(
+        'Phải truyền bars (kiểm tra từng cây) hoặc trimMm (áp dụng cho mọi cây của loại này)',
+      )
+    }
+    const trimMm = dto.trimMm
+    return Array.from({ length: currentBars }, (_, k) => ({ barIndex: k + 1, trimMm, note: dto.note ?? null }))
   }
 
   private async adjustTrimBeforeConfirm(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
@@ -747,43 +1058,76 @@ export class CutListService {
         throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
       }
 
-      const { plans, list } = await this.buildPreview(projectId, tx, new Map<string, number>([[ruleId, dto.trimMm]]))
+      const rule = await tx.profileProductionRule.findUnique({ where: { id: ruleId }, select: { profileCode: true } })
+      if (!rule) throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+
+      const row = (await this.loadTrimRows(tx, projectId)).get(ruleId)
+
+      // Số cây hiện cần chỉ cần biết khi gửi kiểu cũ (trimMm cho cả loại) hoặc khi dòng DB là dữ liệu cũ
+      let currentBars = 0
+      if (dto.bars === undefined || isLegacyRow(row)) {
+        const before = await this.buildPlans(tx, projectId)
+        const planBefore = before.plans.find((p) => p.ruleId === ruleId)
+        if (!planBefore) {
+          throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+        }
+        currentBars = planBefore.totalStockBars
+      }
+
+      const entries = this.resolveTrimEntries(dto, currentBars)
+      const upper = Math.max(currentBars, ...entries.map((e) => e.barIndex))
+      const bars = readBars(row, upper, true).map((b) => ({ ...b }))
+      const before = bars.map((b) => ({ ...b }))
+
+      // Cây kiểm lại thì kết quả QC cũ của cây đó mất hiệu lực (về PENDING, qcCheckedAt giữ nguyên để nhận ra needsReQc)
+      const now = new Date()
+      for (const e of entries) {
+        bars[e.barIndex - 1] = {
+          ...bars[e.barIndex - 1],
+          trimMm: e.trimMm,
+          note: e.note,
+          inspectedAt: now.toISOString(),
+          qcStatus: QcItemStatus.PENDING,
+          qcFailReason: null,
+        }
+      }
+
+      const agg = aggregateBars(bars)
+      const common = {
+        profileCode: rule.profileCode,
+        trimMm: agg.trimMm,
+        note: encodeBars(bars),
+        inspectorId: userId,
+        isInspected: agg.isInspected,
+        inspectedAt: agg.inspectedAt,
+        qcStatus: agg.qcStatus,
+        qcFailReason: agg.qcFailReason,
+        qcCheckedAt: agg.qcCheckedAt,
+        qcCheckedById: agg.qcCheckedById,
+      }
+      await tx.projectProfileTrim.upsert({
+        where: { projectId_ruleId: { projectId, ruleId } },
+        create: { projectId, ruleId, ...common },
+        update: common,
+      })
+
+      // Chạy lại thuật toán với số méo từng cây. Lỗi (VD thanh dài hơn cây khả dụng) thì cả transaction bị hủy, không lưu gì
+      const { plans, list } = await this.buildPreview(projectId, tx)
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
         throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
       }
 
-      const before = await tx.projectProfileTrim.findUnique({
-        where: { projectId_ruleId: { projectId, ruleId } },
-        select: { trimMm: true },
-      })
+      const tooHigh = entries.filter((e) => e.barIndex > plan.totalStockBars).map((e) => e.barIndex)
+      if (tooHigh.length > 0) {
+        throw new BadRequestException(
+          `Loại cây ${plan.profileCode} hiện cần ${plan.totalStockBars} cây, không có cây số ${tooHigh.join(', ')}`,
+        )
+      }
 
-      await tx.projectProfileTrim.upsert({
-        where: { projectId_ruleId: { projectId, ruleId } },
-        create: {
-          projectId,
-          ruleId,
-          profileCode: plan.profileCode,
-          trimMm: dto.trimMm,
-          note: dto.note ?? null,
-          inspectorId: userId,
-          isInspected: true,
-          inspectedAt: new Date(),
-        },
-        update: {
-          profileCode: plan.profileCode,
-          trimMm: dto.trimMm,
-          note: dto.note ?? null,
-          inspectorId: userId,
-          isInspected: true,
-          inspectedAt: new Date(),
-          // Thợ cắt kiểm lại thì kết quả QC cũ không còn giá trị: về PENDING, chờ QC duyệt lại
-          // (qcCheckedAt giữ nguyên để getQcInspection còn nhận ra needsReQc)
-          qcStatus: QcItemStatus.PENDING,
-          qcFailReason: null,
-        },
-      })
+      // Số cây có thể đổi sau khi trừ méo (VD 5 -> 6 cây): ghi lại các cột tổng hợp theo số cây mới
+      await this.syncTrimAggregates(tx, projectId, ruleId, plan.totalStockBars)
 
       await tx.auditLog.create({
         data: {
@@ -794,9 +1138,12 @@ export class CutListService {
           metaData: {
             ruleId,
             profileCode: plan.profileCode,
-            trimMmBefore: before ? Number(before.trimMm) : 0,
-            trimMmAfter: dto.trimMm,
-            note: dto.note ?? null,
+            bars: entries.map((e) => ({
+              barIndex: e.barIndex,
+              trimMmBefore: before[e.barIndex - 1]?.trimMm ?? 0,
+              trimMmAfter: e.trimMm,
+              note: e.note,
+            })),
             totalStockBarsAfter: plan.totalStockBars,
           },
         },
@@ -806,157 +1153,17 @@ export class CutListService {
     }, LONG_TX_OPTIONS)
   }
 
-  /** Thợ cắt kiểm tra NHIỀU loại cây trong 1 lần gọi (cây tốt gửi trimMm = 0). Tất cả hoặc không có gì. */
-  async bulkAdjustTrim(projectId: string, dto: BulkAdjustTrimDto, userId: string) {
-    const ruleIds = dto.items.map((i) => i.ruleId)
-    if (new Set(ruleIds).size !== ruleIds.length) {
-      throw new BadRequestException('ruleId bị trùng trong danh sách gửi lên.')
-    }
-
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-      select: { status: true, assignedFabricatorId: true },
-    })
-    if (!project) throw new NotFoundException('Không tìm thấy dự án')
-    if (project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở QUOTED')
-    }
-    if (project.assignedFabricatorId !== userId) {
-      throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
-    }
-    await this.assertFabricatorTaskStarted(projectId, userId)
-
-    return this.bulkAdjustTrimBeforeConfirm(projectId, dto, userId)
-  }
-
-  private async bulkAdjustTrimBeforeConfirm(projectId: string, dto: BulkAdjustTrimDto, userId: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
-      if (current?.status !== ProjectStatus.QUOTED) {
-        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
-      }
-
-      // Chạy thử toàn bộ số trim mới; có thanh dài hơn cây khả dụng thì buildPreview ném 400 và không lưu gì
-      const overrides = new Map<string, number>(dto.items.map((i) => [i.ruleId, i.trimMm]))
-      const { plans, list } = await this.buildPreview(projectId, tx, overrides)
-
-      const planByRule = new Map(plans.map((p) => [p.ruleId, p]))
-      const unknown = dto.items.filter((i) => !planByRule.has(i.ruleId))
-      if (unknown.length > 0) {
-        throw new NotFoundException(
-          `Các loại cây sau không nằm trong danh sách cây cần cắt của dự án: ${unknown
-            .slice(0, MAX_LABELS_IN_MESSAGE)
-            .map((i) => i.ruleId)
-            .join(', ')}`,
-        )
-      }
-
-      const beforeRows = await tx.projectProfileTrim.findMany({
-        where: { projectId, ruleId: { in: dto.items.map((i) => i.ruleId) } },
-        select: { ruleId: true, trimMm: true },
-      })
-      const beforeMap = new Map(beforeRows.map((r) => [r.ruleId, Number(r.trimMm)]))
-
-      const now = new Date()
-      for (const item of dto.items) {
-        const profileCode = planByRule.get(item.ruleId)?.profileCode ?? item.ruleId
-        await tx.projectProfileTrim.upsert({
-          where: { projectId_ruleId: { projectId, ruleId: item.ruleId } },
-          create: {
-            projectId,
-            ruleId: item.ruleId,
-            profileCode,
-            trimMm: item.trimMm,
-            note: item.note ?? null,
-            inspectorId: userId,
-            isInspected: true,
-            inspectedAt: now,
-          },
-          update: {
-            profileCode,
-            trimMm: item.trimMm,
-            note: item.note ?? null,
-            inspectorId: userId,
-            isInspected: true,
-            inspectedAt: now,
-            // Kiểm lại thì kết quả QC cũ mất hiệu lực (giữ qcCheckedAt để nhận ra needsReQc)
-            qcStatus: QcItemStatus.PENDING,
-            qcFailReason: null,
-          },
-        })
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId,
-          action: 'BULK_INSPECT_ALUMINUM_TRIM',
-          targetEntity: 'Project',
-          targetId: projectId,
-          metaData: {
-            count: dto.items.length,
-            items: dto.items.map((i) => ({
-              ruleId: i.ruleId,
-              profileCode: planByRule.get(i.ruleId)?.profileCode ?? i.ruleId,
-              trimMmBefore: beforeMap.get(i.ruleId) ?? 0,
-              trimMmAfter: i.trimMm,
-              note: i.note ?? null,
-            })),
-          },
-        },
-      })
-
-      const updatedIds = new Set(dto.items.map((i) => i.ruleId))
-      const inspectedCount = list.filter((r) => r.isTrimInspected).length
-      return {
-        message: `Đã kiểm tra ${dto.items.length} loại cây`,
-        updatedProfiles: dto.items.length,
-        summary: {
-          totalProfileTypes: list.length,
-          inspectedProfileTypes: inspectedCount,
-          pendingProfileTypes: list.length - inspectedCount,
-          allInspected: list.length > 0 && inspectedCount === list.length,
-        },
-        // Bản xem trước mới của các loại cây vừa cập nhật (số cây cần lấy có thể đã thay đổi)
-        profiles: list.filter((r) => updatedIds.has(r.ruleId)),
-      }
-    }, LONG_TX_OPTIONS)
-  }
-
   // ===========================================================================
-  // 2c. QC DUYỆT VIỆC THỢ CẮT KIỂM TRA CÂY NHÔM (QUOTED, trước khi chốt sản xuất)
+  // 2c. QC DUYỆT VIỆC THỢ CẮT KIỂM TRA TỪNG CÂY NHÔM (QUOTED, trước khi chốt sản xuất)
   // ===========================================================================
 
-  /**
-   * Trạng thái QC hiệu lực: nếu thợ cắt kiểm tra lại SAU lần QC gần nhất (inspectedAt > qcCheckedAt)
-   * thì kết quả QC cũ không còn giá trị, coi như PENDING.
-   */
-  private effectiveTrimQcStatus(row: {
-    qcStatus: QcItemStatus
-    qcCheckedAt: Date | null
-    inspectedAt: Date | null
-  }): QcItemStatus {
-    if (row.qcCheckedAt && row.inspectedAt && row.inspectedAt > row.qcCheckedAt) return QcItemStatus.PENDING
-    return row.qcStatus
-  }
-
-  /** Tình trạng QC kiểm tra cây nhôm theo từng loại cây */
+  /** Tình trạng QC kiểm tra cây nhôm theo từng loại cây và từng cây */
   async getQcInspection(projectId: string, userId: string, role: UserRole) {
     const base = await this.getInspection(projectId, userId, role)
 
-    const rows = await this.prisma.projectProfileTrim.findMany({
-      where: { projectId },
-      select: {
-        ruleId: true,
-        inspectedAt: true,
-        qcStatus: true,
-        qcCheckedAt: true,
-        qcCheckedById: true,
-        qcFailReason: true,
-      },
-    })
-    const byRule = new Map(rows.map((r) => [r.ruleId, r]))
-
-    const checkerIds = [...new Set(rows.map((r) => r.qcCheckedById).filter((id): id is string => !!id))]
+    const checkerIds = [
+      ...new Set(base.profiles.flatMap((p) => p.bars.map((b) => b.qcCheckedById)).filter((id): id is string => !!id)),
+    ]
     const checkers = checkerIds.length
       ? await this.prisma.user.findMany({
           where: { id: { in: checkerIds } },
@@ -966,30 +1173,42 @@ export class CutListService {
     const checkerMap = new Map(checkers.map((u) => [u.id, u]))
 
     const profiles = base.profiles.map((p) => {
-      const row = byRule.get(p.ruleId)
-      const qcStatus = p.isInspected && row ? this.effectiveTrimQcStatus(row) : QcItemStatus.PENDING
+      const agg = aggregateBars(p.bars)
+      const bars = p.bars.map((b) => ({
+        ...b,
+        qcCheckedBy: b.qcCheckedById ? (checkerMap.get(b.qcCheckedById) ?? null) : null,
+        // QC chỉ duyệt được cây thợ cắt đã kiểm
+        canQc: base.applicable && b.isInspected,
+      }))
+      const rejectedBar = bars.find((b) => b.isInspected && b.qcStatus === QcItemStatus.REJECTED)
       return {
         ruleId: p.ruleId,
         profileCode: p.profileCode,
         profileName: p.profileName,
         isInspected: p.isInspected,
+        requiredBars: p.requiredBars,
+        inspectedBars: p.inspectedBars,
+        passedBars: bars.filter((b) => b.isInspected && b.qcStatus === QcItemStatus.PASSED).length,
+        rejectedBars: bars.filter((b) => b.isInspected && b.qcStatus === QcItemStatus.REJECTED).length,
+        awaitingQcBars: bars.filter((b) => b.isInspected && b.qcStatus === QcItemStatus.PENDING).length,
         trimMm: p.trimMm,
         note: p.note,
         inspectedAt: p.inspectedAt,
-        qcStatus,
-        qcCheckedAt: row?.qcCheckedAt ?? null,
-        qcFailReason: qcStatus === QcItemStatus.REJECTED ? (row?.qcFailReason ?? null) : null,
-        qcCheckedBy: row?.qcCheckedById ? (checkerMap.get(row.qcCheckedById) ?? null) : null,
-        // Thợ cắt đã kiểm lại sau lần QC trước nên cần QC lại
-        needsReQc: !!row?.qcCheckedAt && p.isInspected && qcStatus === QcItemStatus.PENDING,
-        // QC chỉ duyệt được khi thợ cắt đã kiểm
-        canQc: base.applicable && p.isInspected,
+        // Trạng thái tổng của cả loại: PASSED khi mọi cây đạt, REJECTED khi có cây bị trả về
+        qcStatus: agg.qcStatus,
+        qcCheckedAt: agg.qcCheckedAt,
+        qcFailReason: rejectedBar?.qcFailReason ?? null,
+        qcCheckedBy: agg.qcCheckedById ? (checkerMap.get(agg.qcCheckedById) ?? null) : null,
+        // Có cây thợ cắt đã kiểm lại sau lần QC trước nên cần QC lại
+        needsReQc: bars.some((b) => b.needsReQc),
+        canQc: base.applicable && p.inspectedBars > 0,
+        bars,
       }
     })
 
     const total = profiles.length
-    const passed = profiles.filter((p) => p.qcStatus === QcItemStatus.PASSED && p.isInspected).length
-    const rejected = profiles.filter((p) => p.qcStatus === QcItemStatus.REJECTED && p.isInspected).length
+    const passed = profiles.filter((p) => p.qcStatus === QcItemStatus.PASSED).length
+    const rejected = profiles.filter((p) => p.qcStatus === QcItemStatus.REJECTED).length
     const awaitingFabricator = profiles.filter((p) => !p.isInspected).length
     const awaitingQc = profiles.filter((p) => p.isInspected && p.qcStatus === QcItemStatus.PENDING).length
 
@@ -1005,13 +1224,17 @@ export class CutListService {
         qcPassed: passed,
         qcRejected: rejected,
         allQcPassed: total > 0 && passed === total,
+        totalBars: profiles.reduce((sum, p) => sum + p.requiredBars, 0),
+        qcPassedBars: profiles.reduce((sum, p) => sum + p.passedBars, 0),
+        qcRejectedBars: profiles.reduce((sum, p) => sum + p.rejectedBars, 0),
+        awaitingQcBars: profiles.reduce((sum, p) => sum + p.awaitingQcBars, 0),
       },
-      pendingQcProfiles: profiles.filter((p) => p.isInspected && p.qcStatus === QcItemStatus.PENDING),
+      pendingQcProfiles: profiles.filter((p) => p.awaitingQcBars > 0),
       profiles,
     }
   }
 
-  /** QC duyệt (đạt / lỗi) việc thợ cắt kiểm tra 1 loại cây nhôm */
+  /** QC duyệt (đạt / lỗi) việc thợ cắt kiểm tra TỪNG CÂY của 1 loại cây nhôm */
   async qcInspectTrim(projectId: string, ruleId: string, dto: QcInspectTrimDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
 
@@ -1025,26 +1248,34 @@ export class CutListService {
         throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
       }
 
-      const trim = await tx.projectProfileTrim.findUnique({
-        where: { projectId_ruleId: { projectId, ruleId } },
-      })
-      if (!trim || !trim.isInspected) {
-        throw new BadRequestException('Thợ cắt chưa kiểm tra loại cây này, QC chưa duyệt được')
+      const { plans } = await this.buildPlans(tx, projectId)
+      const plan = plans.find((p) => p.ruleId === ruleId)
+      if (!plan) throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+      const n = plan.totalStockBars
+
+      const row = (await this.loadTrimRows(tx, projectId)).get(ruleId)
+      const bars = readBars(row, n, true).map((b) => ({ ...b }))
+      const targets = this.resolveBarTargets(dto.barIndexes, n, plan.profileCode)
+
+      const notInspected = targets.filter((i) => !isBarInspected(bars[i - 1]))
+      if (!row || notInspected.length > 0) {
+        throw new BadRequestException(
+          `Thợ cắt chưa kiểm tra cây số ${notInspected.join(', ')} của loại ${plan.profileCode}, QC chưa duyệt được`,
+        )
       }
 
-      // Điều kiện inspectedAt: nếu thợ cắt vừa kiểm lại trong lúc QC đang bấm thì báo xung đột
-      const updated = await tx.projectProfileTrim.updateMany({
-        where: { id: trim.id, inspectedAt: trim.inspectedAt },
-        data: {
+      const now = new Date().toISOString()
+      for (const i of targets) {
+        bars[i - 1] = {
+          ...bars[i - 1],
           qcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
-          qcCheckedAt: new Date(),
+          qcFailReason: dto.isPassed ? null : (dto.failReason ?? null),
+          qcCheckedAt: now,
           qcCheckedById: inspectorId,
-          qcFailReason: dto.isPassed ? null : dto.failReason,
-        },
-      })
-      if (updated.count !== 1) {
-        throw new ConflictException('Thợ cắt vừa cập nhật loại cây này, hãy tải lại và QC lại')
+        }
       }
+      // Nếu thợ cắt vừa kiểm lại trong lúc QC đang bấm thì báo xung đột
+      await this.writeBars(tx, row, bars, n)
 
       const ticket = await tx.qcTicket.create({
         data: {
@@ -1055,9 +1286,13 @@ export class CutListService {
           failReason: dto.isPassed ? null : dto.failReason,
           checkItems: {
             ruleId,
-            profileCode: trim.profileCode,
-            trimMm: Number(trim.trimMm),
-            fabricatorNote: trim.note,
+            profileCode: plan.profileCode,
+            barIndexes: targets,
+            bars: targets.map((i) => ({
+              barIndex: i,
+              trimMm: bars[i - 1].trimMm,
+              fabricatorNote: bars[i - 1].note,
+            })),
           },
           evidenceImages: dto.evidenceKeys ?? [],
         },
@@ -1071,32 +1306,55 @@ export class CutListService {
           targetId: projectId,
           metaData: {
             ruleId,
-            profileCode: trim.profileCode,
-            trimMm: Number(trim.trimMm),
+            profileCode: plan.profileCode,
+            barIndexes: targets,
             qcTicketId: ticket.id,
             failReason: dto.failReason ?? null,
           },
         },
       })
 
-      return { profileCode: trim.profileCode, qcTicketId: ticket.id }
+      return { profileCode: plan.profileCode, qcTicketId: ticket.id, barIndexes: targets }
     }, LONG_TX_OPTIONS)
 
     const overview = await this.getQcInspection(projectId, inspectorId, UserRole.QC_INSPECTOR)
+    const barsText = `cây số ${result.barIndexes.join(', ')} của loại ${result.profileCode}`
     return {
-      message: dto.isPassed
-        ? `QC đạt kiểm tra cây ${result.profileCode}`
-        : `QC không đạt cây ${result.profileCode}, đã trả thợ cắt kiểm tra lại`,
+      message: dto.isPassed ? `QC đạt kiểm tra ${barsText}` : `QC không đạt ${barsText}, đã trả thợ cắt kiểm tra lại`,
       ruleId,
       profileCode: result.profileCode,
+      barIndexes: result.barIndexes,
       qcStatus: dto.isPassed ? QcItemStatus.PASSED : QcItemStatus.REJECTED,
       qcTicketId: result.qcTicketId,
       summary: overview.summary,
     }
   }
 
-  /** QC duyệt ĐẠT nhiều loại cây cùng lúc (mọi loại cây phải đã được thợ cắt kiểm tra) */
+  /**
+   * QC duyệt ĐẠT nhiều loại cây / nhiều cây cùng lúc.
+   *   - ruleIds: duyệt mọi cây của các loại đó.
+   *   - items: duyệt từng cây (ruleId + barIndexes).
+   * Mọi cây được chọn phải đã được thợ cắt kiểm tra, nếu không trả 400 và không đổi gì.
+   */
   async bulkQcInspectTrimPass(projectId: string, dto: BulkQcInspectTrimDto, inspectorId: string) {
+    // ruleId -> 'ALL' hoặc tập số cây
+    const wanted = new Map<string, 'ALL' | Set<number>>()
+    for (const ruleId of dto.ruleIds ?? []) wanted.set(ruleId, 'ALL')
+    for (const item of dto.items ?? []) {
+      const existing = wanted.get(item.ruleId)
+      if (existing === 'ALL') continue
+      if (!item.barIndexes) {
+        wanted.set(item.ruleId, 'ALL')
+        continue
+      }
+      const set = existing ?? new Set<number>()
+      for (const i of item.barIndexes) set.add(i)
+      wanted.set(item.ruleId, set)
+    }
+    if (wanted.size === 0) {
+      throw new BadRequestException('Phải truyền ruleIds (duyệt mọi cây của loại) hoặc items (duyệt từng cây)')
+    }
+
     const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
@@ -1104,42 +1362,62 @@ export class CutListService {
         throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
       }
 
-      const trims = await tx.projectProfileTrim.findMany({
-        where: { projectId, ruleId: { in: dto.ruleIds } },
-      })
-      const found = new Set(trims.map((t) => t.ruleId))
-      const missing = dto.ruleIds.filter((id) => !found.has(id))
-      if (missing.length > 0) {
+      const { plans } = await this.buildPlans(tx, projectId)
+      const trimRows = await this.loadTrimRows(tx, projectId)
+
+      const planByRule = new Map<string, Prisma.CutListPlanCreateManyInput>(plans.map((p) => [p.ruleId, p]))
+      const unknownRules = [...wanted.keys()].filter((ruleId) => !planByRule.has(ruleId))
+      if (unknownRules.length > 0) {
         throw new BadRequestException(
-          `Thợ cắt chưa kiểm tra các loại cây (ruleId): ${missing.slice(0, MAX_LABELS_IN_MESSAGE).join(', ')}`,
-        )
-      }
-      const notInspected = trims.filter((t) => !t.isInspected)
-      if (notInspected.length > 0) {
-        throw new BadRequestException(
-          `Thợ cắt chưa kiểm tra: ${notInspected
+          `Các loại cây (ruleId) không nằm trong danh sách cây cần cắt của dự án: ${unknownRules
             .slice(0, MAX_LABELS_IN_MESSAGE)
-            .map((t) => t.profileCode)
             .join(', ')}`,
         )
       }
 
-      const now = new Date()
-      for (const t of trims) {
-        const updated = await tx.projectProfileTrim.updateMany({
-          where: { id: t.id, inspectedAt: t.inspectedAt },
-          data: {
-            qcStatus: QcItemStatus.PASSED,
-            qcCheckedAt: now,
-            qcCheckedById: inspectorId,
-            qcFailReason: null,
-          },
-        })
-        if (updated.count !== 1) {
-          throw new ConflictException(`Loại cây ${t.profileCode} vừa được thợ cắt cập nhật, hãy tải lại và thử lại`)
+      const updates: {
+        row: TrimRow
+        bars: BarInspection[]
+        n: number
+        profileCode: string
+        targets: number[]
+      }[] = []
+      const notInspected: string[] = []
+      for (const [ruleId, spec] of wanted) {
+        const plan = planByRule.get(ruleId)
+        if (!plan) throw new NotFoundException('Loại cây này không nằm trong danh sách cây cần cắt của dự án')
+        const n = plan.totalStockBars
+        const row = trimRows.get(ruleId)
+        const bars = readBars(row, n, true).map((b) => ({ ...b }))
+        const targets = this.resolveBarTargets(spec === 'ALL' ? undefined : [...spec], n, plan.profileCode)
+        const missing = targets.filter((i) => !isBarInspected(bars[i - 1]))
+        if (!row || missing.length > 0) {
+          notInspected.push(`${plan.profileCode} (cây ${missing.join(', ')})`)
+          continue
         }
+        updates.push({ row, bars, n, profileCode: plan.profileCode, targets })
+      }
+      if (notInspected.length > 0) {
+        throw new BadRequestException(
+          `Thợ cắt chưa kiểm tra: ${notInspected.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')}`,
+        )
       }
 
+      const now = new Date().toISOString()
+      for (const u of updates) {
+        for (const i of u.targets) {
+          u.bars[i - 1] = {
+            ...u.bars[i - 1],
+            qcStatus: QcItemStatus.PASSED,
+            qcFailReason: null,
+            qcCheckedAt: now,
+            qcCheckedById: inspectorId,
+          }
+        }
+        await this.writeBars(tx, u.row, u.bars, u.n)
+      }
+
+      const totalBars = updates.reduce((sum, u) => sum + u.targets.length, 0)
       const ticket = await tx.qcTicket.create({
         data: {
           projectId,
@@ -1147,9 +1425,14 @@ export class CutListService {
           stage: QcStage.MATERIAL_INSPECTION,
           isPassed: true,
           checkItems: {
-            bulkPassedRuleIds: dto.ruleIds,
-            profiles: trims.map((t) => ({ profileCode: t.profileCode, trimMm: Number(t.trimMm) })),
-            count: trims.length,
+            bulkPassedRuleIds: updates.map((u) => u.row.ruleId),
+            profiles: updates.map((u) => ({
+              profileCode: u.profileCode,
+              barIndexes: u.targets,
+              trims: u.targets.map((i) => u.bars[i - 1].trimMm),
+            })),
+            count: updates.length,
+            barCount: totalBars,
           },
           evidenceImages: [],
         },
@@ -1160,16 +1443,22 @@ export class CutListService {
           action: 'QC_ALUMINUM_INSPECTION_BULK_PASSED',
           targetEntity: 'Project',
           targetId: projectId,
-          metaData: { count: trims.length, qcTicketId: ticket.id, ruleIds: dto.ruleIds },
+          metaData: {
+            count: updates.length,
+            barCount: totalBars,
+            qcTicketId: ticket.id,
+            ruleIds: updates.map((u) => u.row.ruleId),
+          },
         },
       })
-      return { count: trims.length, qcTicketId: ticket.id }
+      return { count: updates.length, barCount: totalBars, qcTicketId: ticket.id }
     }, LONG_TX_OPTIONS)
 
     const overview = await this.getQcInspection(projectId, inspectorId, UserRole.QC_INSPECTOR)
     return {
-      message: `Đã duyệt đạt ${result.count} loại cây`,
+      message: `Đã duyệt đạt ${result.barCount} cây nhôm của ${result.count} loại cây`,
       passedProfiles: result.count,
+      passedBars: result.barCount,
       qcTicketId: result.qcTicketId,
       summary: overview.summary,
     }
@@ -1178,6 +1467,28 @@ export class CutListService {
   // ===========================================================================
   // 4. CHỦ XƯỞNG CHỈNH LƯỠI CƯA / SỐ DƯ MONG MUỐN, CHẠY LẠI THUẬT TOÁN
   // ===========================================================================
+
+  /**
+   * Lưỡi cưa / số dư / chiến lược đã lưu theo từng loại cây (ruleId -> setting), đọc từ CutListPlan trong DB.
+   *   - Dự án QUOTED: chỉ có field chủ xưởng ĐÃ chỉnh (cột null = chưa chỉnh, buildPlans sẽ lấy theo danh mục / mặc định).
+   *   - Dự án đã chốt: dòng CutListPlan lưu đúng số đã dùng lúc chốt.
+   */
+  private async loadCutSettings(db: Db, projectId: string): Promise<Map<string, CutSetting>> {
+    const rows = await db.cutListPlan.findMany({
+      where: { projectId },
+      select: { ruleId: true, kerfMm: true, pieceAllowanceMm: true, optimizationStrategy: true },
+    })
+    return new Map(
+      rows.map((r) => [
+        r.ruleId,
+        {
+          optimizationStrategy: r.optimizationStrategy,
+          ...(r.kerfMm !== null && { kerfMm: Number(r.kerfMm) }),
+          ...(r.pieceAllowanceMm !== null && { pieceAllowanceMm: Number(r.pieceAllowanceMm) }),
+        },
+      ]),
+    )
+  }
 
   async updateCutSettings(projectId: string, ruleId: string, dto: UpdateCutSettingsDto, userId: string) {
     if (dto.kerfMm === undefined && dto.pieceAllowanceMm === undefined && dto.optimizationStrategy === undefined) {
@@ -1198,7 +1509,7 @@ export class CutListService {
 
       const before = (await this.loadCutSettings(tx, projectId)).get(ruleId)
 
-      const { plans, list } = await this.buildPreview(projectId, tx, undefined, new Map([[ruleId, override]]))
+      const { plans, list } = await this.buildPreview(projectId, tx, new Map([[ruleId, override]]))
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
@@ -1219,6 +1530,9 @@ export class CutListService {
           cuttingPatterns: plan.cuttingPatterns,
         },
       })
+
+      // Đổi lưỡi cưa có thể làm đổi số cây cần kiểm tra: cập nhật lại các cột tổng hợp
+      await this.syncTrimAggregates(tx, projectId, ruleId, plan.totalStockBars)
 
       await tx.auditLog.create({
         data: {
@@ -1254,7 +1568,7 @@ export class CutListService {
       }
 
       const cleared = await tx.cutListPlan.deleteMany({ where: { projectId } })
-      // Reset toàn bộ: MỌI loại cây của dự án về trạng thái chưa kiểm tra.
+      // Reset toàn bộ: MỌI cây của MỌI loại cây về trạng thái chưa kiểm tra (note = null cũng xóa dữ liệu từng cây).
       // Thợ cắt phải kiểm lại từng cây và QC phải duyệt lại từng cây trước khi chốt sản xuất.
       const trimmed = await tx.projectProfileTrim.updateMany({
         where: { projectId },

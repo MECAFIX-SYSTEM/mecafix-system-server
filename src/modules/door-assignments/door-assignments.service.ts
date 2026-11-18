@@ -57,7 +57,7 @@ export class DoorAssignmentsService {
       where: {
         projectId,
         doorId: { not: null },
-        taskType: { in: DOOR_TASK_TYPES },
+        taskType: TaskType.ON_SITE_INSTALLATION,
       },
       select: { assignedToId: true },
       distinct: ['assignedToId'],
