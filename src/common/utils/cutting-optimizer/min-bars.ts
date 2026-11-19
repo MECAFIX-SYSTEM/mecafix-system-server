@@ -13,6 +13,8 @@ import { findFullestSubset, takeItems } from './subset-sum'
 import { Item } from './types'
 
 /** Best Fit Decreasing: mỗi thanh vào cây còn trống ít nhất mà vẫn chứa được */
+// cách xếp tham lam nhanh. Mỗi thanh bỏ vào cây vừa khít nhất (còn trống ít nhất mà vẫn chứa được),
+//  không có thì mở cây mới. Nhanh nhưng không đảm bảo ít nhất.
 export function bestFitPack(sortedDesc: Item[], capacity: number): Item[][] {
   const bins: { items: Item[]; used: number }[] = []
   for (const item of sortedDesc) {
@@ -30,7 +32,9 @@ export function bestFitPack(sortedDesc: Item[], capacity: number): Item[][] {
   return bins.map((bin) => bin.items)
 }
 
-/** Xếp vào ĐÚNG TỐI ĐA k cây bằng quay lui. Trả null nếu không xếp được hoặc hết ngân sách số nút */
+/** hỏi “có xếp được vào đúng k cây không?” bằng quay lui: thử đặt thanh vào cây, bí thì lùi lại thử cách khác.
+ *  Hai mẹo bớt nhánh: các cây đang có cùng mức đã dùng chỉ thử một lần, và chỉ mở cây mới khi cần.
+ *  Hết ngân sách số nút thì bỏ cuộc trả null. */
 function searchExact(sortedDesc: Item[], capacity: number, k: number, budget: { nodes: number }): Item[][] | null {
   const n = sortedDesc.length
   const loads = Array.from({ length: k }, () => 0)
