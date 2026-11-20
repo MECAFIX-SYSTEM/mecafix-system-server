@@ -65,15 +65,16 @@ describe('ProjectsService.updateTotalPrice', () => {
     expect(result.message).toBe('Đã cập nhật tổng giá tiền báo giá cho dự án')
     expect(result.project.totalQuoted).toBe(5700000)
     expect(result.project.unitPricePerM2).toBe(2465398)
-    expect(tx.project.update).toHaveBeenCalledWith({
-      where: { id: 'prj-1' },
-      data: {
-        unitPricePerM2: expect.anything(),
-        totalAreaM2: expect.anything(),
-        totalQuoted: expect.anything(),
-      },
-      select: expect.anything(),
-    })
+    expect(tx.project.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'prj-1' },
+        data: expect.objectContaining({
+          unitPricePerM2: expect.anything(),
+          totalAreaM2: expect.anything(),
+          totalQuoted: expect.anything(),
+        }),
+      }),
+    )
     expect(tx.auditLog.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         userId: 'user-owner',

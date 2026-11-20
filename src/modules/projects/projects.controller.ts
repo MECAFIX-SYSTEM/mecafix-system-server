@@ -30,6 +30,9 @@ import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-d
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
+import { ApplyProjectDiscountDto } from './dto/apply-project-discount.dto'
+import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
+import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
 import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
@@ -60,7 +63,7 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Khởi tạo hồ sơ công trình để khảo sát',
     description:
-      'Tên khách hàng, số điện thoại và địa chỉ là bắt buộc. Hệ nhôm gợi ý, màu mặc định và ngày giờ bàn giao dự kiến là tùy chọn; biến thể và hệ nhôm thực tế sẽ được thợ đo khai báo riêng cho từng bộ cửa.',
+      'Tên khách hàng, số điện thoại và địa chỉ là bắt buộc. Mã công trình được tự tạo nếu không truyền. Hệ nhôm gợi ý, màu mặc định và ngày giờ bàn giao dự kiến là tùy chọn; biến thể và hệ nhôm thực tế sẽ được thợ đo khai báo riêng cho từng bộ cửa.',
   })
   @ApiResponse({ status: 201, type: ProjectResponseDto })
   async create(@Body() dto: CreateProjectDto, @CurrentUser() user: User) {
@@ -272,6 +275,30 @@ Mỗi dự án trả về đầy đủ:
   })
   async getAvailableInstallers() {
     return this.projectsService.findAvailableInstallers()
+  }
+
+  @Get('discounts/statistics')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Thống kê tổng hợp số tiền giảm giá và hiệu quả khuyến mãi',
+    description:
+      'Tổng hợp số công trình giảm giá, tổng doanh thu gốc (subtotalQuoted), tổng số tiền chiết khấu (discountAmount), doanh thu thực thu (totalQuoted), tỷ lệ % giảm giá trung bình, phân nhóm theo loại giảm giá và phân nhóm theo lý do giảm giá.',
+  })
+  @ApiResponse({ status: 200, description: 'Báo cáo thống kê khuyến mãi' })
+  async getDiscountStatistics(@Query() query: DiscountStatisticsQueryDto) {
+    return this.projectsService.getDiscountStatistics(query)
+  }
+
+  @Get('discounts')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Danh sách công trình có áp dụng khuyến mãi',
+    description:
+      'Lấy danh sách các công trình có áp dụng giảm giá/khuyến mãi (discountAmount > 0), hỗ trợ lọc theo khoảng thời gian, hình thức giảm giá (PERCENTAGE/FIXED_AMOUNT), tìm kiếm từ khóa và phân trang.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách công trình có khuyến mãi kèm phân trang' })
+  async findDiscounts(@Query() query: QueryProjectDiscountsDto) {
+    return this.projectsService.findDiscounts(query)
   }
 
   @Get(':id')
@@ -861,6 +888,32 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiResponse({ status: 400, description: 'Dự án chưa khảo sát xong hoặc không còn ở trạng thái QUOTED' })
   async updateTotalPrice(@Param('id') id: string, @Body() dto: UpdateProjectTotalPriceDto, @CurrentUser() user: User) {
     return this.projectsService.updateTotalPrice(id, dto, user.id)
+  }
+
+  @Patch(':id/discount')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Áp dụng khuyến mãi / chiết khấu cho công trình ở trạng thái QUOTED',
+    description:
+      'Chỉ áp dụng khi toàn bộ bộ cửa đã khảo sát xong và project ở trạng thái QUOTED. Hỗ trợ giảm theo tỷ lệ % (PERCENTAGE) hoặc số tiền cố định (FIXED_AMOUNT). Hệ thống sẽ tự động lưu lại giá gốc (subtotalQuoted), số tiền đã giảm (discountAmount), lý do giảm giá (discountReason) để phục vụ quản lý và thống kê.',
+  })
+  @ApiResponse({ status: 200, description: 'Đã áp dụng khuyến mãi thành công' })
+  @ApiResponse({ status: 400, description: 'Project không ở QUOTED hoặc giá trị giảm giá không hợp lệ' })
+  async applyDiscount(@Param('id') id: string, @Body() dto: ApplyProjectDiscountDto, @CurrentUser() user: User) {
+    return this.projectsService.applyDiscount(id, dto, user.id)
+  }
+
+  @Delete(':id/discount')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Hủy bỏ khuyến mãi và khôi phục giá gốc cho công trình',
+    description:
+      'Chỉ thực hiện khi project ở trạng thái QUOTED. Khôi phục lại totalQuoted bằng giá gốc subtotalQuoted và xóa thông tin khuyến mãi.',
+  })
+  @ApiResponse({ status: 200, description: 'Đã hủy khuyến mãi và khôi phục giá gốc thành công' })
+  @ApiResponse({ status: 400, description: 'Project không ở QUOTED' })
+  async removeDiscount(@Param('id') id: string, @CurrentUser() user: User) {
+    return this.projectsService.removeDiscount(id, user.id)
   }
 
   @Patch(':id/status')

@@ -15,11 +15,15 @@ import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
 import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
+import { ApplyProjectDiscountDto } from './dto/apply-project-discount.dto'
+import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
+import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
 import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
   AluminumSystem,
+  DiscountType,
   DoorType,
   GlassOrderStatus,
   GlassType,
@@ -49,6 +53,7 @@ import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 import { CLEANING_PROJECT_STATUSES, DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
 import { NotificationsService } from '../notifications/notifications.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
+import { randomUUID } from 'node:crypto'
 import {
   calculateDoorAreaM2,
   calculateDoorPriceBreakdown,
@@ -379,17 +384,18 @@ export class ProjectsService {
    * [Luồng 1 - Bước 1] Khởi tạo hồ sơ công trình
    */
   async create(dto: CreateProjectDto, userId: string) {
-    const existing = await this.prisma.project.findUnique({
-      where: { code: dto.code },
-    })
-
-    if (existing) {
-      throw new ConflictException(`Mã công trình '${dto.code}' đã tồn tại trong hệ thống`)
+    if (dto.code) {
+      const existing = await this.prisma.project.findUnique({
+        where: { code: dto.code },
+      })
+      if (existing) {
+        throw new ConflictException(`Mã công trình '${dto.code}' đã tồn tại trong hệ thống`)
+      }
     }
 
     const project = await this.prisma.project.create({
       data: {
-        code: dto.code,
+        code: dto.code ?? `PRJ-${new Date().getFullYear()}-${randomUUID().toUpperCase()}`,
         name: dto.name,
         clientName: dto.clientName,
         clientPhone: dto.clientPhone,
@@ -463,6 +469,14 @@ export class ProjectsService {
         const totalQuoted = storedTotalQuoted > 0 ? storedTotalQuoted : calculatedTotalQuoted
         const status = project.status
 
+        const storedSubtotal = Number(project.subtotalQuoted)
+        const subtotalQuoted =
+          storedSubtotal > 0
+            ? storedSubtotal
+            : storedTotalQuoted > 0 && Number(project.discountAmount) > 0
+              ? storedTotalQuoted + Number(project.discountAmount)
+              : calculatedTotalQuoted
+
         const needsQuoteSync = project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED
         if (
           needsQuoteSync &&
@@ -475,6 +489,7 @@ export class ProjectsService {
             data: {
               status,
               totalAreaM2: new Decimal(totalAreaM2),
+              subtotalQuoted: new Decimal(subtotalQuoted),
               totalQuoted: new Decimal(totalQuoted),
             },
           })
@@ -484,6 +499,15 @@ export class ProjectsService {
           ...projectData,
           status,
           totalAreaM2,
+          unitPricePerM2,
+          subtotalQuoted,
+          discountType: project.discountType,
+          discountValue: Number(project.discountValue) || 0,
+          discountAmount: Number(project.discountAmount) || 0,
+          discountReason: project.discountReason,
+          discountNote: project.discountNote,
+          discountAppliedAt: project.discountAppliedAt,
+          discountAppliedById: project.discountAppliedById,
           totalQuoted,
         }
       }),
@@ -823,6 +847,14 @@ export class ProjectsService {
         totalAreaM2: true,
         totalQuoted: true,
         unitPricePerM2: true,
+        subtotalQuoted: true,
+        discountType: true,
+        discountValue: true,
+        discountAmount: true,
+        discountReason: true,
+        discountNote: true,
+        discountAppliedAt: true,
+        discountAppliedById: true,
         assignedTo: {
           select: {
             id: true,
@@ -981,6 +1013,20 @@ export class ProjectsService {
       updatedAt: project.updatedAt,
       doors,
       totalAreaM2,
+      unitPricePerM2,
+      subtotalQuoted:
+        Number(project.subtotalQuoted) > 0
+          ? Number(project.subtotalQuoted)
+          : Number(project.discountAmount) > 0
+            ? effectiveTotalQuoted + Number(project.discountAmount)
+            : calculatedTotalProjectPrice,
+      discountType: project.discountType,
+      discountValue: Number(project.discountValue) || 0,
+      discountAmount: Number(project.discountAmount) || 0,
+      discountReason: project.discountReason,
+      discountNote: project.discountNote,
+      discountAppliedAt: project.discountAppliedAt,
+      discountAppliedById: project.discountAppliedById,
       totalQuoted: effectiveTotalQuoted,
       totalProjectPrice: effectiveTotalQuoted,
     }
@@ -1395,6 +1441,7 @@ export class ProjectsService {
           id: true,
           status: true,
           unitPricePerM2: true,
+          subtotalQuoted: true,
           totalQuoted: true,
           doors: {
             select: {
@@ -1432,6 +1479,20 @@ export class ProjectsService {
       const oldTotalQuoted = Number(project.totalQuoted)
       const oldUnitPricePerM2 = Number(project.unitPricePerM2)
 
+      const calculatedOriginalQuoted = calculateProjectQuoted(project.doors, oldUnitPricePerM2)
+      const storedSubtotal = Number(project.subtotalQuoted)
+      const baseSubtotal = storedSubtotal > 0 ? storedSubtotal : calculatedOriginalQuoted
+
+      let discountAmount = 0
+      let discountType: DiscountType | null = null
+      let discountValue = 0
+
+      if (newTotalQuoted < baseSubtotal) {
+        discountAmount = baseSubtotal - newTotalQuoted
+        discountType = DiscountType.FIXED_AMOUNT
+        discountValue = discountAmount
+      }
+
       // Tự động tính lại đơn giá m² và làm tròn lên (Math.ceil) theo yêu cầu
       const newUnitPricePerM2 = totalAreaM2 > 0 ? Math.ceil(newTotalQuoted / totalAreaM2) : oldUnitPricePerM2
 
@@ -1440,6 +1501,14 @@ export class ProjectsService {
         data: {
           unitPricePerM2: new Decimal(newUnitPricePerM2),
           totalAreaM2: new Decimal(totalAreaM2),
+          subtotalQuoted: new Decimal(baseSubtotal),
+          discountType,
+          discountValue: new Decimal(discountValue),
+          discountAmount: new Decimal(discountAmount),
+          discountReason: dto.reason?.trim() || (discountAmount > 0 ? 'Điều chỉnh tổng giá trực tiếp' : null),
+          discountNote: dto.note?.trim() || null,
+          discountAppliedAt: discountAmount > 0 ? new Date() : null,
+          discountAppliedById: discountAmount > 0 ? shopOwnerId : null,
           totalQuoted: new Decimal(newTotalQuoted),
         },
         select: {
@@ -1448,6 +1517,13 @@ export class ProjectsService {
           status: true,
           unitPricePerM2: true,
           totalAreaM2: true,
+          subtotalQuoted: true,
+          discountType: true,
+          discountValue: true,
+          discountAmount: true,
+          discountReason: true,
+          discountNote: true,
+          discountAppliedAt: true,
           totalQuoted: true,
         },
       })
@@ -1464,6 +1540,8 @@ export class ProjectsService {
             oldUnitPricePerM2,
             newUnitPricePerM2,
             totalAreaM2,
+            subtotalQuoted: baseSubtotal,
+            discountAmount,
           },
         },
       })
@@ -1474,10 +1552,467 @@ export class ProjectsService {
           ...updatedProject,
           unitPricePerM2: Number(updatedProject.unitPricePerM2),
           totalAreaM2: Number(updatedProject.totalAreaM2),
+          subtotalQuoted: Number(updatedProject.subtotalQuoted),
+          discountAmount: Number(updatedProject.discountAmount),
           totalQuoted: Number(updatedProject.totalQuoted),
         },
       }
     })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Áp dụng khuyến mãi / chiết khấu (theo % hoặc số tiền cố định) cho dự án ở trạng thái QUOTED
+   */
+  async applyDiscount(id: string, dto: ApplyProjectDiscountDto, shopOwnerId: string) {
+    const { discountType, discountValue, discountReason, discountNote } = dto
+
+    if (discountType === DiscountType.PERCENTAGE && (discountValue <= 0 || discountValue > 100)) {
+      throw new BadRequestException('Tỷ lệ phần trăm giảm giá phải lớn hơn 0 và tối đa 100%.')
+    }
+
+    if (discountType === DiscountType.FIXED_AMOUNT && discountValue <= 0) {
+      throw new BadRequestException('Số tiền giảm giá cố định phải lớn hơn 0.')
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          unitPricePerM2: true,
+          subtotalQuoted: true,
+          totalQuoted: true,
+          doors: {
+            select: {
+              rawWidth: true,
+              rawHeight: true,
+              componentMeasurements: true,
+              quantity: true,
+              surveyQcStatus: true,
+              variantRule: {
+                select: {
+                  requiresMullionDimension: true,
+                  components: true,
+                },
+              },
+            },
+          },
+        },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException(
+          'Chỉ được áp dụng khuyến mãi khi dự án ở trạng thái QUOTED sau khi khảo sát hoàn tất.',
+        )
+      }
+
+      if (project.doors.length === 0 || project.doors.some((door) => door.surveyQcStatus !== SurveyQcStatus.APPROVED)) {
+        throw new BadRequestException('Không thể áp dụng khuyến mãi khi còn bộ cửa chưa được QC số đo duyệt đạt.')
+      }
+
+      const totalAreaM2 = calculateProjectAreaM2(project.doors)
+      const currentUnitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+      const calculatedOriginalQuoted = calculateProjectQuoted(project.doors, currentUnitPrice)
+      const storedSubtotal = Number(project.subtotalQuoted)
+
+      // Giá gốc trước khi giảm: lấy từ subtotalQuoted nếu đã có, hoặc tính từ các bộ cửa
+      const baseSubtotal = storedSubtotal > 0 ? storedSubtotal : calculatedOriginalQuoted
+      if (baseSubtotal <= 0) {
+        throw new BadRequestException('Giá gốc dự toán của công trình không hợp lệ hoặc bằng 0.')
+      }
+
+      let discountAmount = 0
+      if (discountType === DiscountType.PERCENTAGE) {
+        discountAmount = Math.round(baseSubtotal * (discountValue / 100))
+      } else {
+        discountAmount = Math.round(discountValue)
+      }
+
+      if (discountAmount <= 0) {
+        throw new BadRequestException('Số tiền giảm giá tính được phải lớn hơn 0.')
+      }
+
+      if (discountAmount > baseSubtotal) {
+        throw new BadRequestException(
+          `Số tiền giảm giá (${discountAmount.toLocaleString('vi-VN')} đ) không được vượt quá giá gốc công trình (${baseSubtotal.toLocaleString('vi-VN')} đ).`,
+        )
+      }
+
+      const newTotalQuoted = Math.max(0, baseSubtotal - discountAmount)
+      const newUnitPricePerM2 = totalAreaM2 > 0 ? Math.ceil(newTotalQuoted / totalAreaM2) : currentUnitPrice
+
+      const updated = await tx.project.update({
+        where: { id },
+        data: {
+          subtotalQuoted: new Decimal(baseSubtotal),
+          discountType,
+          discountValue: new Decimal(discountValue),
+          discountAmount: new Decimal(discountAmount),
+          discountReason: discountReason?.trim() || null,
+          discountNote: discountNote?.trim() || null,
+          discountAppliedAt: new Date(),
+          discountAppliedById: shopOwnerId,
+          totalQuoted: new Decimal(newTotalQuoted),
+          unitPricePerM2: new Decimal(newUnitPricePerM2),
+          totalAreaM2: new Decimal(totalAreaM2),
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'APPLY_PROJECT_DISCOUNT',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            subtotalQuoted: baseSubtotal,
+            discountType,
+            discountValue,
+            discountAmount,
+            discountReason,
+            totalQuoted: newTotalQuoted,
+            newUnitPricePerM2,
+          },
+        },
+      })
+
+      return {
+        message: 'Đã áp dụng khuyến mãi thành công cho công trình',
+        project: {
+          id: updated.id,
+          code: updated.code,
+          subtotalQuoted: Number(updated.subtotalQuoted),
+          discountType: updated.discountType,
+          discountValue: Number(updated.discountValue),
+          discountAmount: Number(updated.discountAmount),
+          discountReason: updated.discountReason,
+          discountNote: updated.discountNote,
+          discountAppliedAt: updated.discountAppliedAt,
+          totalQuoted: Number(updated.totalQuoted),
+          unitPricePerM2: Number(updated.unitPricePerM2),
+          totalAreaM2: Number(updated.totalAreaM2),
+        },
+      }
+    })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Hủy bỏ khuyến mãi, khôi phục lại giá gốc cho công trình QUOTED
+   */
+  async removeDiscount(id: string, shopOwnerId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          subtotalQuoted: true,
+          discountAmount: true,
+          doors: {
+            select: {
+              rawWidth: true,
+              rawHeight: true,
+              componentMeasurements: true,
+              quantity: true,
+              surveyQcStatus: true,
+              variantRule: {
+                select: {
+                  requiresMullionDimension: true,
+                  components: true,
+                },
+              },
+            },
+          },
+        },
+      })
+
+      if (!project) {
+        throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+      }
+
+      if (project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ được thao tác khuyến mãi khi công trình ở trạng thái QUOTED.')
+      }
+
+      const totalAreaM2 = calculateProjectAreaM2(project.doors)
+      const baseSubtotal =
+        Number(project.subtotalQuoted) > 0 ? Number(project.subtotalQuoted) : calculateProjectQuoted(project.doors)
+
+      const restoredUnitPricePerM2 =
+        totalAreaM2 > 0 ? Math.ceil(baseSubtotal / totalAreaM2) : DEFAULT_UNIT_PRICE_XINGFA_65
+
+      const updated = await tx.project.update({
+        where: { id },
+        data: {
+          discountType: null,
+          discountValue: new Decimal(0),
+          discountAmount: new Decimal(0),
+          discountReason: null,
+          discountNote: null,
+          discountAppliedAt: null,
+          discountAppliedById: null,
+          totalQuoted: new Decimal(baseSubtotal),
+          unitPricePerM2: new Decimal(restoredUnitPricePerM2),
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'REMOVE_PROJECT_DISCOUNT',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            restoredTotalQuoted: baseSubtotal,
+            restoredUnitPricePerM2,
+          },
+        },
+      })
+
+      return {
+        message: 'Đã hủy khuyến mãi và khôi phục giá gốc dự toán thành công',
+        project: {
+          id: updated.id,
+          code: updated.code,
+          subtotalQuoted: Number(updated.subtotalQuoted),
+          discountAmount: 0,
+          totalQuoted: Number(updated.totalQuoted),
+          unitPricePerM2: Number(updated.unitPricePerM2),
+        },
+      }
+    })
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Danh sách công trình có áp dụng khuyến mãi (kèm lọc và phân trang)
+   */
+  async findDiscounts(query: QueryProjectDiscountsDto) {
+    const page = Math.max(1, Number(query.page) || 1)
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20))
+    const skip = (page - 1) * limit
+
+    const where: Prisma.ProjectWhereInput = {
+      discountAmount: { gt: 0 },
+    }
+
+    if (query.discountType) {
+      where.discountType = query.discountType
+    }
+
+    if (query.startDate || query.endDate) {
+      const discountFilter: Prisma.DateTimeNullableFilter = {}
+      if (query.startDate) {
+        discountFilter.gte = new Date(query.startDate)
+      }
+      if (query.endDate) {
+        const end = new Date(query.endDate)
+        if (query.endDate.length <= 10) {
+          end.setHours(23, 59, 59, 999)
+        }
+        discountFilter.lte = end
+      }
+      where.discountAppliedAt = discountFilter
+    }
+
+    if (query.search?.trim()) {
+      const term = query.search.trim()
+      where.OR = [
+        { code: { contains: term, mode: 'insensitive' } },
+        { name: { contains: term, mode: 'insensitive' } },
+        { clientName: { contains: term, mode: 'insensitive' } },
+        { clientPhone: { contains: term, mode: 'insensitive' } },
+        { discountReason: { contains: term, mode: 'insensitive' } },
+      ]
+    }
+
+    const [total, projects] = await Promise.all([
+      this.prisma.project.count({ where }),
+      this.prisma.project.findMany({
+        where,
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          clientName: true,
+          clientPhone: true,
+          status: true,
+          totalAreaM2: true,
+          unitPricePerM2: true,
+          subtotalQuoted: true,
+          discountType: true,
+          discountValue: true,
+          discountAmount: true,
+          discountReason: true,
+          discountNote: true,
+          discountAppliedAt: true,
+          discountAppliedById: true,
+          totalQuoted: true,
+          createdAt: true,
+        },
+        orderBy: { discountAppliedAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+    ])
+
+    const items = projects.map((p) => {
+      const subtotal = Number(p.subtotalQuoted)
+      const discount = Number(p.discountAmount)
+      const percent = subtotal > 0 ? Math.round((discount / subtotal) * 10000) / 100 : 0
+      return {
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        clientName: p.clientName,
+        clientPhone: p.clientPhone,
+        status: p.status,
+        totalAreaM2: Number(p.totalAreaM2),
+        unitPricePerM2: Number(p.unitPricePerM2),
+        subtotalQuoted: subtotal,
+        discountType: p.discountType,
+        discountValue: Number(p.discountValue),
+        discountAmount: discount,
+        discountPercentage: percent,
+        discountReason: p.discountReason,
+        discountNote: p.discountNote,
+        discountAppliedAt: p.discountAppliedAt,
+        discountAppliedById: p.discountAppliedById,
+        totalQuoted: Number(p.totalQuoted),
+      }
+    })
+
+    return {
+      items,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Thống kê tổng hợp số tiền giảm giá & khuyến mãi
+   */
+  async getDiscountStatistics(query: DiscountStatisticsQueryDto) {
+    const where: Prisma.ProjectWhereInput = {
+      discountAmount: { gt: 0 },
+    }
+
+    if (query.startDate || query.endDate) {
+      const discountFilter: Prisma.DateTimeNullableFilter = {}
+      if (query.startDate) {
+        discountFilter.gte = new Date(query.startDate)
+      }
+      if (query.endDate) {
+        const end = new Date(query.endDate)
+        if (query.endDate.length <= 10) {
+          end.setHours(23, 59, 59, 999)
+        }
+        discountFilter.lte = end
+      }
+      where.discountAppliedAt = discountFilter
+    }
+
+    const projects = await this.prisma.project.findMany({
+      where,
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        clientName: true,
+        status: true,
+        subtotalQuoted: true,
+        discountType: true,
+        discountValue: true,
+        discountAmount: true,
+        discountReason: true,
+        totalQuoted: true,
+        discountAppliedAt: true,
+      },
+      orderBy: { discountAppliedAt: 'desc' },
+    })
+
+    const totalDiscountedProjects = projects.length
+    let totalOriginalRevenue = 0
+    let totalDiscountAmount = 0
+    let totalFinalRevenue = 0
+
+    const byDiscountType = {
+      PERCENTAGE: { count: 0, totalDiscountAmount: 0 },
+      FIXED_AMOUNT: { count: 0, totalDiscountAmount: 0 },
+    }
+
+    const reasonMap = new Map<string, { count: number; totalAmount: number }>()
+
+    for (const p of projects) {
+      const subtotal = Number(p.subtotalQuoted)
+      const discount = Number(p.discountAmount)
+      const finalPrice = Number(p.totalQuoted)
+
+      totalOriginalRevenue += subtotal
+      totalDiscountAmount += discount
+      totalFinalRevenue += finalPrice
+
+      if (p.discountType === DiscountType.PERCENTAGE) {
+        byDiscountType.PERCENTAGE.count++
+        byDiscountType.PERCENTAGE.totalDiscountAmount += discount
+      } else if (p.discountType === DiscountType.FIXED_AMOUNT) {
+        byDiscountType.FIXED_AMOUNT.count++
+        byDiscountType.FIXED_AMOUNT.totalDiscountAmount += discount
+      }
+
+      const reasonKey = p.discountReason?.trim() || 'Khác / Không ghi lý do'
+      const existing = reasonMap.get(reasonKey) || { count: 0, totalAmount: 0 }
+      existing.count++
+      existing.totalAmount += discount
+      reasonMap.set(reasonKey, existing)
+    }
+
+    const byReason = Array.from(reasonMap.entries())
+      .map(([reason, stats]) => ({
+        reason,
+        count: stats.count,
+        totalAmount: stats.totalAmount,
+      }))
+      .sort((a, b) => b.totalAmount - a.totalAmount)
+
+    const averageDiscountPercent =
+      totalOriginalRevenue > 0 ? Math.round((totalDiscountAmount / totalOriginalRevenue) * 10000) / 100 : 0
+
+    const recentDiscounts = projects.slice(0, 5).map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      clientName: p.clientName,
+      status: p.status,
+      subtotalQuoted: Number(p.subtotalQuoted),
+      discountAmount: Number(p.discountAmount),
+      totalQuoted: Number(p.totalQuoted),
+      discountReason: p.discountReason,
+      discountAppliedAt: p.discountAppliedAt,
+    }))
+
+    return {
+      summary: {
+        totalDiscountedProjects,
+        totalOriginalRevenue,
+        totalDiscountAmount,
+        totalFinalRevenue,
+        averageDiscountPercent,
+      },
+      byDiscountType,
+      byReason,
+      recentDiscounts,
+    }
   }
 
   // ===========================================================================

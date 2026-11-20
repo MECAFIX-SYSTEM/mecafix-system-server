@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger'
 import { Type } from 'class-transformer'
-import { IsNumber, IsOptional, IsPositive } from 'class-validator'
+import { IsNumber, IsOptional, IsPositive, IsString, MaxLength } from 'class-validator'
 
 export class UpdateProjectTotalPriceDto {
   @ApiPropertyOptional({
@@ -22,4 +22,22 @@ export class UpdateProjectTotalPriceDto {
   @IsNumber({ maxDecimalPlaces: 2 }, { message: 'totalQuoted phải là số hợp lệ, tối đa 2 chữ số thập phân' })
   @IsPositive({ message: 'Tổng giá tiền phải lớn hơn 0' })
   totalQuoted?: number
+
+  @ApiPropertyOptional({
+    example: 'Chủ xưởng thương lượng chốt tròn số hợp đồng',
+    description: 'Lý do điều chỉnh tổng giá tiền (phục vụ quản lý và thống kê khuyến mãi)',
+  })
+  @IsOptional()
+  @IsString({ message: 'reason phải là chuỗi ký tự' })
+  @MaxLength(255, { message: 'Lý do tối đa 255 ký tự' })
+  reason?: string
+
+  @ApiPropertyOptional({
+    example: 'Ghi chú duyệt giảm giá',
+    description: 'Ghi chú bổ sung',
+  })
+  @IsOptional()
+  @IsString({ message: 'note phải là chuỗi ký tự' })
+  @MaxLength(1000, { message: 'Ghi chú tối đa 1000 ký tự' })
+  note?: string
 }
