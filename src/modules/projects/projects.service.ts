@@ -1063,11 +1063,6 @@ export class ProjectsService {
       if (!systemCatalog?.isActive) {
         throw new BadRequestException(`Hệ nhôm ${dto.system} chưa được bật trong danh mục.`)
       }
-      if (!systemCatalog.formulaVerified) {
-        throw new BadRequestException(
-          `Công thức hệ nhôm ${dto.system} chưa được xác nhận. Chủ xưởng cần cập nhật catalog trước khi phân công.`,
-        )
-      }
       finalSystemName = systemCatalog.name
       finalGlassType = dto.glassType ?? systemCatalog.defaultGlassType
       const glassCatalog = await this.prisma.glassTypeCatalog.findUnique({
