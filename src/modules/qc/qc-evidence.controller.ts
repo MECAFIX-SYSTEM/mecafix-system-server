@@ -77,9 +77,46 @@ export class QcEvidenceController {
     if (!file) {
       throw new BadRequestException('Thiếu file ảnh trong multipart field "file".')
     }
+    if (query.category === QcEvidenceCategory.CUSTOMER_CONFIRMATION) {
+      throw new BadRequestException('Ảnh khách chốt làm phải upload qua API customer-confirmation/evidence.')
+    }
 
     await this.projectsService.getQcEvidenceUploadProject(projectId, query.category)
     return this.evidenceStorage.upload(projectId, query.category, file, user.id)
+  }
+
+  @Post(':id/customer-confirmation/evidence')
+  @Roles(UserRole.SHOP_OWNER)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Upload ảnh khách hàng xác nhận chốt làm project',
+    description:
+      'Upload ảnh qua multipart/form-data field file. Chỉ nhận JPEG, PNG hoặc WebP tối đa 10MB; project phải đang QUOTED. Response key được gửi vào POST /projects/{id}/confirm-production.',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Ảnh xác nhận được lưu vào kho riêng tư; response trả object key.' })
+  async uploadCustomerConfirmationEvidence(
+    @Param('id') projectId: string,
+    @UploadedFile() file: QcEvidenceFile | undefined,
+    @CurrentUser() user: User,
+  ) {
+    if (!file) {
+      throw new BadRequestException('Thiếu file ảnh trong multipart field "file".')
+    }
+    await this.projectsService.getCustomerConfirmationUploadProject(projectId)
+    return this.evidenceStorage.upload(projectId, QcEvidenceCategory.CUSTOMER_CONFIRMATION, file, user.id)
   }
 
   @Get(':id/qc/evidence-url')

@@ -489,15 +489,12 @@ export class CutListService {
     return built.plans
   }
 
-  /** Chốt đơn sản xuất: bóc tách + tối ưu + QUOTED -> PRODUCTION_CONFIRMED + AuditLog, trong 1 transaction. */
-  async confirmProduction(projectId: string, userId: string) {
-    let assignedFabricatorId: string | null = null
-    let projectCode: string | null = null
-
+  /** Chuẩn bị sơ đồ cắt sau khi kiểm tra cây nhôm; việc này không xác nhận khách chốt đơn. */
+  async prepareProductionCutList(projectId: string, userId: string) {
     const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({
         where: { id: projectId },
-        select: { code: true, status: true, assignedFabricatorId: true },
+        select: { status: true, assignedFabricatorId: true },
       })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
       if (project.status !== ProjectStatus.QUOTED) {
@@ -506,9 +503,6 @@ export class CutListService {
       if (!project.assignedFabricatorId) {
         throw new BadRequestException('Phải giao thợ cắt và thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
       }
-
-      assignedFabricatorId = project.assignedFabricatorId
-      projectCode = project.code
 
       // Tính sơ đồ 1 lần (đã trừ méo từng cây), rồi kiểm tra MỌI CÂY của MỌI loại đã kiểm tra + QC đạt.
       // LƯŨ Ý (lỗi 2): số cây (totalStockBars) có thể thay đổi sau khi thợ cắt nhập méo (VD 5 → 6 cây).
@@ -549,15 +543,6 @@ export class CutListService {
       await this.savePlans(tx, projectId, built)
       const plans = built.plans
 
-      // Đổi trạng thái có điều kiện: 2 người bấm chốt cùng lúc thì chỉ 1 người thành công
-      const transition = await tx.project.updateMany({
-        where: { id: projectId, status: ProjectStatus.QUOTED },
-        data: { status: ProjectStatus.PRODUCTION_CONFIRMED },
-      })
-      if (transition.count !== 1) {
-        throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
-      }
-
       // LUU Y: barIndex trong cuttingPatterns khi cac cay co meo giong nhau (sortByFill=true)
       // la thu tu cat, khong phai cay vat ly. De lay meo dung tung cay vat ly, doc tu barStates.
       const trimmedBars = plans
@@ -572,7 +557,7 @@ export class CutListService {
       await tx.auditLog.create({
         data: {
           userId,
-          action: 'CONFIRM_PRODUCTION',
+          action: 'PREPARE_PRODUCTION_CUT_LIST',
           targetEntity: 'Project',
           targetId: projectId,
           metaData: {
@@ -597,16 +582,6 @@ export class CutListService {
         saved.map((r) => ({ ...r, isPreview: false })),
       )
     }, LONG_TX_OPTIONS)
-
-    if (projectCode) {
-      void this.notificationsService
-        ?.notifyCutListReady({
-          fabricatorId: assignedFabricatorId,
-          projectCode,
-          projectId,
-        })
-        .catch(() => undefined)
-    }
 
     return result
   }

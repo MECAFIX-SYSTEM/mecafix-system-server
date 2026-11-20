@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer'
 import { ValidationError, validate } from 'class-validator'
-import { DoorType } from '@prisma/client'
+import { AluminumSystem, DoorType } from '@prisma/client'
 import { PresetDoorsDto } from '../dto/preset-doors.dto'
 
 describe('PresetDoorsDto', () => {
@@ -11,6 +11,7 @@ describe('PresetDoorsDto', () => {
         {
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
+          system: AluminumSystem.XINGFA_65,
           variantKey: 'DOOR_SPLIT',
           componentPanels: [
             { position: 'TOP', numPanels: '1' },
@@ -30,6 +31,7 @@ describe('PresetDoorsDto', () => {
         {
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
+          system: AluminumSystem.XINGFA_65,
           variantKey: 'DOOR_SPLIT',
           componentPanels: [{ position: 'BOTTOM', numPanels: 3 }],
         },
@@ -40,5 +42,17 @@ describe('PresetDoorsDto', () => {
     const hasMaxError = (validationErrors: ValidationError[]): boolean =>
       validationErrors.some((error) => error.constraints?.max !== undefined || hasMaxError(error.children ?? []))
     expect(hasMaxError(errors)).toBe(true)
+  })
+
+  it('requires an aluminum system per door instead of inheriting it from the project', async () => {
+    const dto = plainToInstance(PresetDoorsDto, {
+      totalDoors: 1,
+      doors: [{ code: 'D1', doorType: DoorType.CASEMENT_DOOR, variantKey: 'DOOR_SINGLE' }],
+    })
+
+    const errors = await validate(dto)
+    const hasSystemError = (validationErrors: ValidationError[]): boolean =>
+      validationErrors.some((error) => error.property === 'system' || hasSystemError(error.children ?? []))
+    expect(hasSystemError(errors)).toBe(true)
   })
 })

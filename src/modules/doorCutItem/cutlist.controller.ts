@@ -201,16 +201,17 @@ const PLAN_NOT_FOUND = 'Loại cây này chưa có sơ đồ cắt'
 export class CutListController {
   constructor(private readonly cutListService: CutListService) {}
 
-  @Post('confirm-production')
+  @Post('prepare-production')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Chốt sản xuất: tối ưu cắt nhôm rồi chuyển QUOTED → PRODUCTION_CONFIRMED',
-    description: `...`,
+    summary: '[CHỦ XƯỞNG] Chuẩn bị sơ đồ cắt sau khi kiểm tra cây nhôm',
+    description:
+      'Tối ưu và lưu sơ đồ cắt khi project đang QUOTED, nhưng không chuyển trạng thái. Chỉ POST /projects/{id}/confirm-production sau khi có tiền cọc và ảnh xác nhận khách hàng mới chuyển project sang PRODUCTION_CONFIRMED.',
   })
   @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
   @ApiResponse({
     status: 201,
-    description: 'Đã chốt sản xuất. Trả danh sách loại cây cần cắt, đã sắp theo thứ tự cắt.',
+    description: 'Đã lưu sơ đồ cắt; project vẫn ở QUOTED.',
     schema: successSchema(CutListPlanListEnvelopeDto, { success: true, data: SAMPLE_LIST }),
   })
   @ApiResponse({
@@ -218,18 +219,18 @@ export class CutListController {
     description: '...',
     schema: errorSchema(
       400,
-      'Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED',
-      `${BASE_PATH}/confirm-production`,
+      'Chỉ chuẩn bị sơ đồ cắt khi dự án đang ở trạng thái QUOTED',
+      `${BASE_PATH}/prepare-production`,
     ),
   })
   @ApiForbiddenResponse({
     description: 'Tài khoản không phải SHOP_OWNER',
-    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/confirm-production`),
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/prepare-production`),
   })
   @ApiResponse({
     status: 404,
     description: PROJECT_NOT_FOUND,
-    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/confirm-production`),
+    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/prepare-production`),
   })
   @ApiResponse({
     status: 409,
@@ -237,11 +238,11 @@ export class CutListController {
     schema: errorSchema(
       409,
       'Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại',
-      `${BASE_PATH}/confirm-production`,
+      `${BASE_PATH}/prepare-production`,
     ),
   })
-  confirmProduction(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
-    return this.cutListService.confirmProduction(projectId, user.id)
+  prepareProduction(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.cutListService.prepareProductionCutList(projectId, user.id)
   }
 
   @Get()

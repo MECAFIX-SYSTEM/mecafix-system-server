@@ -14,6 +14,7 @@ import { ProjectsModule } from './modules/projects/projects.module'
 import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-profiles.module'
 import { QcModule } from './modules/qc/qc.module'
 import { DoorAssignmentsModule } from './modules/door-assignments/door-assignments.module'
+import { PricingCatalogModule } from './modules/pricing-catalog/pricing-catalog.module'
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { DoorAssignmentsModule } from './modules/door-assignments/door-assignmen
     AluminumProfilesModule,
     QcModule,
     DoorAssignmentsModule,
+    PricingCatalogModule,
   ],
 })
 export class AppModule {}

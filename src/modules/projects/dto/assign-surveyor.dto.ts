@@ -1,5 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { IsString, IsNotEmpty, IsEnum, IsNumber, IsPositive, IsOptional, ValidateNested } from 'class-validator'
+import {
+  IsString,
+  IsNotEmpty,
+  IsEnum,
+  IsNumber,
+  IsPositive,
+  IsOptional,
+  ValidateNested,
+  Matches,
+  MaxLength,
+  IsDateString,
+} from 'class-validator'
 import { Type } from 'class-transformer'
 import { AluminumSystem, GlassType } from '@prisma/client'
 import { AssignmentDurationDto } from './assignment-duration.dto'
@@ -90,40 +101,40 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   @IsNotEmpty({ message: 'surveyorId không được để trống' })
   surveyorId: string
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 'Anh Nam Villa Ecopark',
-    description: 'Tên khách hàng chủ nhà',
+    description: 'Có thể cập nhật tên khách hàng khi phân công nếu cần.',
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty({ message: 'clientName không được để trống' })
-  clientName: string
+  clientName?: string
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: '0988776655',
-    description: 'Số điện thoại khách hàng để thợ liên hệ hẹn đo',
+    description: 'Có thể cập nhật số điện thoại khách hàng khi phân công nếu cần.',
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty({ message: 'clientPhone không được để trống' })
-  clientPhone: string
+  @Matches(/^[0-9]{10}$/, { message: 'Số điện thoại phải bao gồm đúng 10 chữ số' })
+  clientPhone?: string
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
-    description: 'Địa chỉ công trình thực tế để thợ tới đo đạc',
+    description: 'Có thể cập nhật địa chỉ công trình khi phân công nếu cần.',
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty({ message: 'clientAddress không được để trống' })
-  clientAddress: string
+  clientAddress?: string
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     enum: AluminumSystem,
-    default: AluminumSystem.XINGFA_65,
     example: AluminumSystem.XINGFA_65,
     description:
-      'Hệ nhôm: XINGFA_65 (Chuẩn xưởng - không cần truyền glassType, customSystemName, formula) | OTHER_SYSTEM (Bắt buộc truyền đủ thông tin)',
+      'Hệ nhôm gợi ý cho project, tùy chọn. Hệ nhôm thực tế bắt buộc chọn riêng cho từng bộ cửa trong POST /doors/preset-doors/{projectId}.',
   })
+  @IsOptional()
   @IsEnum(AluminumSystem, { message: 'system không hợp lệ' })
-  @IsNotEmpty()
-  system: AluminumSystem
+  system?: AluminumSystem
 
   @ApiPropertyOptional({
     example: 'Xingfa 100 Biệt Thự',
@@ -136,7 +147,8 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   @ApiPropertyOptional({
     enum: GlassType,
     example: GlassType.TEMPERED_10MM,
-    description: 'Loại kính (BẮT BUỘC khi system là OTHER_SYSTEM. Với XINGFA_65 tự động là TEMPERED_8MM)',
+    description:
+      'Loại kính mặc định tương thích cho project. Loại kính thực tế có thể chọn riêng cho từng bộ cửa trong preset-doors.',
   })
   @IsEnum(GlassType)
   @IsOptional()
@@ -144,7 +156,8 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
 
   @ApiPropertyOptional({
     example: 3200000,
-    description: 'Đơn giá VNĐ / m2 (BẮT BUỘC khi system là OTHER_SYSTEM. Với XINGFA_65 tự động là 2.500.000 đ/m2)',
+    description:
+      'Đơn giá mặc định tương thích cho project/OTHER_SYSTEM cũ. Báo giá bộ cửa mới lấy giá khung từ pricing-catalog.',
   })
   @IsNumber({}, { message: 'unitPricePerM2 phải là số' })
   @IsPositive({ message: 'Đơn giá phải là số dương' })
@@ -154,10 +167,24 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   @ApiPropertyOptional({
     type: CustomSystemFormulaDto,
     description:
-      'Công thức trừ hèm (BẮT BUỘC khi system là OTHER_SYSTEM, phải truyền ít nhất 1 loại công thức: casementDoor, casementWindow hoặc fixedWindow)',
+      'Công thức mặc định tương thích cho OTHER_SYSTEM cũ; hệ nhôm mới lấy công thức riêng đã xác nhận từ pricing-catalog.',
   })
   @IsOptional()
   @ValidateNested()
   @Type(() => CustomSystemFormulaDto)
   customFormula?: CustomSystemFormulaDto
+
+  @ApiPropertyOptional({ example: 'Đen nhám', description: 'Màu nhôm mặc định của project, tùy chọn.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  aluminumColor?: string
+
+  @ApiPropertyOptional({
+    example: '2026-12-15T17:00:00+07:00',
+    description: 'Ngày giờ bàn giao dự kiến (ISO 8601 kèm múi giờ), tùy chọn.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expectedDeliveryAt?: string
 }

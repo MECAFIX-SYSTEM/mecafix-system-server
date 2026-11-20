@@ -5,4 +5,5 @@ export enum QcEvidenceCategory {
   GLASS = 'glass',
   ON_SITE_INSTALLATION = 'on-site-installation',
   FINAL_HANDOVER = 'final-handover',
+  CUSTOMER_CONFIRMATION = 'customer-confirmation',
 }

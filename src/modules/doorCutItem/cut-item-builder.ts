@@ -14,12 +14,13 @@
  *   KBĐ = khung bao đứng, KBN = khung bao ngang, CĐ = cánh đứng, CN = cánh ngang
  */
 import { BadRequestException } from '@nestjs/common'
-import { DoorType, Prisma, ProfileRole, SupportedSwing } from '@prisma/client'
+import { AluminumSystem, DoorType, Prisma, ProfileRole, SupportedSwing } from '@prisma/client'
 
 type Db = Prisma.TransactionClient
 
 interface RuleLite {
   id: string
+  system: AluminumSystem
   profileCode: string
   profileName: string
   customSystemName: string | null
@@ -117,27 +118,32 @@ function toAutoLabel(code: string): string {
 export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.DoorCutItemCreateManyInput[]> {
   const project = await db.project.findUnique({
     where: { id: projectId },
-    select: { system: true, customSystemName: true },
+    select: { id: true },
   })
   if (!project) throw new BadRequestException('Không tìm thấy dự án')
 
-  const [doors, rules] = await Promise.all([
-    db.door.findMany({
-      where: { projectId },
-      include: { variantRule: { select: { variantKey: true } } },
-      orderBy: { code: 'asc' },
-    }),
-    db.profileProductionRule.findMany({
-      where: { system: project.system },
-      orderBy: { profileCode: 'asc' },
-    }),
-  ])
+  const doors = await db.door.findMany({
+    where: { projectId },
+    include: { variantRule: { select: { variantKey: true } } },
+    orderBy: { code: 'asc' },
+  })
   if (doors.length === 0) throw new BadRequestException('Dự án chưa có bộ cửa nào')
 
-  const pick = (doorType: DoorType, role: ProfileRole, swing: SupportedSwing): RuleLite | undefined => {
-    const candidates = rules.filter((r) => r.doorType === doorType && r.role === role)
+  const rules = await db.profileProductionRule.findMany({
+    where: { system: { in: [...new Set(doors.map((door) => door.system))] } },
+    orderBy: { profileCode: 'asc' },
+  })
+
+  const pick = (
+    system: AluminumSystem,
+    systemName: string | null,
+    doorType: DoorType,
+    role: ProfileRole,
+    swing: SupportedSwing,
+  ): RuleLite | undefined => {
+    const candidates = rules.filter((r) => r.system === system && r.doorType === doorType && r.role === role)
     const pool = (list: typeof candidates) =>
-      list.find((r) => project.customSystemName && r.customSystemName === project.customSystemName) ?? list[0]
+      list.find((r) => systemName && r.customSystemName === systemName) ?? list[0]
     return (
       pool(candidates.filter((r) => r.supportedSwing === swing)) ??
       pool(candidates.filter((r) => r.supportedSwing === SupportedSwing.NONE))
@@ -150,6 +156,7 @@ export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.D
   for (const door of doors) {
     const label = toAutoLabel(door.code)
     const variantKey = door.variantRule?.variantKey
+    const systemName = door.system === AluminumSystem.OTHER_SYSTEM ? door.systemNameSnapshot : null
 
     let measurements = readMeasurements(door.componentMeasurements)
     if (measurements.length === 0 && Number(door.rawWidth) > 0 && Number(door.rawHeight) > 0) {
@@ -204,9 +211,9 @@ export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.D
       }
 
       // --- KHUNG BAO (theo phủ bì) ---
-      const frame = pick(m.doorType, ProfileRole.FRAME, SupportedSwing.NONE)
+      const frame = pick(door.system, systemName, m.doorType, ProfileRole.FRAME, SupportedSwing.NONE)
       if (!frame) {
-        missing.add(`${m.doorType} / FRAME`)
+        missing.add(`${door.code} (${door.system}) / ${m.doorType} / FRAME`)
       } else {
         push(frame, 'KBĐ', 'Khung bao đứng', m.rawHeight, true)
         push(frame, 'KBN', 'Khung bao ngang', m.rawWidth, false)
@@ -215,9 +222,9 @@ export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.D
       // --- CÁNH (theo hướng mở) ---
       if (m.doorType !== DoorType.FIXED_WINDOW) {
         const swing = resolveSwing(variantKey, m.position)
-        const sash = pick(m.doorType, ProfileRole.SASH, swing)
+        const sash = pick(door.system, systemName, m.doorType, ProfileRole.SASH, swing)
         if (!sash) {
-          missing.add(`${m.doorType} / SASH / ${swing}`)
+          missing.add(`${door.code} (${door.system}) / ${m.doorType} / SASH / ${swing}`)
         } else {
           if (!(m.sashWidth > 0 && m.sashHeight > 0)) {
             throw new BadRequestException(`Bộ cửa ${door.code} khoang ${m.position} chưa có kích thước cánh`)
@@ -235,7 +242,7 @@ export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.D
 
   if (missing.size > 0) {
     throw new BadRequestException(
-      `Danh mục cây nhôm (aluminum-profiles) chưa khai báo đủ cho hệ ${project.system}: ${[...missing].join('; ')}. ` +
+      `Danh mục cây nhôm chưa khai báo đủ theo từng hệ nhôm/cửa: ${[...missing].join('; ')}. ` +
         'Chủ xưởng cần thêm các loại cây này trước khi tối ưu cắt.',
     )
   }
