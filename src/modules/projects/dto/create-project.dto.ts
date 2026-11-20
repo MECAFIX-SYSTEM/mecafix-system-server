@@ -1,5 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger'
-import { IsNotEmpty, IsString, Matches } from 'class-validator'
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
+import { AluminumSystem } from '@prisma/client'
+import { IsDateString, IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator'
 
 export class CreateProjectDto {
   @ApiProperty({
@@ -42,4 +43,30 @@ export class CreateProjectDto {
   @IsString({ message: 'Địa chỉ phải là chuỗi ký tự' })
   @IsNotEmpty({ message: 'Địa chỉ công trình không được để trống' })
   clientAddress: string
+
+  @ApiPropertyOptional({
+    enum: AluminumSystem,
+    description:
+      'Hệ nhôm gợi ý cho công trình. Hệ nhôm thực tế và công thức phải được chọn riêng ở từng bộ cửa khi khảo sát.',
+  })
+  @IsOptional()
+  @IsEnum(AluminumSystem)
+  system?: AluminumSystem
+
+  @ApiPropertyOptional({
+    example: 'Đen nhám',
+    description: 'Màu nhôm mặc định của công trình; có thể đổi theo từng cửa.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  aluminumColor?: string
+
+  @ApiPropertyOptional({
+    example: '2026-12-15T17:00:00+07:00',
+    description: 'Ngày giờ bàn giao dự kiến, ISO 8601 kèm múi giờ.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expectedDeliveryAt?: string
 }

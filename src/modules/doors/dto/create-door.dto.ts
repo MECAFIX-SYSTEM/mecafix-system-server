@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { IsString, IsNotEmpty, IsEnum, IsNumber, IsPositive, IsOptional, Min, Max } from 'class-validator'
-import { DoorType, OpeningDirection } from '@prisma/client'
+import { AluminumSystem, DoorType, GlassType, OpeningDirection } from '@prisma/client'
 
 export class CreateDoorDto {
   @ApiProperty({
@@ -27,6 +27,23 @@ export class CreateDoorDto {
   @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
   @IsNotEmpty()
   doorType: DoorType
+
+  @ApiProperty({ enum: AluminumSystem, description: 'Hệ nhôm được chọn riêng cho bộ cửa này.' })
+  @IsEnum(AluminumSystem)
+  system: AluminumSystem
+
+  @ApiPropertyOptional({ enum: GlassType, description: 'Loại kính riêng cho bộ cửa; mặc định theo hệ nhôm.' })
+  @IsOptional()
+  @IsEnum(GlassType)
+  glassType?: GlassType
+
+  @ApiPropertyOptional({
+    example: 'Đen nhám',
+    description: 'Màu nhôm riêng cho cửa; nếu bỏ trống thì dùng màu mặc định của project.',
+  })
+  @IsOptional()
+  @IsString()
+  aluminumColor?: string
 
   @ApiProperty({
     enum: OpeningDirection,

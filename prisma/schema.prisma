@@ -38,15 +38,21 @@ enum DoorType {
 
 enum AluminumSystem {
   XINGFA_65
+  XINGFA_55
+  PMA_55
+  VIET_PHAP_4500
   OTHER_SYSTEM
 }
 
 enum GlassType {
+  TEMPERED_6MM // Cường lực 6 ly
   TEMPERED_8MM // Cường lực 8 ly
   TEMPERED_10MM // Cường lực 10 ly
+  TEMPERED_12MM // Cường lực 12 ly
   LAMINATED_8_38MM // Dán an toàn 8.38 ly
   LAMINATED_10_38MM // Dán an toàn 10.38 ly
-  INSULATED_DOUBLE // Hộp kính hút chân không
+  LAMINATED_12_76MM // Dán an toàn 12.76 ly
+  INSULATED_DOUBLE // Kính hộp 2 lớp
 }
 
 enum TaskType {
@@ -160,18 +166,47 @@ model AluminumProfile {
   @@index([system])
 }
 
+model AluminumSystemCatalog {
+  system             AluminumSystem @id
+  name               String
+  defaultGlassType   GlassType      @default(TEMPERED_8MM)
+  framePricePerM2    Decimal        @db.Decimal(12, 2)
+  calculationFormula Json
+  formulaVerified    Boolean        @default(false)
+  isSamplePrice      Boolean        @default(true)
+  isActive           Boolean        @default(true)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([isActive])
+}
+
+model GlassTypeCatalog {
+  glassType     GlassType @id
+  name          String
+  pricePerM2    Decimal   @db.Decimal(12, 2)
+  isSamplePrice Boolean   @default(true)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([isActive])
+}
+
 // =========================================================================
 // 3. PROJECT & DOORS (Hồ sơ công trình & Chi tiết bóc tách)
 // =========================================================================
 
 model Project {
-  id            String        @id @default(uuid())
-  code          String        @unique // PRJ-2026-001
-  name          String
-  clientName    String
-  clientPhone   String
-  clientAddress String        @db.Text
-  status        ProjectStatus @default(SURVEYING)
+  id                 String        @id @default(uuid())
+  code               String        @unique // PRJ-2026-001
+  name               String
+  clientName         String
+  clientPhone        String
+  clientAddress      String        @db.Text
+  aluminumColor      String?
+  expectedDeliveryAt DateTime?
+  status             ProjectStatus @default(SURVEYING)
 
   // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
   assignedToId         String?
@@ -186,11 +221,14 @@ model Project {
   customConfig         Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
   // Dòng tiền báo giá (Luồng 1)
-  totalAreaM2     Decimal @default(0) @db.Decimal(16, 8)
-  totalQuoted     Decimal @default(0) @db.Decimal(12, 2)
-  depositPaid     Decimal @default(0) @db.Decimal(12, 2)
-  pdfQuoteUrl     String?
-  isQuoteApproved Boolean @default(false)
+  totalAreaM2                      Decimal   @default(0) @db.Decimal(16, 8)
+  totalQuoted                      Decimal   @default(0) @db.Decimal(12, 2)
+  depositPaid                      Decimal   @default(0) @db.Decimal(12, 2)
+  productionConfirmedAt            DateTime?
+  productionConfirmedById          String?
+  customerConfirmationEvidenceKeys Json?
+  pdfQuoteUrl                      String?
+  isQuoteApproved                  Boolean   @default(false)
 
   // Quyết toán tài chính & Lợi nhuận (Luồng 5)
   materialCost      Decimal @default(0) @db.Decimal(12, 2)
@@ -245,13 +283,19 @@ model Door {
   variantRuleId String?
   variantRule   DoorVariantRule? @relation(fields: [variantRuleId], references: [id], onDelete: SetNull)
 
-  rawWidth              Decimal @db.Decimal(8, 2) // mm phủ bì
-  rawHeight             Decimal @db.Decimal(8, 2) // mm phủ bì
+  rawWidth              Decimal  @db.Decimal(8, 2) // mm phủ bì
+  rawHeight             Decimal  @db.Decimal(8, 2) // mm phủ bì
+  systemNameSnapshot    String?
+  aluminumColor         String?
+  glassNameSnapshot     String?
+  framePriceSnapshot    Decimal? @db.Decimal(12, 2)
+  glassPriceSnapshot    Decimal? @db.Decimal(12, 2)
+  systemFormulaSnapshot Json?
   numPanels             Int? // Số cánh cho cửa đơn; null với cửa fix/cửa chia đố
   componentPanels       Json? // Số cánh từng component cửa chia đố: [{ position, numPanels }]
   componentMeasurements Json? // Số đo và kích thước kính lý thuyết theo từng khoang cửa chia đố
-  quantity              Int     @default(1)
-  wallNotes             String? @db.Text
+  quantity              Int      @default(1)
+  wallNotes             String?  @db.Text
   hardwareConfig        Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
