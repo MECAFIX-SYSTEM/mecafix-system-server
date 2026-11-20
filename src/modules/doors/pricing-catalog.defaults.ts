@@ -56,8 +56,6 @@ export const ALUMINUM_SYSTEM_CATALOG_DEFAULTS = [
     defaultGlassType: GlassType.TEMPERED_8MM,
     framePricePerM2: 1_750_000,
     calculationFormula: XINGFA_65_FORMULA,
-    formulaVerified: true,
-    isSamplePrice: true,
   },
   {
     system: AluminumSystem.XINGFA_55,
@@ -65,8 +63,6 @@ export const ALUMINUM_SYSTEM_CATALOG_DEFAULTS = [
     defaultGlassType: GlassType.TEMPERED_8MM,
     framePricePerM2: 1_550_000,
     calculationFormula: XINGFA_55_FORMULA,
-    formulaVerified: false,
-    isSamplePrice: true,
   },
   {
     system: AluminumSystem.PMA_55,
@@ -74,8 +70,6 @@ export const ALUMINUM_SYSTEM_CATALOG_DEFAULTS = [
     defaultGlassType: GlassType.TEMPERED_8MM,
     framePricePerM2: 1_450_000,
     calculationFormula: PMA_55_FORMULA,
-    formulaVerified: false,
-    isSamplePrice: true,
   },
   {
     system: AluminumSystem.VIET_PHAP_4500,
@@ -83,8 +77,6 @@ export const ALUMINUM_SYSTEM_CATALOG_DEFAULTS = [
     defaultGlassType: GlassType.TEMPERED_8MM,
     framePricePerM2: 1_350_000,
     calculationFormula: VIET_PHAP_4500_FORMULA,
-    formulaVerified: false,
-    isSamplePrice: true,
   },
   {
     system: AluminumSystem.OTHER_SYSTEM,
@@ -92,38 +84,32 @@ export const ALUMINUM_SYSTEM_CATALOG_DEFAULTS = [
     defaultGlassType: GlassType.TEMPERED_8MM,
     framePricePerM2: 1_750_000,
     calculationFormula: XINGFA_65_FORMULA,
-    formulaVerified: false,
-    isSamplePrice: true,
   },
 ] as const
 
 export const GLASS_TYPE_CATALOG_DEFAULTS = [
-  { glassType: GlassType.TEMPERED_6MM, name: 'Kính cường lực 6mm', pricePerM2: 720_000, isSamplePrice: true },
-  { glassType: GlassType.TEMPERED_8MM, name: 'Kính cường lực 8mm', pricePerM2: 880_000, isSamplePrice: true },
-  { glassType: GlassType.TEMPERED_10MM, name: 'Kính cường lực 10mm', pricePerM2: 1_050_000, isSamplePrice: true },
-  { glassType: GlassType.TEMPERED_12MM, name: 'Kính cường lực 12mm', pricePerM2: 1_300_000, isSamplePrice: true },
+  { glassType: GlassType.TEMPERED_6MM, name: 'Kính cường lực 6mm', pricePerM2: 720_000 },
+  { glassType: GlassType.TEMPERED_8MM, name: 'Kính cường lực 8mm', pricePerM2: 880_000 },
+  { glassType: GlassType.TEMPERED_10MM, name: 'Kính cường lực 10mm', pricePerM2: 1_050_000 },
+  { glassType: GlassType.TEMPERED_12MM, name: 'Kính cường lực 12mm', pricePerM2: 1_300_000 },
   {
     glassType: GlassType.LAMINATED_8_38MM,
     name: 'Kính dán an toàn 8.38mm',
     pricePerM2: 1_200_000,
-    isSamplePrice: true,
   },
   {
     glassType: GlassType.LAMINATED_10_38MM,
     name: 'Kính dán an toàn 10.38mm',
     pricePerM2: 1_450_000,
-    isSamplePrice: true,
   },
   {
     glassType: GlassType.LAMINATED_12_76MM,
     name: 'Kính dán an toàn 12.76mm',
     pricePerM2: 1_600_000,
-    isSamplePrice: true,
   },
   {
     glassType: GlassType.INSULATED_DOUBLE,
     name: 'Kính hộp cách âm cách nhiệt',
     pricePerM2: 1_800_000,
-    isSamplePrice: true,
   },
 ] as const

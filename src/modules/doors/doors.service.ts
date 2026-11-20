@@ -218,8 +218,8 @@ export class DoorsService {
     // Project fields remain defaults for older callers; explicit door choices override them.
     const system = dto.system
     const systemCatalog = await this.prisma.aluminumSystemCatalog.findUnique({ where: { system } })
-    if (!systemCatalog?.isActive || !systemCatalog.formulaVerified) {
-      throw new BadRequestException('Hệ nhôm chưa được cấu hình hoặc xác nhận công thức trong danh mục giá.')
+    if (!systemCatalog?.isActive) {
+      throw new BadRequestException('Hệ nhôm chưa được bật trong danh mục giá.')
     }
     const glassType = dto.glassType ?? systemCatalog.defaultGlassType
     const glassCatalog = await this.prisma.glassTypeCatalog.findUnique({ where: { glassType } })
@@ -492,8 +492,8 @@ export class DoorsService {
       const system = dto.system ?? door.system
       const systemChanged = system !== door.system
       const systemCatalog = await tx.aluminumSystemCatalog.findUnique({ where: { system } })
-      if (!systemCatalog || (systemChanged && (!systemCatalog.isActive || !systemCatalog.formulaVerified))) {
-        throw new BadRequestException('Hệ nhôm chưa hoạt động hoặc công thức chưa được xác nhận trong danh mục.')
+      if (!systemCatalog || (systemChanged && !systemCatalog.isActive)) {
+        throw new BadRequestException('Hệ nhôm chưa được bật trong danh mục.')
       }
       const glassType = dto.glassType ?? (systemChanged ? systemCatalog.defaultGlassType : door.glassType)
       const glassCatalog = await tx.glassTypeCatalog.findUnique({ where: { glassType } })
@@ -1070,11 +1070,6 @@ export class DoorsService {
       const systemCatalog = systemCatalogMap.get(system)
       if (!systemCatalog || !systemCatalog.isActive) {
         throw new BadRequestException(`Bộ cửa ${item.code}: hệ nhôm ${system} chưa được bật trong danh mục.`)
-      }
-      if (!systemCatalog.formulaVerified) {
-        throw new BadRequestException(
-          `Bộ cửa ${item.code}: công thức ${system} chưa được xác nhận. Chủ xưởng cần cập nhật catalog trước khi giao đo.`,
-        )
       }
       const glassType = item.glassType ?? systemCatalog.defaultGlassType
       const glassCatalog = glassCatalogMap.get(glassType)

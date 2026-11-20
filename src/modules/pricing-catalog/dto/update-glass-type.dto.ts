@@ -13,10 +13,5 @@ export class UpdateGlassTypeDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()
-  isSamplePrice?: boolean
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
   isActive?: boolean
 }
