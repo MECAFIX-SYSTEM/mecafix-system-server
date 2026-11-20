@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import {
   Injectable,
   NotFoundException,
@@ -13,8 +12,10 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
+import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
@@ -49,6 +50,7 @@ import { NotificationsService } from '../notifications/notifications.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import {
   calculateDoorAreaM2,
+  calculateDoorPriceBreakdown,
   calculateProjectAreaM2,
   calculateProjectQuoted,
   DEFAULT_UNIT_PRICE_XINGFA_65,
@@ -391,6 +393,9 @@ export class ProjectsService {
         clientName: dto.clientName,
         clientPhone: dto.clientPhone,
         clientAddress: dto.clientAddress,
+        ...(dto.system !== undefined && { system: dto.system }),
+        ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+        ...(dto.expectedDeliveryAt !== undefined && { expectedDeliveryAt: new Date(dto.expectedDeliveryAt) }),
         status: ProjectStatus.SURVEYING,
       },
     })
@@ -421,6 +426,17 @@ export class ProjectsService {
             rawHeight: true,
             quantity: true,
             componentMeasurements: true,
+            componentPanels: true,
+            numPanels: true,
+            system: true,
+            glassType: true,
+            systemNameSnapshot: true,
+            aluminumColor: true,
+            glassNameSnapshot: true,
+            framePriceSnapshot: true,
+            glassPriceSnapshot: true,
+            glassWidthTheory: true,
+            glassHeightTheory: true,
             variantRule: {
               select: {
                 requiresMullionDimension: true,
@@ -539,6 +555,17 @@ export class ProjectsService {
             rawHeight: true,
             quantity: true,
             componentMeasurements: true,
+            componentPanels: true,
+            numPanels: true,
+            system: true,
+            glassType: true,
+            systemNameSnapshot: true,
+            aluminumColor: true,
+            glassNameSnapshot: true,
+            framePriceSnapshot: true,
+            glassPriceSnapshot: true,
+            glassWidthTheory: true,
+            glassHeightTheory: true,
             wallNotes: true,
             surveyQcStatus: true,
             qcTickets: {
@@ -575,10 +602,16 @@ export class ProjectsService {
       const now = new Date()
       const doors = project.doors.map((door) => {
         const isMeasured = isSurveyDoorMeasured(door)
+        const priceBreakdown = calculateDoorPriceBreakdown(
+          door,
+          Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
+        )
         return {
           ...door,
           rawWidth: Number(door.rawWidth),
           rawHeight: Number(door.rawHeight),
+          ...priceBreakdown,
+          totalDoorPrice: priceBreakdown.total,
           isMeasured,
           measurementStatus: isMeasured ? 'MEASURED' : 'PENDING',
           latestSurveyQc: door.qcTickets[0] ?? null,
@@ -765,6 +798,9 @@ export class ProjectsService {
         clientName: true,
         clientPhone: true,
         clientAddress: true,
+        aluminumColor: true,
+        expectedDeliveryAt: true,
+        system: true,
         status: true,
         createdAt: true,
         updatedAt: true,
@@ -797,6 +833,15 @@ export class ProjectsService {
             glassHeightTheory: true,
             quantity: true,
             componentMeasurements: true,
+            componentPanels: true,
+            numPanels: true,
+            system: true,
+            glassType: true,
+            systemNameSnapshot: true,
+            aluminumColor: true,
+            glassNameSnapshot: true,
+            framePriceSnapshot: true,
+            glassPriceSnapshot: true,
             variantRule: {
               select: {
                 variantKey: true,
@@ -839,6 +884,7 @@ export class ProjectsService {
     }
     const doors = project.doors.map((door) => {
       const areaM2PerDoor = calculateDoorAreaM2(door)
+      const priceBreakdown = calculateDoorPriceBreakdown(door, unitPricePerM2)
       const storedMeasurements: unknown = door.componentMeasurements
       const componentMeasurements: unknown[] = Array.isArray(storedMeasurements)
         ? storedMeasurements.map((measurement: unknown) => measurement)
@@ -878,10 +924,17 @@ export class ProjectsService {
         id: door.id,
         code: door.code,
         doorType: door.doorType,
+        system: door.system,
+        systemName: door.systemNameSnapshot,
+        aluminumColor: door.aluminumColor,
+        glassType: door.glassType,
+        glassName: door.glassNameSnapshot,
         rawWidthMm: Number(door.rawWidth),
         rawHeightMm: Number(door.rawHeight),
         glassMeasurements,
-        totalDoorPrice: Math.round(areaM2PerDoor * unitPricePerM2 * door.quantity),
+        areaM2PerDoor,
+        ...priceBreakdown,
+        totalDoorPrice: priceBreakdown.total,
         variant: door.variantRule
           ? {
               variantKey: door.variantRule.variantKey,
@@ -901,6 +954,9 @@ export class ProjectsService {
       clientName: project.clientName,
       clientPhone: project.clientPhone,
       clientAddress: project.clientAddress,
+      aluminumColor: project.aluminumColor,
+      expectedDeliveryAt: project.expectedDeliveryAt,
+      system: project.system,
       status,
       assignedSurveyor: project.assignedTo,
       assignedFabricator: project.assignedFabricator,
@@ -940,22 +996,13 @@ export class ProjectsService {
       throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị vô hiệu hóa')
     }
 
-    // 2. Kiểm tra điều kiện theo system
-    let finalSystemName: string | null = null
-    let finalGlassType: GlassType = GlassType.TEMPERED_8MM
-    let finalUnitPrice = 2500000
-    let finalConfig: any = null
+    // Project-level system is only a legacy/default hint; each actual Door has its own system.
+    let finalSystemName: string | undefined
+    let finalGlassType: GlassType | undefined
+    let finalUnitPrice: number | undefined
+    let finalConfig: Prisma.InputJsonValue | undefined
 
-    if (dto.system === AluminumSystem.XINGFA_65) {
-      // Trường hợp 1: XINGFA_65 chuẩn xưởng
-      finalSystemName = 'Khung bao 65 Xingfa'
-      finalGlassType = GlassType.TEMPERED_8MM
-      finalUnitPrice = 2500000
-      finalConfig = {
-        base: 'KhungBao65',
-        note: 'Công thức trừ hèm, kính 8 ly và đơn giá mặc định Khung Bao 65 chuẩn xưởng',
-      }
-    } else {
+    if (dto.system === AluminumSystem.OTHER_SYSTEM) {
       // Trường hợp 2: OTHER_SYSTEM -> Bắt buộc kiểm tra đầy đủ các trường
       if (!dto.customSystemName || dto.customSystemName.trim() === '') {
         throw new BadRequestException(
@@ -986,10 +1033,35 @@ export class ProjectsService {
         )
       }
 
+      const glassCatalog = await this.prisma.glassTypeCatalog.findUnique({ where: { glassType: dto.glassType } })
+      if (!glassCatalog?.isActive) {
+        throw new BadRequestException('Loại kính đã chọn chưa được bật trong danh mục giá.')
+      }
+
       finalSystemName = dto.customSystemName.trim()
       finalGlassType = dto.glassType
       finalUnitPrice = dto.unitPricePerM2
-      finalConfig = dto.customFormula
+      finalConfig = dto.customFormula as Prisma.InputJsonValue
+    } else if (dto.system !== undefined) {
+      const systemCatalog = await this.prisma.aluminumSystemCatalog.findUnique({ where: { system: dto.system } })
+      if (!systemCatalog?.isActive) {
+        throw new BadRequestException(`Hệ nhôm ${dto.system} chưa được bật trong danh mục.`)
+      }
+      if (!systemCatalog.formulaVerified) {
+        throw new BadRequestException(
+          `Công thức hệ nhôm ${dto.system} chưa được xác nhận. Chủ xưởng cần cập nhật catalog trước khi phân công.`,
+        )
+      }
+      finalSystemName = systemCatalog.name
+      finalGlassType = dto.glassType ?? systemCatalog.defaultGlassType
+      const glassCatalog = await this.prisma.glassTypeCatalog.findUnique({
+        where: { glassType: finalGlassType },
+      })
+      if (!glassCatalog?.isActive) {
+        throw new BadRequestException(`Loại kính ${finalGlassType} chưa được bật trong danh mục giá.`)
+      }
+      finalUnitPrice = Number(systemCatalog.framePricePerM2)
+      finalConfig = systemCatalog.calculationFormula
     }
 
     const assignmentResult = await this.prisma.$transaction(
@@ -1017,14 +1089,20 @@ export class ProjectsService {
           where: { id },
           data: {
             assignedToId: surveyor.id,
-            clientName: dto.clientName,
-            clientPhone: dto.clientPhone,
-            clientAddress: dto.clientAddress,
-            system: dto.system,
-            customSystemName: finalSystemName,
-            glassType: finalGlassType,
-            unitPricePerM2: new Decimal(finalUnitPrice),
-            customConfig: finalConfig,
+            ...(dto.clientName !== undefined && { clientName: dto.clientName }),
+            ...(dto.clientPhone !== undefined && { clientPhone: dto.clientPhone }),
+            ...(dto.clientAddress !== undefined && { clientAddress: dto.clientAddress }),
+            ...(dto.system !== undefined && {
+              system: dto.system,
+              customSystemName: finalSystemName,
+              glassType: finalGlassType,
+              unitPricePerM2: finalUnitPrice === undefined ? undefined : new Decimal(finalUnitPrice),
+              customConfig: finalConfig,
+            }),
+            ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+            ...(dto.expectedDeliveryAt !== undefined && {
+              expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
+            }),
           },
           include: {
             assignedTo: {
@@ -1043,12 +1121,16 @@ export class ProjectsService {
               surveyorId: surveyor.id,
               surveyorName: surveyor.fullName,
               surveyorPhone: surveyor.phone,
-              clientPhone: dto.clientPhone,
-              clientAddress: dto.clientAddress,
-              system: dto.system,
-              systemName: finalSystemName,
-              glassType: finalGlassType,
-              unitPricePerM2: finalUnitPrice,
+              ...(dto.clientPhone !== undefined && { clientPhone: dto.clientPhone }),
+              ...(dto.clientAddress !== undefined && { clientAddress: dto.clientAddress }),
+              ...(dto.system !== undefined && {
+                system: dto.system,
+                systemName: finalSystemName,
+                glassType: finalGlassType,
+                unitPricePerM2: finalUnitPrice,
+              }),
+              ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor }),
+              ...(dto.expectedDeliveryAt !== undefined && { expectedDeliveryAt: dto.expectedDeliveryAt }),
               durationHours: durationMinutes / 60,
               durationMinutes,
             },
@@ -1191,6 +1273,8 @@ export class ProjectsService {
               rawWidth: true,
               rawHeight: true,
               componentMeasurements: true,
+              framePriceSnapshot: true,
+              glassPriceSnapshot: true,
               quantity: true,
               surveyQcStatus: true,
               variantRule: {
@@ -1211,6 +1295,18 @@ export class ProjectsService {
       if (project.status !== ProjectStatus.QUOTED) {
         throw new BadRequestException(
           'Chỉ được điều chỉnh đơn giá sau khi toàn bộ bộ cửa đã khảo sát và dự án ở trạng thái QUOTED.',
+        )
+      }
+
+      if (
+        project.doors.some(
+          (door) =>
+            (door.framePriceSnapshot !== null && door.framePriceSnapshot !== undefined) ||
+            (door.glassPriceSnapshot !== null && door.glassPriceSnapshot !== undefined),
+        )
+      ) {
+        throw new BadRequestException(
+          'Project này dùng giá riêng theo hệ nhôm và loại kính của từng bộ cửa. Hãy cập nhật danh mục giá tương ứng; API đơn giá chung của project chỉ hỗ trợ dữ liệu cũ.',
         )
       }
 
@@ -3255,6 +3351,137 @@ export class ProjectsService {
   /**
    * Chuyển trạng thái dự án (Có State Machine Validation & Chốt chặn QC)
    */
+  async getCustomerConfirmationUploadProject(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Chỉ upload minh chứng chốt làm khi project đang ở trạng thái QUOTED.')
+    }
+    return project
+  }
+
+  async confirmProduction(id: string, dto: ConfirmDepositDto, shopOwnerId: string) {
+    if (!Number.isFinite(dto.depositPaid) || dto.depositPaid <= 0) {
+      throw new BadRequestException('Số tiền cọc phải lớn hơn 0.')
+    }
+    if (
+      !Array.isArray(dto.evidenceKeys) ||
+      dto.evidenceKeys.length === 0 ||
+      dto.evidenceKeys.some((key) => typeof key !== 'string' || key.trim().length === 0)
+    ) {
+      throw new BadRequestException('Bắt buộc gửi ít nhất một key ảnh xác nhận khách hàng chốt làm.')
+    }
+
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, code: true, status: true, totalQuoted: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Chỉ xác nhận chốt làm khi project đang ở trạng thái QUOTED.')
+    }
+
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, dto.evidenceKeys)
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [doorCount, unapprovedDoorCount] = await Promise.all([
+          tx.door.count({ where: { projectId: id } }),
+          tx.door.count({
+            where: { projectId: id, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+          }),
+        ])
+        if (doorCount === 0 || unapprovedDoorCount > 0) {
+          throw new BadRequestException('Chưa thể chốt làm: cần có cửa và toàn bộ số đo phải được QC duyệt đạt.')
+        }
+
+        const updated = await tx.project.updateMany({
+          where: { id, status: ProjectStatus.QUOTED },
+          data: {
+            status: ProjectStatus.PRODUCTION_CONFIRMED,
+            depositPaid: new Decimal(dto.depositPaid),
+            productionConfirmedAt: new Date(),
+            productionConfirmedById: shopOwnerId,
+            customerConfirmationEvidenceKeys: dto.evidenceKeys,
+          },
+        })
+        if (updated.count !== 1) {
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi xác nhận chốt làm.')
+        }
+
+        const confirmedProject = await tx.project.findUniqueOrThrow({ where: { id } })
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'CONFIRM_CUSTOMER_PRODUCTION',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              projectCode: project.code,
+              previousStatus: ProjectStatus.QUOTED,
+              status: ProjectStatus.PRODUCTION_CONFIRMED,
+              depositPaid: dto.depositPaid,
+              totalQuoted: Number(project.totalQuoted),
+              evidenceKeys: dto.evidenceKeys,
+            },
+          },
+        })
+        return confirmedProject
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
+  }
+
+  async getCustomerConfirmation(id: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        clientName: true,
+        clientPhone: true,
+        clientAddress: true,
+        status: true,
+        totalQuoted: true,
+        depositPaid: true,
+        productionConfirmedAt: true,
+        productionConfirmedById: true,
+        customerConfirmationEvidenceKeys: true,
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    const value: unknown = project.customerConfirmationEvidenceKeys
+    const evidenceKeys = Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
+    const evidence = await Promise.all(
+      evidenceKeys.map(async (key) => ({
+        key,
+        url: await this.evidenceStorage.createDownloadUrl(id, key),
+        expiresInSeconds: 300,
+      })),
+    )
+    return {
+      projectId: project.id,
+      projectCode: project.code,
+      projectName: project.name,
+      status: project.status,
+      customer: {
+        name: project.clientName,
+        phone: project.clientPhone,
+        address: project.clientAddress,
+      },
+      totalQuoted: Number(project.totalQuoted),
+      depositPaid: Number(project.depositPaid),
+      productionConfirmedAt: project.productionConfirmedAt,
+      productionConfirmedById: project.productionConfirmedById,
+      evidence,
+    }
+  }
+
   async updateStatus(id: string, nextStatus: ProjectStatus, userRole: UserRole, userId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
@@ -3379,6 +3606,11 @@ export class ProjectsService {
         ...(dto.clientName && { clientName: dto.clientName }),
         ...(dto.clientPhone && { clientPhone: dto.clientPhone }),
         ...(dto.clientAddress && { clientAddress: dto.clientAddress }),
+        ...(dto.system !== undefined && { system: dto.system }),
+        ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+        ...(dto.expectedDeliveryAt !== undefined && {
+          expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
+        }),
       },
     })
 
@@ -3392,6 +3624,56 @@ export class ProjectsService {
       },
     })
 
+    return updated
+  }
+
+  async updateSurveyorProjectDetails(id: string, dto: UpdateSurveyorProjectDetailsDto, surveyorId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: { id: true, status: true, assignedToId: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.assignedToId !== surveyorId) {
+      throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+    }
+    if (project.status !== ProjectStatus.SURVEYING) {
+      throw new BadRequestException('Chỉ được cập nhật thông tin khảo sát khi công trình đang ở trạng thái SURVEYING.')
+    }
+    if (dto.aluminumColor === undefined && dto.expectedDeliveryAt === undefined) {
+      throw new BadRequestException('Cần truyền ít nhất một trường màu nhôm hoặc ngày giờ bàn giao.')
+    }
+
+    const activeSurveyTask = await this.prisma.task.findFirst({
+      where: {
+        projectId: id,
+        assignedToId: surveyorId,
+        taskType: TaskType.SURVEY,
+        status: TaskStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    })
+    if (!activeSurveyTask) {
+      throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi cập nhật thông tin công trình.')
+    }
+
+    const updated = await this.prisma.project.update({
+      where: { id },
+      data: {
+        ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+        ...(dto.expectedDeliveryAt !== undefined && {
+          expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
+        }),
+      },
+    })
+    await this.prisma.auditLog.create({
+      data: {
+        userId: surveyorId,
+        action: 'UPDATE_SURVEY_PROJECT_DETAILS',
+        targetEntity: 'Project',
+        targetId: id,
+        metaData: { ...dto },
+      },
+    })
     return updated
   }
 
@@ -3580,6 +3862,9 @@ export class ProjectsService {
         clientName: true,
         clientPhone: true,
         clientAddress: true,
+        aluminumColor: true,
+        expectedDeliveryAt: true,
+        system: true,
         updatedAt: true,
         assignedFabricator: {
           select: { id: true, fullName: true, phone: true },

@@ -13,7 +13,7 @@ import {
   Max,
 } from 'class-validator'
 import { Type } from 'class-transformer'
-import { DoorType } from '@prisma/client'
+import { AluminumSystem, DoorType, GlassType } from '@prisma/client'
 
 export class PresetDoorComponentPanelsDto {
   @ApiProperty({
@@ -53,6 +53,29 @@ export class PresetDoorItemDto {
   @IsEnum(DoorType, { message: 'doorType không hợp lệ' })
   @IsNotEmpty({ message: 'doorType không được để trống' })
   doorType: DoorType
+
+  @ApiProperty({
+    enum: AluminumSystem,
+    description: 'Bắt buộc chọn hệ nhôm cho riêng bộ cửa này; không kế thừa từ project.',
+  })
+  @IsEnum(AluminumSystem)
+  system: AluminumSystem
+
+  @ApiPropertyOptional({
+    enum: GlassType,
+    description: 'Loại kính riêng cho bộ cửa này; mặc định lấy theo hệ nhôm đã chọn.',
+  })
+  @IsOptional()
+  @IsEnum(GlassType)
+  glassType?: GlassType
+
+  @ApiPropertyOptional({
+    example: 'Đen nhám',
+    description: 'Màu nhôm riêng của cửa; nếu bỏ trống thì dùng màu mặc định của project.',
+  })
+  @IsOptional()
+  @IsString()
+  aluminumColor?: string
 
   @ApiPropertyOptional({
     enum: [1, 2],

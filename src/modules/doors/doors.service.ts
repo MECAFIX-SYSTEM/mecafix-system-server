@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
-/* eslint-disable @typescript-eslint/no-unsafe-argument */
+
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
+
 import {
   Injectable,
   NotFoundException,
@@ -27,11 +27,13 @@ import {
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
 import {
+  calculateDoorPriceBreakdown,
   calculateDoorAreaM2,
   calculateProjectQuoted,
   DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
 } from './door-measurement.utils'
+import { XINGFA_65_FORMULA } from './pricing-catalog.defaults'
 
 interface DoorRuleComponent {
   position: string
@@ -179,13 +181,9 @@ export class DoorsService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * Tạo bộ cửa mới:
-   * - Tự động kế thừa hệ nhôm, loại kính, công thức hèm và đơn giá từ công trình (Project)
-   * - Tính kính lý thuyết và thông số cánh
-   * - Tự động tính giá: (W/1000) * (H/1000) * unitPricePerM2 * quantity
-   * - Tự động cập nhật totalAreaM2, totalQuoted vào Project
+   * Tạo bộ cửa với hệ nhôm, loại kính, công thức và giá snapshot riêng cho cửa đó.
    */
-  async create(dto: CreateDoorDto, userId: string) {
+  async create(dto: CreateDoorDto, userId: string, userRole: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id: dto.projectId },
     })
@@ -194,40 +192,42 @@ export class DoorsService {
       throw new NotFoundException('Hồ sơ công trình không tồn tại')
     }
 
+    if (userRole === UserRole.SURVEYOR) {
+      if (project.assignedToId !== userId) {
+        throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+      }
+      const activeSurveyTask = await this.prisma.task.findFirst({
+        where: {
+          projectId: dto.projectId,
+          assignedToId: userId,
+          taskType: TaskType.SURVEY,
+          status: TaskStatus.IN_PROGRESS,
+        },
+        select: { id: true },
+      })
+      if (!activeSurveyTask) {
+        throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi khai báo cửa.')
+      }
+    }
+
     if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException(`Công trình đang ở giai đoạn '${project.status}'. Không được phép thêm mới bộ cửa!`)
     }
 
-    // 1. Kế thừa thông số đã chốt từ Project
-    const system = project.system
-    const glassType = project.glassType
-    const unitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-
-    // 2. Trích xuất công thức hèm tương ứng với loại cửa nếu là OTHER_SYSTEM
-    let customDeductions: any = undefined
-    if (system === AluminumSystem.OTHER_SYSTEM && project.customConfig) {
-      const cfg = project.customConfig as any
-      if (dto.doorType === DoorType.CASEMENT_DOOR && cfg.doorDeduction) {
-        customDeductions = {
-          doorWidthDeduction: cfg.doorDeduction.doorWidthDeduction,
-          doorHeightDeduction: cfg.doorDeduction.doorHeightDeduction,
-          glassWidthDeduction: cfg.doorDeduction.glassDeduction,
-          glassHeightDeduction: cfg.doorDeduction.glassDeduction,
-        }
-      } else if (dto.doorType === DoorType.CASEMENT_WINDOW && cfg.windowDeduction) {
-        customDeductions = {
-          doorWidthDeduction: cfg.windowDeduction.doorWidthDeduction,
-          doorHeightDeduction: cfg.windowDeduction.doorHeightDeduction,
-          glassWidthDeduction: cfg.windowDeduction.glassDeduction,
-          glassHeightDeduction: cfg.windowDeduction.glassDeduction,
-        }
-      } else if (dto.doorType === DoorType.FIXED_WINDOW && cfg.fixDeduction) {
-        customDeductions = {
-          glassWidthDeduction: cfg.fixDeduction.glassDeduction,
-          glassHeightDeduction: cfg.fixDeduction.glassDeduction,
-        }
-      }
+    // Project fields remain defaults for older callers; explicit door choices override them.
+    const system = dto.system
+    const systemCatalog = await this.prisma.aluminumSystemCatalog.findUnique({ where: { system } })
+    if (!systemCatalog?.isActive || !systemCatalog.formulaVerified) {
+      throw new BadRequestException('Hệ nhôm chưa được cấu hình hoặc xác nhận công thức trong danh mục giá.')
     }
+    const glassType = dto.glassType ?? systemCatalog.defaultGlassType
+    const glassCatalog = await this.prisma.glassTypeCatalog.findUnique({ where: { glassType } })
+    if (!glassCatalog?.isActive) {
+      throw new BadRequestException('Loại kính chưa được cấu hình/đang ngưng sử dụng trong danh mục giá.')
+    }
+    const unitPrice = Number(systemCatalog.framePricePerM2)
+    const formula = systemCatalog.calculationFormula ?? XINGFA_65_FORMULA
+    const customDeductions = this.getCustomDeductions(system, formula, dto.doorType, dto.numPanels ?? 1)
 
     // Kiểm tra trùng mã cửa trong cùng công trình
     const existingDoor = await this.prisma.door.findFirst({
@@ -253,8 +253,6 @@ export class DoorsService {
     const widthMeter = dto.rawWidth / 1000
     const heightMeter = dto.rawHeight / 1000
     const areaM2Single = widthMeter * heightMeter
-    const singleDoorPrice = Math.round(areaM2Single * unitPrice)
-    const totalDoorPrice = singleDoorPrice * qty
 
     // 5. Lưu cửa và cập nhật tổng diện tích, tổng tiền dự án
     const result = await this.prisma.$transaction(async (tx) => {
@@ -266,6 +264,12 @@ export class DoorsService {
           numPanels: dto.doorType === DoorType.FIXED_WINDOW ? null : (dto.numPanels ?? 1),
           openingDirection: dto.openingDirection,
           system,
+          systemNameSnapshot: systemCatalog.name,
+          aluminumColor: dto.aluminumColor?.trim() || project.aluminumColor,
+          framePriceSnapshot: systemCatalog.framePricePerM2,
+          glassNameSnapshot: glassCatalog.name,
+          glassPriceSnapshot: glassCatalog.pricePerM2,
+          systemFormulaSnapshot: formula as Prisma.InputJsonValue,
           rawWidth: new Decimal(dto.rawWidth),
           rawHeight: new Decimal(dto.rawHeight),
           quantity: qty,
@@ -301,6 +305,7 @@ export class DoorsService {
     })
 
     const door = result.newDoor
+    const priceBreakdown = calculateDoorPriceBreakdown(door, unitPrice)
 
     // 7. Ghi AuditLog
     await this.prisma.auditLog.create({
@@ -316,7 +321,7 @@ export class DoorsService {
           openingDirection: dto.openingDirection,
           areaM2: areaM2Single,
           unitPrice,
-          totalPrice: totalDoorPrice,
+          totalPrice: priceBreakdown.total,
           glassTheory: `${calc.glassWidthTheory} x ${calc.glassHeightTheory}`,
           sashSize: `${calc.sashWidth ?? 0} x ${calc.sashHeight ?? 0}`,
         },
@@ -328,14 +333,14 @@ export class DoorsService {
       door,
       costEstimation: {
         system,
-        systemName: project.customSystemName || 'Khung bao 65 Xingfa',
+        systemName: door.systemNameSnapshot ?? systemCatalog.name,
         glassType,
         rawDimensionsMm: `${dto.rawWidth} x ${dto.rawHeight}`,
         dimensionsMeter: `${widthMeter}m x ${heightMeter}m`,
         areaM2PerDoor: areaM2Single,
         quantity: qty,
-        unitPricePerM2: unitPrice,
-        totalDoorPrice: totalDoorPrice,
+        ...priceBreakdown,
+        totalDoorPrice: priceBreakdown.total,
       },
     }
   }
@@ -365,6 +370,15 @@ export class DoorsService {
         glassWidthTheory: true,
         glassHeightTheory: true,
         componentMeasurements: true,
+        componentPanels: true,
+        numPanels: true,
+        framePriceSnapshot: true,
+        glassPriceSnapshot: true,
+        system: true,
+        glassType: true,
+        systemNameSnapshot: true,
+        aluminumColor: true,
+        glassNameSnapshot: true,
       },
       orderBy: { code: 'asc' },
     })
@@ -372,7 +386,7 @@ export class DoorsService {
     const unitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
 
     return doors.map((door) => {
-      const areaM2 = calculateDoorAreaM2(door)
+      const priceBreakdown = calculateDoorPriceBreakdown(door, unitPrice)
       const storedMeasurements: unknown = door.componentMeasurements
       const measurements: unknown[] = Array.isArray(storedMeasurements)
         ? storedMeasurements.map((measurement: unknown) => measurement)
@@ -399,10 +413,16 @@ export class DoorsService {
         id: door.id,
         code: door.code,
         doorType: door.doorType,
+        system: door.system,
+        systemName: door.systemNameSnapshot,
+        aluminumColor: door.aluminumColor,
+        glassType: door.glassType,
+        glassName: door.glassNameSnapshot,
         widthMm: Number(door.rawWidth),
         heightMm: Number(door.rawHeight),
         glassMeasurements,
-        totalDoorPrice: Math.round(areaM2 * unitPrice * door.quantity),
+        ...priceBreakdown,
+        totalDoorPrice: priceBreakdown.total,
       }
     })
   }
@@ -436,16 +456,19 @@ export class DoorsService {
 
     const exactAreaM2 = calculateDoorAreaM2(door)
     const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-    const totalPrice = Math.round(exactAreaM2 * unitPrice * door.quantity)
+    const priceBreakdown = calculateDoorPriceBreakdown(door, unitPrice)
 
     return {
       ...door,
       costEstimation: {
         system: door.system,
+        systemName: door.systemNameSnapshot,
+        glassType: door.glassType,
+        glassName: door.glassNameSnapshot,
         areaM2PerDoor: Math.round(exactAreaM2 * 10000) / 10000,
         quantity: door.quantity,
-        unitPricePerM2: unitPrice,
-        totalDoorPrice: totalPrice,
+        ...priceBreakdown,
+        totalDoorPrice: priceBreakdown.total,
       },
     }
   }
@@ -494,6 +517,17 @@ export class DoorsService {
       throw new BadRequestException('Công trình đã chốt sản xuất, không được phép chỉnh sửa số đo cửa!')
     }
 
+    if (dto.system !== undefined && dto.system !== door.system) {
+      throw new BadRequestException(
+        'Không thể đổi hệ nhôm sau khi đã khai báo cửa; hãy khai báo lại bộ cửa trước khi đo.',
+      )
+    }
+    if (dto.glassType !== undefined && dto.glassType !== door.glassType) {
+      throw new BadRequestException(
+        'Không thể đổi loại kính sau khi đã khai báo cửa; hãy khai báo lại bộ cửa trước khi đo.',
+      )
+    }
+
     const hasRawMeasurement = dto.rawWidth !== undefined || dto.rawHeight !== undefined
     if (
       dto.componentMeasurements === undefined &&
@@ -513,7 +547,7 @@ export class DoorsService {
     const updatedDirection = dto.openingDirection ?? door.openingDirection
 
     const system = door.system
-    const unitPrice = Number(door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+    const unitPrice = Number(door.framePriceSnapshot ?? door.project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
 
     const ruleComponents = readDoorRuleComponents(door.variantRule?.components)
     const components = ruleComponents.length > 0 ? ruleComponents : [{ position: 'SINGLE', doorType: updatedType }]
@@ -592,7 +626,14 @@ export class DoorsService {
         usesMultipleComponents
           ? getDoorComponentPanelCount(door, component.position, component.doorType)
           : updatedNumPanels,
-        this.getCustomDeductions(system, door.project.customConfig, component.doorType),
+        this.getCustomDeductions(
+          system,
+          door.systemFormulaSnapshot ?? door.project.customConfig,
+          component.doorType,
+          usesMultipleComponents
+            ? getDoorComponentPanelCount(door, component.position, component.doorType)
+            : updatedNumPanels,
+        ),
       )
 
       if (componentCalc.glassWidthTheory <= 0 || componentCalc.glassHeightTheory <= 0) {
@@ -674,6 +715,7 @@ export class DoorsService {
           rawWidth: new Decimal(updatedWidth),
           rawHeight: new Decimal(updatedHeight),
           quantity: updatedQty,
+          ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
           ...(dto.wallNotes !== undefined && { wallNotes: dto.wallNotes }),
           ...(componentMeasurementsJson && { componentMeasurements: componentMeasurementsJson }),
           glassWidthTheory: new Decimal(glassWidthTheory),
@@ -712,6 +754,7 @@ export class DoorsService {
       ...(dto.rawWidth !== undefined && { rawWidth: dto.rawWidth }),
       ...(dto.rawHeight !== undefined && { rawHeight: dto.rawHeight }),
       ...(dto.quantity !== undefined && { quantity: dto.quantity }),
+      ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor }),
       ...(dto.wallNotes !== undefined && { wallNotes: dto.wallNotes }),
       ...(dto.componentMeasurements !== undefined && {
         componentMeasurements: dto.componentMeasurements.map((measurement) => ({
@@ -732,14 +775,15 @@ export class DoorsService {
     })
 
     const exactAreaM2 = calculateDoorAreaM2(updatedDoor)
+    const priceBreakdown = calculateDoorPriceBreakdown(updatedDoor, unitPrice)
     return {
       ...updatedDoor,
       projectStatus: updateResult.projectStatus,
       costEstimation: {
         areaM2PerDoor: Math.round(exactAreaM2 * 10000) / 10000,
         quantity: updatedQty,
-        unitPricePerM2: unitPrice,
-        totalDoorPrice: Math.round(exactAreaM2 * unitPrice * updatedQty),
+        ...priceBreakdown,
+        totalDoorPrice: priceBreakdown.total,
       },
     }
   }
@@ -805,7 +849,7 @@ export class DoorsService {
    * - Bắt buộc totalDoors === doors.length
    * - Mỗi object trong doors là 1 bộ cửa riêng biệt (quantity = 1)
    */
-  async presetDoors(projectId: string, dto: PresetDoorsDto, shopOwnerId: string) {
+  async presetDoors(projectId: string, dto: PresetDoorsDto, actorId: string, actorRole: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
     })
@@ -816,6 +860,30 @@ export class DoorsService {
 
     if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi danh mục cửa!')
+    }
+
+    if (actorRole === UserRole.SURVEYOR) {
+      if (project.assignedToId !== actorId) {
+        throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+      }
+      const activeSurveyTask = await this.prisma.task.findFirst({
+        where: {
+          projectId,
+          assignedToId: actorId,
+          taskType: TaskType.SURVEY,
+          status: TaskStatus.IN_PROGRESS,
+        },
+        select: { id: true },
+      })
+      if (!activeSurveyTask) {
+        throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi khai báo biến thể cửa.')
+      }
+      const existingDoorCount = await this.prisma.door.count({ where: { projectId } })
+      if (existingDoorCount > 0) {
+        throw new ConflictException(
+          'Danh sách cửa của công trình đã được khai báo. Không thể ghi đè khi thợ đo đang làm việc.',
+        )
+      }
     }
 
     // 1. Kiểm tra đối chiếu số lượng: totalDoors phải khớp chính xác với doors.length
@@ -839,6 +907,31 @@ export class DoorsService {
     })
 
     const ruleMap = new Map(existingRules.map((r) => [r.variantKey, r]))
+    const selectedSystems = [...new Set(dto.doors.map((door) => door.system))]
+    const systemCatalogs = await this.prisma.aluminumSystemCatalog.findMany({
+      where: { system: { in: selectedSystems } },
+    })
+    const systemCatalogMap = new Map(systemCatalogs.map((catalog) => [catalog.system, catalog]))
+    const glassCatalogs = await this.prisma.glassTypeCatalog.findMany()
+    const glassCatalogMap = new Map(glassCatalogs.map((catalog) => [catalog.glassType, catalog]))
+
+    for (const item of dto.doors) {
+      const system = item.system
+      const systemCatalog = systemCatalogMap.get(system)
+      if (!systemCatalog || !systemCatalog.isActive) {
+        throw new BadRequestException(`Bộ cửa ${item.code}: hệ nhôm ${system} chưa được bật trong danh mục.`)
+      }
+      if (!systemCatalog.formulaVerified) {
+        throw new BadRequestException(
+          `Bộ cửa ${item.code}: công thức ${system} chưa được xác nhận. Chủ xưởng cần cập nhật catalog trước khi giao đo.`,
+        )
+      }
+      const glassType = item.glassType ?? systemCatalog.defaultGlassType
+      const glassCatalog = glassCatalogMap.get(glassType)
+      if (!glassCatalog || !glassCatalog.isActive) {
+        throw new BadRequestException(`Bộ cửa ${item.code}: loại kính ${glassType} chưa được bật trong danh mục.`)
+      }
+    }
 
     // 4. Đối soát từng bộ cửa: Phải có rule tồn tại và khớp chủng loại doorType
     // Validate từng bộ cửa đối soát với Master Data
@@ -910,77 +1003,128 @@ export class DoorsService {
     }
 
     // 5. Lưu vào Database thông qua Transaction (mỗi object là 1 bộ cửa, quantity = 1)
-    const createdDoors = await this.prisma.$transaction(async (tx) => {
-      // Xóa các bộ cửa chưa đo trước đó nếu chủ xưởng nạp lại danh sách
-      await tx.door.deleteMany({
-        where: { projectId },
-      })
-
-      const doorsData = dto.doors.map((d) => {
-        const matchedRule = ruleMap.get(d.variantKey.trim().toUpperCase())!
-        return {
-          projectId,
-          code: d.code.trim().toUpperCase(),
-          doorType: d.doorType,
-          numPanels: d.componentPanels?.length
-            ? null
-            : d.doorType === DoorType.FIXED_WINDOW
-              ? null
-              : (d.numPanels ?? null),
-          componentPanels: d.componentPanels?.length
-            ? d.componentPanels.map((component) => ({
-                position: component.position.trim().toUpperCase(),
-                numPanels: component.numPanels,
-              }))
-            : undefined,
-          variantRuleId: matchedRule.id,
-          system: project.system,
-          glassType: project.glassType,
-          rawWidth: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
-          rawHeight: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
-          glassWidthTheory: new Decimal(0),
-          glassHeightTheory: new Decimal(0),
-          quantity: 1, // Mỗi object tương ứng đúng 1 bộ cửa
-          wallNotes: d.wallNotes?.trim() ?? null,
+    const createdDoors = await this.prisma.$transaction(
+      async (tx) => {
+        const currentProject = await tx.project.findUnique({
+          where: { id: projectId },
+          select: { status: true, assignedToId: true, aluminumColor: true },
+        })
+        if (
+          !currentProject ||
+          (currentProject.status !== ProjectStatus.SURVEYING && currentProject.status !== ProjectStatus.QUOTED)
+        ) {
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi khai báo cửa.')
         }
-      })
 
-      await tx.door.createMany({
-        data: doorsData,
-      })
+        if (actorRole === UserRole.SURVEYOR) {
+          if (currentProject.assignedToId !== actorId) {
+            throw new ForbiddenException('Bạn không còn được phân công khảo sát công trình này')
+          }
+          const [activeTask, existingDoorCount] = await Promise.all([
+            tx.task.findFirst({
+              where: {
+                projectId,
+                assignedToId: actorId,
+                taskType: TaskType.SURVEY,
+                status: TaskStatus.IN_PROGRESS,
+              },
+              select: { id: true },
+            }),
+            tx.door.count({ where: { projectId } }),
+          ])
+          if (!activeTask) {
+            throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi khai báo biến thể cửa.')
+          }
+          if (existingDoorCount > 0) {
+            throw new ConflictException(
+              'Danh sách cửa của công trình đã được khai báo. Không thể ghi đè khi thợ đo đang làm việc.',
+            )
+          }
+        } else {
+          await tx.door.deleteMany({ where: { projectId } })
+        }
 
-      await tx.project.update({
-        where: { id: projectId },
-        data: {
-          status: ProjectStatus.SURVEYING,
-          totalAreaM2: new Decimal(0),
-          totalQuoted: new Decimal(0),
-        },
-      })
+        const doorsData = dto.doors.map((d) => {
+          const matchedRule = ruleMap.get(d.variantKey.trim().toUpperCase())!
+          const system = d.system
+          const systemCatalog = systemCatalogMap.get(system)!
+          const glassType = d.glassType ?? systemCatalog.defaultGlassType
+          const glassCatalog = glassCatalogMap.get(glassType)
+          if (!glassCatalog?.isActive) {
+            throw new BadRequestException(`Bộ cửa ${d.code}: loại kính ${glassType} chưa được bật trong danh mục.`)
+          }
+          const formula = systemCatalog.calculationFormula
+          return {
+            projectId,
+            code: d.code.trim().toUpperCase(),
+            doorType: d.doorType,
+            system,
+            systemNameSnapshot: systemCatalog.name,
+            aluminumColor: d.aluminumColor?.trim() || currentProject.aluminumColor,
+            glassNameSnapshot: glassCatalog.name,
+            framePriceSnapshot: systemCatalog.framePricePerM2,
+            glassPriceSnapshot: glassCatalog.pricePerM2,
+            systemFormulaSnapshot: formula as Prisma.InputJsonValue,
+            numPanels: d.componentPanels?.length
+              ? null
+              : d.doorType === DoorType.FIXED_WINDOW
+                ? null
+                : (d.numPanels ?? null),
+            componentPanels: d.componentPanels?.length
+              ? d.componentPanels.map((component) => ({
+                  position: component.position.trim().toUpperCase(),
+                  numPanels: component.numPanels,
+                }))
+              : undefined,
+            variantRuleId: matchedRule.id,
+            glassType,
+            rawWidth: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
+            rawHeight: new Decimal(0), // Khởi tạo 0mm chờ thợ đo đến khảo sát
+            glassWidthTheory: new Decimal(0),
+            glassHeightTheory: new Decimal(0),
+            quantity: 1, // Mỗi object tương ứng đúng 1 bộ cửa
+            wallNotes: d.wallNotes?.trim() ?? null,
+          }
+        })
 
-      return tx.door.findMany({
-        where: { projectId },
-        include: {
-          variantRule: {
-            select: {
-              variantKey: true,
-              name: true,
-              // XÓA DÒNG NÀY: doorType: true,
-              ruleDescription: true,
-              surveyorFormGuide: true,
-              requiresMullionDimension: true,
-              components: true,
+        await tx.door.createMany({
+          data: doorsData,
+        })
+
+        await tx.project.update({
+          where: { id: projectId },
+          data: {
+            status: ProjectStatus.SURVEYING,
+            totalAreaM2: new Decimal(0),
+            totalQuoted: new Decimal(0),
+          },
+        })
+
+        return tx.door.findMany({
+          where: { projectId },
+          include: {
+            variantRule: {
+              select: {
+                variantKey: true,
+                name: true,
+                // XÓA DÒNG NÀY: doorType: true,
+                ruleDescription: true,
+                surveyorFormGuide: true,
+                requiresMullionDimension: true,
+                components: true,
+              },
             },
           },
-        },
-        orderBy: { code: 'asc' },
-      })
-    })
+          orderBy: { code: 'asc' },
+        })
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
 
     // 6. Ghi AuditLog
     await this.prisma.auditLog.create({
       data: {
-        userId: shopOwnerId,
+        userId: actorId,
         action: 'PRESET_DOORS_WITH_VARIANT_RULES',
         targetEntity: 'Project',
         targetId: projectId,
@@ -997,7 +1141,7 @@ export class DoorsService {
     })
 
     return {
-      message: `Đã thiết lập thành công ${createdDoors.length} bộ cửa kèm quy tắc đo cho thợ khảo sát`,
+      message: `Đã thiết lập thành công ${createdDoors.length} bộ cửa kèm quy tắc đo`,
       projectId,
       totalDoors: createdDoors.length,
       doors: createdDoors,
@@ -1009,42 +1153,47 @@ export class DoorsService {
    * Trả về thông tin công trình, hệ nhôm, loại kính, và toàn bộ danh mục bộ cửa cần đo kèm mô tả rule
    */
   private getCustomDeductions(
-    system: AluminumSystem,
-    customConfig: unknown,
+    _system: AluminumSystem,
+    formulaValue: unknown,
     doorType: DoorType,
+    numPanels: number,
   ): CustomDeductions | undefined {
-    if (system !== AluminumSystem.OTHER_SYSTEM || !customConfig || typeof customConfig !== 'object') {
+    if (!formulaValue || typeof formulaValue !== 'object') {
       return undefined
     }
 
-    const config = customConfig as {
-      doorDeduction?: { doorWidthDeduction?: number; doorHeightDeduction?: number; glassDeduction?: number }
-      windowDeduction?: { doorWidthDeduction?: number; doorHeightDeduction?: number; glassDeduction?: number }
-      fixDeduction?: { glassDeduction?: number }
+    const config = formulaValue as Record<string, unknown>
+    const asRecord = (value: unknown) =>
+      value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+    const readNumber = (record: Record<string, unknown> | undefined, ...keys: string[]) => {
+      for (const key of keys) {
+        const value = record?.[key]
+        if (typeof value === 'number' && Number.isFinite(value)) return value
+      }
+      return undefined
     }
 
-    if (doorType === DoorType.CASEMENT_DOOR && config.doorDeduction) {
+    if (doorType === DoorType.CASEMENT_DOOR || doorType === DoorType.CASEMENT_WINDOW) {
+      const section = asRecord(
+        config[doorType === DoorType.CASEMENT_DOOR ? 'casementDoor' : 'casementWindow'] ??
+          config[doorType === DoorType.CASEMENT_DOOR ? 'doorDeduction' : 'windowDeduction'],
+      )
+      const panel = asRecord(section?.[numPanels === 2 ? 'doublePanel' : 'singlePanel']) ?? section
+      if (!panel) return undefined
       return {
-        doorWidthDeduction: config.doorDeduction.doorWidthDeduction,
-        doorHeightDeduction: config.doorDeduction.doorHeightDeduction,
-        glassWidthDeduction: config.doorDeduction.glassDeduction,
-        glassHeightDeduction: config.doorDeduction.glassDeduction,
+        doorWidthDeduction: readNumber(panel, 'widthDeduction', 'doorWidthDeduction'),
+        doorHeightDeduction: readNumber(panel, 'heightDeduction', 'doorHeightDeduction'),
+        glassWidthDeduction: readNumber(panel, 'glassWidthDeduction', 'glassDeduction'),
+        glassHeightDeduction: readNumber(panel, 'glassHeightDeduction', 'glassDeduction'),
       }
     }
 
-    if (doorType === DoorType.CASEMENT_WINDOW && config.windowDeduction) {
+    if (doorType === DoorType.FIXED_WINDOW) {
+      const section = asRecord(config.fixedWindow ?? config.fixDeduction)
+      if (!section) return undefined
       return {
-        doorWidthDeduction: config.windowDeduction.doorWidthDeduction,
-        doorHeightDeduction: config.windowDeduction.doorHeightDeduction,
-        glassWidthDeduction: config.windowDeduction.glassDeduction,
-        glassHeightDeduction: config.windowDeduction.glassDeduction,
-      }
-    }
-
-    if (doorType === DoorType.FIXED_WINDOW && config.fixDeduction) {
-      return {
-        glassWidthDeduction: config.fixDeduction.glassDeduction,
-        glassHeightDeduction: config.fixDeduction.glassDeduction,
+        glassWidthDeduction: readNumber(section, 'glassWidthDeduction', 'glassDeduction'),
+        glassHeightDeduction: readNumber(section, 'glassHeightDeduction', 'glassDeduction'),
       }
     }
 
@@ -1093,10 +1242,14 @@ export class DoorsService {
         clientName: project.clientName,
         clientPhone: project.clientPhone,
         clientAddress: project.clientAddress,
+        aluminumColor: project.aluminumColor,
+        expectedDeliveryAt: project.expectedDeliveryAt,
         status: project.status,
         canMeasure: project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED,
+        systemSuggestion: project.system,
+        systemSelectionScope: 'PER_DOOR',
         system: project.system,
-        systemName: project.customSystemName || 'Khung bao 65 Xingfa',
+        systemName: project.customSystemName || project.system,
         glassType: project.glassType,
         unitPricePerM2: Number(project.unitPricePerM2),
         assignedSurveyor: project.assignedTo,
@@ -1111,6 +1264,10 @@ export class DoorsService {
         doorId: door.id,
         code: door.code,
         doorType: door.doorType,
+        system: door.system,
+        systemName: door.systemNameSnapshot,
+        glassType: door.glassType,
+        aluminumColor: door.aluminumColor,
         quantity: door.quantity,
         isMeasured: isSurveyDoorMeasured(door),
         currentDimensions: {

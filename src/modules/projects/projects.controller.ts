@@ -4,9 +4,11 @@ import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
+import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
@@ -34,7 +36,8 @@ export class ProjectsController {
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Khởi tạo hồ sơ công trình để khảo sát',
-    description: 'Tạo mã công trình, địa chỉ, thông tin hiện trường. Trạng thái khởi đầu: SURVEYING.',
+    description:
+      'Tên khách hàng, số điện thoại và địa chỉ là bắt buộc. Hệ nhôm gợi ý, màu mặc định và ngày giờ bàn giao dự kiến là tùy chọn; biến thể và hệ nhôm thực tế sẽ được thợ đo khai báo riêng cho từng bộ cửa.',
   })
   @ApiResponse({ status: 201, type: ProjectResponseDto })
   async create(@Body() dto: CreateProjectDto, @CurrentUser() user: User) {
@@ -254,21 +257,11 @@ Mỗi dự án trả về đầy đủ:
   @Patch(':id/assign-surveyor')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao việc cho thợ đo & Cấu hình hệ nhôm công trình',
+    summary: '[CHỦ XƯỞNG] Giao việc cho thợ đo và cập nhật thông tin công trình',
     description: `
-Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổng số phút), hoặc cả hai (durationHours + durationMinutes từ 0 đến 59). Tổng thời hạn hợp lệ từ 1 phút đến 720 giờ. durationHours đơn lẻ tiếp tục tương thích request cũ.
+Thời hạn bắt buộc: truyền \`durationHours\`, \`durationMinutes\`, hoặc cả hai (khi gửi cả hai, phút là phần lẻ 0-59). Tổng từ 1 phút đến 720 giờ.
 
-### HƯỚNG DẪN 2 TRƯỜNG HỢP:
-1. **TRƯỜNG HỢP 1 (system = XINGFA_65):**
-   - Truyền thời hạn bằng đúng một trong các cách: \`durationMinutes\` (phút), \`durationHours\` (giờ, tương thích request cũ), hoặc kết hợp \`durationHours\` + \`durationMinutes\` (phút từ 0 đến 59). Tổng thời hạn từ 1 phút đến 720 giờ.
-   - **KHÔNG CẦN TRUYỀN**: \`glassType\` (mặc định \`TEMPERED_8MM\`), \`customSystemName\`, \`unitPricePerM2\` (mặc định 2.500.000 đ), \`customFormula\`.
-
-2. **TRƯỜNG HỢP 2 (system = OTHER_SYSTEM):**
-   - **BẮT BUỘC PHẢI TRUYỀN THÊM**:
-     + \`customSystemName\`: Tên của loại nhôm nằm ngoài hệ thống (VD: "Xingfa 100 Biệt Thự").
-     + \`glassType\`: Loại kính (VD: \`TEMPERED_10MM\`, \`TEMPERED_12MM\`...).
-     + \`unitPricePerM2\`: Đơn giá đ/m2 (VD: 3200000).
-     + \`customFormula\`: Bắt buộc phải có **ít nhất 1 trong 3 loại công thức**: \`casementDoor\`, \`casementWindow\` hoặc \`fixedWindow\`.
+Thông tin khách hàng đã nhập khi tạo project nên không cần gửi lại. Hệ nhôm gợi ý, màu nhôm và ngày giờ bàn giao là tùy chọn. Hệ nhôm/công thức thực tế được chọn riêng trên từng cửa bởi thợ đo qua \`POST /api/v1/doors/preset-doors/{projectId}\`.
     `,
   })
   @ApiBody({
@@ -278,10 +271,9 @@ Thời hạn bắt buộc: truyền durationHours (giờ), durationMinutes (tổ
         value: {
           surveyorId: 'uuid-tho-do-khao-sat',
           durationHours: 24,
-          clientName: 'Anh Nam Villa Ecopark',
-          clientPhone: '0988776655',
-          clientAddress: 'Biệt thự B2-08, Khu đô thị Ecopark, Hưng Yên',
           system: 'XINGFA_65',
+          aluminumColor: 'Đen nhám',
+          expectedDeliveryAt: '2026-12-15T17:00:00+07:00',
         },
       },
       'OTHER_SYSTEM - thời hạn 90 phút': {
@@ -784,11 +776,11 @@ Hệ thống bắn thông báo hoàn tất đến Chủ xưởng, QC và toàn b
   @Patch(':id/unit-price')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Điều chỉnh đơn giá cuối cùng cho dự án đã khảo sát',
+    summary: '[TƯƠNG THÍCH DỮ LIỆU CŨ] Điều chỉnh đơn giá chung cho dự án',
     description: `
-Chỉ dùng sau khi toàn bộ bộ cửa đã được đo và dự án ở trạng thái \`QUOTED\`, trước khi duyệt kỹ thuật/sản xuất.
+Chỉ áp dụng cho project cũ chưa có giá snapshot riêng trên từng Door, sau khi toàn bộ bộ cửa đã được đo và dự án ở trạng thái \`QUOTED\`.
 
-Đơn giá mới áp dụng riêng cho dự án này. Hệ thống giữ nguyên số đo, tính lại giá của từng cửa theo diện tích phủ bì × \`unitPricePerM2\` × số lượng, rồi cập nhật \`totalAreaM2\` và \`totalQuoted\`. Có thể gọi lại endpoint này khi dự án vẫn ở \`QUOTED\`; mọi lần thay đổi được ghi audit log.
+Project dùng danh mục giá theo từng bộ cửa phải cập nhật giá qua \`PATCH /api/v1/pricing-catalog/aluminum-systems/{system}\` và \`PATCH /api/v1/pricing-catalog/glass-types/{glassType}\`. Endpoint này sẽ từ chối các project có giá snapshot để tránh ghi sai báo giá.
 
 Sau khi cập nhật, gọi \`GET /api/v1/projects/{id}\` để lấy báo giá chi tiết mới nhất.
     `,
@@ -841,18 +833,63 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiOperation({
     summary: 'Cập nhật trạng thái tiến độ công trình (FSM Engine)',
     description:
-      'Chỉ dùng cho các bước tiến độ hợp lệ. Luồng 3 dùng các endpoint QC chuyên biệt: MANUFACTURING yêu cầu mọi thanh nhôm đã cắt và QC đạt; READY_TO_SHIP yêu cầu mọi bộ cửa QC khung đạt và mọi tấm kính (DoorGlassItem.status) đã DELIVERED. Endpoint này áp dụng đúng các chốt chặn đó và không thể bỏ qua kết quả QC.',
+      'Chỉ dùng cho các bước tiến độ hợp lệ. Không dùng endpoint này để chuyển QUOTED sang PRODUCTION_CONFIRMED; phải gọi POST /projects/{id}/confirm-production với tiền cọc và ảnh xác nhận khách hàng. Các bước sau tiếp tục chịu chốt QC: MANUFACTURING yêu cầu mọi thanh nhôm đã cắt và QC đạt; READY_TO_SHIP yêu cầu khung đạt và mọi tấm kính đã DELIVERED.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async updateStatus(@Param('id') id: string, @Body() dto: UpdateProjectStatusDto, @CurrentUser() user: User) {
     return this.projectsService.updateStatus(id, dto.status, user.role, user.id)
   }
 
+  @Post(':id/confirm-production')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Ghi nhận tiền cọc và xác nhận khách đã chốt làm',
+    description:
+      'Chỉ khi project ở QUOTED, mọi bộ cửa đã được QC số đo duyệt, có tiền cọc lớn hơn 0 và ít nhất một ảnh xác nhận đã upload, project mới chuyển sang PRODUCTION_CONFIRMED. Upload ảnh trước qua POST /projects/{id}/customer-confirmation/evidence.',
+  })
+  @ApiBody({ type: ConfirmDepositDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Đã ghi nhận tiền cọc/minh chứng và chuyển project sang PRODUCTION_CONFIRMED.',
+  })
+  async confirmProduction(@Param('id') id: string, @Body() dto: ConfirmDepositDto, @CurrentUser() user: User) {
+    return this.projectsService.confirmProduction(id, dto, user.id)
+  }
+
+  @Get(':id/customer-confirmation')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xem thông tin khách hàng, tiền cọc và ảnh xác nhận chốt làm',
+    description:
+      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, thời điểm/người xác nhận và URL ảnh có thời hạn 5 phút.',
+  })
+  @ApiResponse({ status: 200, description: 'Chi tiết xác nhận chốt làm và các URL ảnh minh chứng.' })
+  async getCustomerConfirmation(@Param('id') id: string) {
+    return this.projectsService.getCustomerConfirmation(id)
+  }
+
+  @Patch(':id/survey-details')
+  @Roles(UserRole.SURVEYOR)
+  @ApiOperation({
+    summary: '[THỢ ĐO] Cập nhật màu nhôm mặc định và ngày giờ bàn giao dự kiến',
+    description:
+      'Chỉ thợ đo được phân công và đã bắt đầu task khảo sát mới được cập nhật khi project đang SURVEYING. Hệ nhôm thực tế được chọn riêng trên từng bộ cửa khi khai báo biến thể.',
+  })
+  @ApiResponse({ status: 200, description: 'Cập nhật thông tin khảo sát thành công' })
+  async updateSurveyorProjectDetails(
+    @Param('id') id: string,
+    @Body() dto: UpdateSurveyorProjectDetailsDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.updateSurveyorProjectDetails(id, dto, user.id)
+  }
+
   @Patch(':id')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Cập nhật thông tin công trình',
-    description: 'Chỉnh sửa tên công trình, SĐT khách hàng, địa chỉ thi công.',
+    description:
+      'Chỉnh sửa thông tin khách hàng/công trình, màu nhôm mặc định, hệ nhôm gợi ý và ngày giờ bàn giao dự kiến.',
   })
   @ApiResponse({ status: 200, type: ProjectResponseDto })
   async update(@Param('id') id: string, @Body() dto: UpdateProjectDto, @CurrentUser() user: User) {
