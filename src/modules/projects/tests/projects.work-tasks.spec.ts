@@ -10,8 +10,15 @@ describe('ProjectsService work task tracking', () => {
     findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     updateMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   }
+  const evidenceStorage = {
+    upload: jest.fn<(...args: unknown[]) => Promise<{ key: string; contentType: string; size: number }>>(),
+  }
   const prisma = { task }
-  const service = new ProjectsService(prisma as unknown as PrismaService, {} as QcEvidenceStorageService)
+  const service = new ProjectsService(
+    prisma as unknown as PrismaService,
+    evidenceStorage as unknown as QcEvidenceStorageService,
+  )
+  const surveyPhoto = { buffer: Buffer.from('image'), mimetype: 'image/jpeg', size: 5 }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -21,8 +28,15 @@ describe('ProjectsService work task tracking', () => {
       taskType: TaskType.SURVEY,
       status: TaskStatus.TODO,
       startedAt: null,
+      progressImages: null,
+      project: { id: 'project-1', status: 'SURVEYING' },
     })
     task.updateMany.mockResolvedValue({ count: 1 })
+    evidenceStorage.upload.mockResolvedValue({
+      key: 'projects/project-1/qc/survey/photo.jpg',
+      contentType: 'image/jpeg',
+      size: 5,
+    })
   })
 
   it('starts the assigned survey task and atomically records its start time', async () => {
@@ -33,10 +47,12 @@ describe('ProjectsService work task tracking', () => {
         taskType: TaskType.SURVEY,
         status: TaskStatus.TODO,
         startedAt: null,
+        progressImages: null,
+        project: { id: 'project-1', status: 'SURVEYING' },
       })
       .mockResolvedValueOnce({ id: 'task-1', status: TaskStatus.IN_PROGRESS })
 
-    await service.startWorkTask('task-1', 'worker-1', UserRole.SURVEYOR)
+    await service.startWorkTask('task-1', 'worker-1', UserRole.SURVEYOR, surveyPhoto)
 
     expect(task.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -46,9 +62,21 @@ describe('ProjectsService work task tracking', () => {
           status: TaskStatus.TODO,
           startedAt: null,
         }),
-        data: expect.objectContaining({ status: TaskStatus.IN_PROGRESS }),
+        data: expect.objectContaining({
+          status: TaskStatus.IN_PROGRESS,
+          progressImages: ['projects/project-1/qc/survey/photo.jpg'],
+        }),
       }),
     )
+    expect(evidenceStorage.upload).toHaveBeenCalledWith('project-1', 'survey', surveyPhoto, 'worker-1')
+  })
+
+  it('requires an on-site photo before starting a survey task', async () => {
+    await expect(service.startWorkTask('task-1', 'worker-1', UserRole.SURVEYOR)).rejects.toThrow(
+      'Thợ đo phải gửi ảnh hiện trường',
+    )
+    expect(evidenceStorage.upload).not.toHaveBeenCalled()
+    expect(task.updateMany).not.toHaveBeenCalled()
   })
 
   it('does not let another user start the task', async () => {
@@ -65,6 +93,8 @@ describe('ProjectsService work task tracking', () => {
       taskType: TaskType.SURVEY,
       status: TaskStatus.IN_PROGRESS,
       startedAt: new Date(),
+      progressImages: null,
+      project: { id: 'project-1', status: 'SURVEYING' },
     })
 
     await expect(service.startWorkTask('task-1', 'worker-1', UserRole.SURVEYOR)).rejects.toBeInstanceOf(
@@ -80,11 +110,34 @@ describe('ProjectsService work task tracking', () => {
       taskType: TaskType.CUT_ALUMINUM,
       status: TaskStatus.TODO,
       startedAt: null,
+      progressImages: null,
+      project: { id: 'project-1', status: 'QUOTED' },
     })
 
     await expect(service.startWorkTask('task-1', 'worker-1', UserRole.SURVEYOR)).rejects.toBeInstanceOf(
       ForbiddenException,
     )
     expect(task.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('does not require or upload a photo for non-survey tasks', async () => {
+    task.findUnique
+      .mockResolvedValueOnce({
+        id: 'task-1',
+        assignedToId: 'worker-1',
+        taskType: TaskType.CUT_ALUMINUM,
+        status: TaskStatus.TODO,
+        startedAt: null,
+        progressImages: null,
+        project: { id: 'project-1', status: 'QUOTED' },
+      })
+      .mockResolvedValueOnce({ id: 'task-1', status: TaskStatus.IN_PROGRESS })
+
+    await service.startWorkTask('task-1', 'worker-1', UserRole.WORKSHOP_FABRICATOR)
+
+    expect(evidenceStorage.upload).not.toHaveBeenCalled()
+    expect(task.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.not.objectContaining({ progressImages: expect.anything() }) }),
+    )
   })
 })

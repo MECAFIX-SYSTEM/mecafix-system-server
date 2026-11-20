@@ -9,6 +9,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { User, UserRole, DoorType, OpeningDirection } from '@prisma/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
+import { UpdateDoorPricingConfigDto } from './dto/update-door-pricing-config.dto'
 
 @ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
@@ -106,6 +107,24 @@ export class DoorsController {
   @ApiResponse({ status: 200, description: 'Lấy thông tin thành công' })
   async findOne(@Param('id') id: string) {
     return this.doorsService.findOne(id)
+  }
+
+  @Patch(':doorId/pricing-config')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật hệ nhôm hoặc loại kính.' })
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Đổi hệ nhôm hoặc loại kính cho một bộ cửa',
+    description:
+      'Cập nhật cấu hình và snapshot giá riêng của cửa, sau đó tính lại tổng báo giá project. Khi đổi hệ nhôm, server tính lại kích thước kính từ số đo phủ bì đã lưu. Không yêu cầu đo lại, không reset trạng thái QC và không đổi trạng thái project.',
+  })
+  @ApiBody({ type: UpdateDoorPricingConfigDto })
+  @ApiResponse({ status: 200, description: 'Cấu hình cửa và tổng báo giá đã được cập nhật.' })
+  async updatePricingConfig(
+    @Param('doorId') doorId: string,
+    @Body() dto: UpdateDoorPricingConfigDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.doorsService.updatePricingConfig(doorId, dto, user.id)
   }
 
   @Patch(':doorId')
