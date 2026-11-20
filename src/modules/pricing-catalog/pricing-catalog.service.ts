@@ -39,9 +39,9 @@ function hasCompleteCalculationFormula(value: unknown): boolean {
 export class PricingCatalogService {
   constructor(private readonly prisma: PrismaService) {}
 
-  listAluminumSystems(includeUnverified = false) {
+  listAluminumSystems(includeInactive = false) {
     return this.prisma.aluminumSystemCatalog.findMany({
-      where: includeUnverified ? undefined : { isActive: true, formulaVerified: true },
+      where: includeInactive ? undefined : { isActive: true },
       orderBy: { name: 'asc' },
     })
   }
@@ -50,12 +50,8 @@ export class PricingCatalogService {
     const current = await this.prisma.aluminumSystemCatalog.findUnique({ where: { system } })
     if (!current) throw new NotFoundException(`Chưa cấu hình danh mục hệ nhôm ${system}`)
 
-    const formula = dto.calculationFormula ?? current.calculationFormula
-    const formulaVerified = dto.formulaVerified ?? current.formulaVerified
-    if (formulaVerified && !hasCompleteCalculationFormula(formula)) {
-      throw new BadRequestException(
-        'Không thể xác nhận công thức: cần khai báo đủ công thức cửa đi, cửa sổ cho 1/2 cánh và vách cố định.',
-      )
+    if (dto.calculationFormula && !hasCompleteCalculationFormula(dto.calculationFormula)) {
+      throw new BadRequestException('Công thức cần khai báo đủ cửa đi, cửa sổ cho 1/2 cánh và vách cố định.')
     }
 
     const updated = await this.prisma.aluminumSystemCatalog.update({
@@ -69,8 +65,6 @@ export class PricingCatalogService {
         ...(dto.calculationFormula !== undefined && {
           calculationFormula: dto.calculationFormula as Prisma.InputJsonValue,
         }),
-        ...(dto.formulaVerified !== undefined && { formulaVerified: dto.formulaVerified }),
-        ...(dto.isSamplePrice !== undefined && { isSamplePrice: dto.isSamplePrice }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
     })
@@ -82,8 +76,6 @@ export class PricingCatalogService {
       ...(dto.calculationFormula !== undefined && {
         calculationFormula: dto.calculationFormula as Prisma.InputJsonValue,
       }),
-      ...(dto.formulaVerified !== undefined && { formulaVerified: dto.formulaVerified }),
-      ...(dto.isSamplePrice !== undefined && { isSamplePrice: dto.isSamplePrice }),
       ...(dto.isActive !== undefined && { isActive: dto.isActive }),
     }
 
@@ -115,14 +107,12 @@ export class PricingCatalogService {
       where: { glassType },
       data: {
         ...(dto.pricePerM2 !== undefined && { pricePerM2: new Prisma.Decimal(dto.pricePerM2) }),
-        ...(dto.isSamplePrice !== undefined && { isSamplePrice: dto.isSamplePrice }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
     })
 
     const changes: Prisma.InputJsonObject = {
       ...(dto.pricePerM2 !== undefined && { pricePerM2: dto.pricePerM2 }),
-      ...(dto.isSamplePrice !== undefined && { isSamplePrice: dto.isSamplePrice }),
       ...(dto.isActive !== undefined && { isActive: dto.isActive }),
     }
 

@@ -48,13 +48,12 @@ async function main() {
       const isUnchangedCopiedFormula =
         item.system !== AluminumSystem.XINGFA_65 &&
         item.system !== AluminumSystem.OTHER_SYSTEM &&
-        !existing.formulaVerified &&
         stableJson(existing.calculationFormula) === stableJson(XINGFA_65_FORMULA)
 
       if (isUnchangedCopiedFormula) {
         await prisma.aluminumSystemCatalog.update({
           where: { system: item.system },
-          data: { calculationFormula: item.calculationFormula, formulaVerified: false },
+          data: { calculationFormula: item.calculationFormula },
         })
       }
       continue

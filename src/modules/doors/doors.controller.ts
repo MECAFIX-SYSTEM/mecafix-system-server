@@ -208,7 +208,7 @@ Mỗi request gửi số đo hoàn chỉnh cho đúng một bộ cửa. Sau khi 
 - Mỗi object là 1 bộ cửa riêng biệt (không có trường \`quantity\`), bắt buộc phải có mã riêng (\`code\`) và biến thể quy tắc (\`variantKey\`).
 - Bắt buộc chọn \`system\` riêng cho từng bộ cửa; không lấy hệ nhôm từ project. \`glassType\` có thể truyền riêng hoặc để lấy kính mặc định của hệ nhôm. Giá và công thức được snapshot từ danh mục lúc tạo cửa.
 - Lấy các lựa chọn và giá hiện hành qua \`GET /api/v1/pricing-catalog/aluminum-systems\` và \`GET /api/v1/pricing-catalog/glass-types\`.
-- Các hệ nhôm có \`formulaVerified: false\` chưa được phép dùng để tạo cửa; chủ xưởng cần cập nhật và xác nhận công thức đúng với hệ thực tế trước.
+- Chỉ các hệ nhôm đang bật trong danh mục (\`isActive: true\`) mới được phép dùng để tạo cửa.
 - Cửa không chia đố loại \`CASEMENT_DOOR\`/\`CASEMENT_WINDOW\`: bắt buộc truyền \`numPanels: 1\` hoặc \`2\`.
 - Cửa chia đố: truyền \`componentPanels\` gồm số cánh riêng cho mỗi component mở (ví dụ TOP/BOTTOM); component \`FIXED_WINDOW\` không khai báo số cánh.
 - Nếu tất cả component là \`FIXED_WINDOW\`, không truyền \`numPanels\` hoặc \`componentPanels\`.

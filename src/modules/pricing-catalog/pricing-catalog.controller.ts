@@ -20,7 +20,8 @@ export class PricingCatalogController {
   @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
   @ApiOperation({
     summary: 'Danh sách hệ nhôm, công thức khảo sát và giá khung theo m²',
-    description: 'Các mức giá đánh dấu isSamplePrice là giá tham khảo; xác nhận trước khi dùng báo giá khách hàng.',
+    description:
+      'Chỉ các hệ nhôm đang bật (isActive=true) được trả về cho thợ đo; chủ xưởng cũng xem được hệ đang tắt.',
   })
   listAluminumSystems(@CurrentUser() user: User) {
     return this.service.listAluminumSystems(user.role === UserRole.SHOP_OWNER)

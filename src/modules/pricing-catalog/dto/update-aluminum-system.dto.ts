@@ -23,21 +23,11 @@ export class UpdateAluminumSystemDto {
   framePricePerM2?: number
 
   @ApiPropertyOptional({
-    description: 'Công thức trừ kích thước theo DoorType và số cánh; phải được xác nhận theo hệ nhôm thực tế.',
+    description: 'Công thức trừ kích thước theo DoorType và số cánh.',
   })
   @IsOptional()
   @IsObject()
   calculationFormula?: Record<string, unknown>
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  formulaVerified?: boolean
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  isSamplePrice?: boolean
 
   @ApiPropertyOptional()
   @IsOptional()
