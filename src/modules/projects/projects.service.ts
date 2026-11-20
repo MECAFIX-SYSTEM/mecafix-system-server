@@ -45,6 +45,7 @@ import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
 import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
+import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 import { CLEANING_PROJECT_STATUSES, DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
 import { NotificationsService } from '../notifications/notifications.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
@@ -734,7 +735,7 @@ export class ProjectsService {
     })
   }
 
-  async startWorkTask(taskId: string, userId: string, userRole: UserRole) {
+  async startWorkTask(taskId: string, userId: string, userRole: UserRole, file?: QcEvidenceFile) {
     const task = await this.prisma.task.findUnique({
       where: { id: taskId },
       select: {
@@ -743,7 +744,8 @@ export class ProjectsService {
         taskType: true,
         status: true,
         startedAt: true,
-        project: { select: { status: true } },
+        progressImages: true,
+        project: { select: { id: true, status: true } },
       },
     })
     if (!task) throw new NotFoundException('Không tìm thấy task')
@@ -756,6 +758,9 @@ export class ProjectsService {
     if (!roleMatches) throw new ForbiddenException('Vai trò của bạn không được bắt đầu loại task này.')
     if (task.status !== TaskStatus.TODO && task.status !== TaskStatus.REWORK) {
       throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
+    }
+    if (task.taskType === TaskType.SURVEY && !file) {
+      throw new BadRequestException('Thợ đo phải gửi ảnh hiện trường khi bắt đầu task khảo sát.')
     }
     if (task.taskType === TaskType.FRAME_ASSEMBLY && task.project.status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Chỉ bắt đầu lắp khung khi dự án đang ở MANUFACTURING.')
@@ -770,6 +775,13 @@ export class ProjectsService {
     }
 
     const startedAt = task.startedAt ?? new Date()
+    const surveyEvidence =
+      task.taskType === TaskType.SURVEY && file
+        ? await this.evidenceStorage.upload(task.project.id, QcEvidenceCategory.SURVEY, file, userId)
+        : undefined
+    const previousProgressImages = Array.isArray(task.progressImages)
+      ? task.progressImages.filter((image): image is string => typeof image === 'string')
+      : []
     const updated = await this.prisma.task.updateMany({
       where: {
         id: taskId,
@@ -777,7 +789,11 @@ export class ProjectsService {
         status: task.status,
         startedAt: task.startedAt,
       },
-      data: { status: TaskStatus.IN_PROGRESS, startedAt },
+      data: {
+        status: TaskStatus.IN_PROGRESS,
+        startedAt,
+        ...(surveyEvidence && { progressImages: [...previousProgressImages, surveyEvidence.key] }),
+      },
     })
     if (updated.count !== 1) {
       throw new ConflictException('Task vừa được cập nhật; hãy tải lại danh sách công việc.')

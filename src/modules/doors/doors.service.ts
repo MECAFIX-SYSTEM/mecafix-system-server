@@ -12,6 +12,7 @@ import {
 import { PrismaService } from '../../database/prisma.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
+import { UpdateDoorPricingConfigDto } from './dto/update-door-pricing-config.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
 import {
@@ -471,6 +472,155 @@ export class DoorsService {
         totalDoorPrice: priceBreakdown.total,
       },
     }
+  }
+
+  async updatePricingConfig(id: string, dto: UpdateDoorPricingConfigDto, shopOwnerId: string) {
+    if (dto.system === undefined && dto.glassType === undefined) {
+      throw new BadRequestException('Cần truyền system hoặc glassType để cập nhật cấu hình giá bộ cửa.')
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const door = await tx.door.findUnique({
+        where: { id },
+        include: { project: true, variantRule: true },
+      })
+      if (!door) throw new NotFoundException('Không tìm thấy bộ cửa')
+      if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
+        throw new BadRequestException('Chỉ được đổi hệ nhôm/kính trước khi project được xác nhận sản xuất.')
+      }
+
+      const system = dto.system ?? door.system
+      const systemChanged = system !== door.system
+      const systemCatalog = await tx.aluminumSystemCatalog.findUnique({ where: { system } })
+      if (!systemCatalog || (systemChanged && (!systemCatalog.isActive || !systemCatalog.formulaVerified))) {
+        throw new BadRequestException('Hệ nhôm chưa hoạt động hoặc công thức chưa được xác nhận trong danh mục.')
+      }
+      const glassType = dto.glassType ?? (systemChanged ? systemCatalog.defaultGlassType : door.glassType)
+      const glassCatalog = await tx.glassTypeCatalog.findUnique({ where: { glassType } })
+      if (!glassCatalog?.isActive) {
+        throw new BadRequestException('Loại kính chưa được cấu hình hoặc đang ngưng sử dụng.')
+      }
+
+      const storedMeasurements = readComponentMeasurements(door.componentMeasurements)
+      const measurements =
+        storedMeasurements.length > 0
+          ? storedMeasurements
+          : Number(door.rawWidth) > 0 && Number(door.rawHeight) > 0
+            ? [
+                {
+                  position: 'SINGLE',
+                  doorType: door.doorType,
+                  rawWidth: Number(door.rawWidth),
+                  rawHeight: Number(door.rawHeight),
+                  glassWidthTheory: Number(door.glassWidthTheory),
+                  glassHeightTheory: Number(door.glassHeightTheory),
+                },
+              ]
+            : []
+      const formula = systemChanged
+        ? systemCatalog.calculationFormula
+        : (door.systemFormulaSnapshot ?? systemCatalog.calculationFormula)
+      const recalculatedMeasurements = systemChanged
+        ? measurements.map((measurement) => {
+            const panelCount = getDoorComponentPanelCount(door, measurement.position, measurement.doorType)
+            const calculation = DoorCalculationEngine.calculate(
+              measurement.doorType,
+              system,
+              measurement.rawWidth,
+              measurement.rawHeight,
+              panelCount,
+              this.getCustomDeductions(system, formula, measurement.doorType, panelCount),
+            )
+            if (calculation.glassWidthTheory <= 0 || calculation.glassHeightTheory <= 0) {
+              throw new BadRequestException(
+                `Kích thước khoang ${measurement.position} không phù hợp với công thức hệ nhôm ${system}.`,
+              )
+            }
+            return { ...measurement, ...calculation }
+          })
+        : measurements
+
+      const firstMeasurement = recalculatedMeasurements[0]
+      const hasMeasuredDimensions = recalculatedMeasurements.length > 0
+      const measurementUpdate =
+        systemChanged && hasMeasuredDimensions
+          ? {
+              componentMeasurements: recalculatedMeasurements.map((measurement): Prisma.InputJsonObject => ({
+                position: measurement.position,
+                doorType: measurement.doorType,
+                rawWidth: measurement.rawWidth,
+                rawHeight: measurement.rawHeight,
+                glassWidthTheory: measurement.glassWidthTheory,
+                glassHeightTheory: measurement.glassHeightTheory,
+                sashWidth: measurement.sashWidth ?? 0,
+                sashHeight: measurement.sashHeight ?? 0,
+              })),
+              glassWidthTheory: new Decimal(firstMeasurement.glassWidthTheory),
+              glassHeightTheory: new Decimal(firstMeasurement.glassHeightTheory),
+              sashWidth: new Decimal(firstMeasurement.sashWidth ?? 0),
+              sashHeight: new Decimal(firstMeasurement.sashHeight ?? 0),
+            }
+          : {}
+      const updatedDoor = await tx.door.update({
+        where: { id },
+        data: {
+          system,
+          ...(systemChanged && {
+            systemNameSnapshot: systemCatalog.name,
+            systemFormulaSnapshot: formula as Prisma.InputJsonValue,
+            framePriceSnapshot: systemCatalog.framePricePerM2,
+          }),
+          glassType,
+          glassNameSnapshot: glassCatalog.name,
+          glassPriceSnapshot: glassCatalog.pricePerM2,
+          ...measurementUpdate,
+        },
+      })
+
+      const doors = await tx.door.findMany({
+        where: { projectId: door.projectId },
+        include: { variantRule: true },
+      })
+      const totalAreaM2 = doors.reduce((sum, item) => sum + calculateDoorAreaM2(item) * item.quantity, 0)
+      const totalQuoted = calculateProjectQuoted(doors, Number(door.project.unitPricePerM2))
+      const projectUpdate = await tx.project.update({
+        where: { id: door.projectId },
+        data: {
+          totalAreaM2: new Decimal(totalAreaM2),
+          totalQuoted: new Decimal(totalQuoted),
+        },
+      })
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'UPDATE_DOOR_PRICING_CONFIG',
+          targetEntity: 'Door',
+          targetId: id,
+          metaData: {
+            projectId: door.projectId,
+            code: door.code,
+            previousSystem: door.system,
+            system,
+            previousGlassType: door.glassType,
+            glassType,
+            framePricePerM2: Number(updatedDoor.framePriceSnapshot),
+            glassPricePerM2: Number(glassCatalog.pricePerM2),
+            totalQuoted,
+          },
+        },
+      })
+
+      return {
+        door: updatedDoor,
+        project: {
+          id: projectUpdate.id,
+          status: projectUpdate.status,
+          totalAreaM2: Number(projectUpdate.totalAreaM2),
+          totalQuoted: Number(projectUpdate.totalQuoted),
+        },
+        costEstimation: calculateDoorPriceBreakdown(updatedDoor, Number(door.project.unitPricePerM2)),
+      }
+    })
   }
 
   /**

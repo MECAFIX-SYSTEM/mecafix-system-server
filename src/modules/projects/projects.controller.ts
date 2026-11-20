@@ -1,5 +1,27 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common'
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger'
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common'
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiQuery,
+  ApiBody,
+  ApiParam,
+  ApiConsumes,
+} from '@nestjs/swagger'
+import { FileInterceptor } from '@nestjs/platform-express'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
@@ -24,6 +46,7 @@ import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { ProjectStatus, User, UserRole } from '@prisma/client'
+import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 
 @ApiTags('Luồng 1.1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('projects')
@@ -93,12 +116,24 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[THỢ ĐO / THỢ CẮT / THỢ LẮP / THỢ THI CÔNG] Bắt đầu task được giao',
     description:
-      'Chỉ người được giao task tương ứng mới bắt đầu được. Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án INSTALLING. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+      'Chỉ người được giao task tương ứng mới bắt đầu được. Với task SURVEY của thợ đo, bắt buộc gửi ảnh hiện trường bằng field `file` (JPEG/PNG/WebP, tối đa 10 MB). Các loại task khác không cần ảnh. Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án INSTALLING. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
   })
   @ApiParam({ name: 'taskId', description: 'ID task nhận từ danh sách project được giao' })
   @ApiResponse({ status: 200, description: 'Task đã chuyển sang IN_PROGRESS' })
-  async startWorkTask(@Param('taskId') taskId: string, @CurrentUser() user: User) {
-    return this.projectsService.startWorkTask(taskId, user.id, user.role)
+  @UseInterceptors(FileInterceptor('file'))
+  async startWorkTask(
+    @Param('taskId') taskId: string,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.projectsService.startWorkTask(taskId, user.id, user.role, file)
   }
 
   @ApiTags('Luồng 3-4: QC theo từng thợ')
