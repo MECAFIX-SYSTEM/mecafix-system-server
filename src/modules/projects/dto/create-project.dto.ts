@@ -1,6 +1,19 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { AluminumSystem } from '@prisma/client'
-import { IsDateString, IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator'
+import { IsDateString, IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateBy } from 'class-validator'
+
+const IsFutureDate = () =>
+  ValidateBy({
+    name: 'isFutureDate',
+    validator: {
+      validate(value: unknown): boolean {
+        if (typeof value !== 'string') return false
+        const timestamp = Date.parse(value)
+        return Number.isFinite(timestamp) && timestamp > Date.now()
+      },
+      defaultMessage: () => 'Thời gian bàn giao dự kiến phải nằm trong tương lai.',
+    },
+  })
 
 export class CreateProjectDto {
   @ApiProperty({
@@ -64,9 +77,10 @@ export class CreateProjectDto {
 
   @ApiPropertyOptional({
     example: '2026-12-15T17:00:00+07:00',
-    description: 'Ngày giờ bàn giao dự kiến, ISO 8601 kèm múi giờ.',
+    description: 'Ngày giờ bàn giao dự kiến phải ở tương lai, ISO 8601 kèm múi giờ.',
   })
   @IsOptional()
   @IsDateString({ strict: true })
+  @IsFutureDate()
   expectedDeliveryAt?: string
 }
