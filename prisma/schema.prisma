@@ -95,6 +95,11 @@ enum ExpenseType {
   WARRANTY_COST // Chi phí vật tư thay thế, bảo dưỡng bảo hành
 }
 
+enum DiscountType {
+  PERCENTAGE // Giảm giá theo tỷ lệ phần trăm (%)
+  FIXED_AMOUNT // Giảm giá theo số tiền cố định (VNĐ)
+}
+
 // luồng 2 đặt kính và tối ưu vật liệu
 enum ProfileRole {
   FRAME // Cây khung bao
@@ -218,14 +223,22 @@ model Project {
   customConfig         Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
   // Dòng tiền báo giá (Luồng 1)
-  totalAreaM2                      Decimal   @default(0) @db.Decimal(16, 8)
-  totalQuoted                      Decimal   @default(0) @db.Decimal(12, 2)
-  depositPaid                      Decimal   @default(0) @db.Decimal(12, 2)
+  totalAreaM2                      Decimal       @default(0) @db.Decimal(16, 8)
+  subtotalQuoted                   Decimal       @default(0) @db.Decimal(12, 2)
+  discountType                     DiscountType?
+  discountValue                    Decimal       @default(0) @db.Decimal(12, 2)
+  discountAmount                   Decimal       @default(0) @db.Decimal(12, 2)
+  discountReason                   String?
+  discountNote                     String?       @db.Text
+  discountAppliedAt                DateTime?
+  discountAppliedById              String?
+  totalQuoted                      Decimal       @default(0) @db.Decimal(12, 2)
+  depositPaid                      Decimal       @default(0) @db.Decimal(12, 2)
   productionConfirmedAt            DateTime?
   productionConfirmedById          String?
   customerConfirmationEvidenceKeys Json?
   pdfQuoteUrl                      String?
-  isQuoteApproved                  Boolean   @default(false)
+  isQuoteApproved                  Boolean       @default(false)
 
   // Quyết toán tài chính & Lợi nhuận (Luồng 5)
   materialCost      Decimal @default(0) @db.Decimal(12, 2)
@@ -244,6 +257,8 @@ model Project {
   @@index([status])
   @@index([assignedToId])
   @@index([assignedFabricatorId])
+  @@index([discountAmount])
+  @@index([discountAppliedAt])
 }
 
 // =========================================================================

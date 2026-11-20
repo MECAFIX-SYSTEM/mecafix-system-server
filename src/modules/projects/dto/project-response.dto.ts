@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { AluminumSystem, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { AluminumSystem, DiscountType, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { FABRICATOR_WORK_STAGE_LABELS, FabricatorWorkStage } from './fabricator-work-stage.enum'
 
 class AssignedWorkerResponseDto {
@@ -106,6 +106,40 @@ export class ProjectResponseDto {
 
   @ApiProperty({ example: 42.5, description: 'Tổng diện tích cửa công trình (m2)' })
   totalAreaM2: number
+
+  @ApiPropertyOptional({ example: 2500000, description: 'Đơn giá trung bình theo m2' })
+  unitPricePerM2?: number
+
+  @ApiPropertyOptional({ example: 106250000, description: 'Giá gốc dự toán ban đầu trước khi giảm giá (VNĐ)' })
+  subtotalQuoted?: number
+
+  @ApiPropertyOptional({ enum: DiscountType, nullable: true, description: 'Hình thức giảm giá' })
+  discountType?: DiscountType | null
+
+  @ApiPropertyOptional({ example: 5, description: 'Giá trị giảm nhập vào (% hoặc VNĐ)' })
+  discountValue?: number
+
+  @ApiPropertyOptional({ example: 5312500, description: 'Số tiền giảm giá thực tế (VNĐ)' })
+  discountAmount?: number
+
+  @ApiPropertyOptional({ example: 'Khách hàng thân thiết', nullable: true, description: 'Lý do áp dụng khuyến mãi' })
+  discountReason?: string | null
+
+  @ApiPropertyOptional({ example: 'Chủ xưởng duyệt', nullable: true, description: 'Ghi chú khuyến mãi' })
+  discountNote?: string | null
+
+  @ApiPropertyOptional({
+    example: '2026-11-20T10:00:00.000Z',
+    nullable: true,
+    description: 'Thời điểm áp dụng khuyến mãi',
+  })
+  discountAppliedAt?: Date | null
+
+  @ApiPropertyOptional({
+    example: 100937500,
+    description: 'Tổng giá tiền báo giá cuối cùng khách phải trả sau khi giảm giá (VNĐ)',
+  })
+  totalQuoted?: number
 
   @ApiPropertyOptional({
     example: 'Đã kiểm tra kích thước lọt lòng',

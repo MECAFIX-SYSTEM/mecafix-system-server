@@ -16,13 +16,14 @@ const IsFutureDate = () =>
   })
 
 export class CreateProjectDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 'PRJ-2026-001',
-    description: 'Mã hồ sơ công trình duy nhất trong hệ thống',
+    description: 'Mã công trình tùy chọn; nếu bỏ trống, hệ thống tự tạo mã duy nhất.',
   })
+  @IsOptional()
   @IsString({ message: 'Mã công trình phải là chuỗi ký tự' })
   @IsNotEmpty({ message: 'Mã công trình không được để trống' })
-  code: string
+  code?: string
 
   @ApiProperty({
     example: 'Biệt Thự Vườn Thảo Điền',
