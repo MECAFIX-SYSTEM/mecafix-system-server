@@ -110,10 +110,10 @@ export class DoorsController {
   }
 
   @Patch(':doorId/pricing-config')
-  @Roles(UserRole.SHOP_OWNER)
+  @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR, UserRole.QC_INSPECTOR)
   @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật hệ nhôm hoặc loại kính.' })
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Đổi hệ nhôm hoặc loại kính cho một bộ cửa',
+    summary: '[CHỦ XƯỞNG / THỢ ĐO / QC] Đổi hệ nhôm hoặc loại kính cho một bộ cửa',
     description:
       'Cập nhật cấu hình và snapshot giá riêng của cửa, sau đó tính lại tổng báo giá project. Khi đổi hệ nhôm, server tính lại kích thước kính từ số đo phủ bì đã lưu. Không yêu cầu đo lại, không reset trạng thái QC và không đổi trạng thái project.',
   })
