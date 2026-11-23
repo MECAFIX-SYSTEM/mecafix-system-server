@@ -28,6 +28,7 @@ import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
 import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UpdateProjectStatusDto } from './dto/update-project-status.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
@@ -390,6 +391,22 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   @ApiResponse({ status: 200, description: 'Phân công và cấu hình công trình thành công' })
   async assignSurveyor(@Param('id') id: string, @Body() dto: AssignSurveyorDto, @CurrentUser() user: User) {
     return this.projectsService.assignSurveyor(id, dto, user.id)
+  }
+
+  @Post(':id/request-additional-door-survey')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Giao khảo sát bổ sung sau khi đã báo giá',
+    description:
+      'Chỉ dùng khi project đang QUOTED. Tạo task khảo sát mới, giao cho SURVEYOR và đưa project về SURVEYING để người được giao thêm bộ cửa/đo lại. Sau khi nhập số đo và QC duyệt, project được báo giá lại.',
+  })
+  @ApiResponse({ status: 201, description: 'Đã giao task khảo sát bổ sung và chuyển project về SURVEYING.' })
+  async requestAdditionalDoorSurvey(
+    @Param('id') id: string,
+    @Body() dto: RequestAdditionalDoorSurveyDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.requestAdditionalDoorSurvey(id, dto, user.id)
   }
 
   @Patch(':id/assign-fabricator')
