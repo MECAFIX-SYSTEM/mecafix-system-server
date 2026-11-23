@@ -7,7 +7,7 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common'
-import { GlassOrderStatus, GlassType, Prisma, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
+import { GlassOrderStatus, Prisma, ProjectStatus, QcItemStatus, QcStage, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PrismaService } from '../../database/prisma.service'
 import { UpdateDoorGlassQuantityDto } from './dto/update-quantity-glass.dto'
@@ -34,7 +34,7 @@ interface ExpectedGlass {
   doorId: string
   doorCode: string
   componentPosition: string
-  glassType: GlassType
+  glassType: string
   widthMm: number
   heightMm: number
   glassLabel: string

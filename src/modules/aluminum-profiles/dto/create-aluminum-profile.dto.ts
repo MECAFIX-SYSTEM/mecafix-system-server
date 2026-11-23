@@ -17,10 +17,10 @@ export class CreateAluminumProfileDto {
   @IsNotEmpty({ message: 'profileName không được để trống' })
   profileName: string
 
-  @ApiPropertyOptional({ enum: AluminumSystem, default: AluminumSystem.XINGFA_65 })
-  @IsEnum(AluminumSystem, { message: 'system không hợp lệ' })
+  @ApiPropertyOptional({ example: 'XINGFA_65', default: AluminumSystem.XINGFA_65 })
+  @IsString({ message: 'system phải là mã hệ nhôm dạng chuỗi' })
   @IsOptional()
-  system?: AluminumSystem
+  system?: string
 
   @ApiPropertyOptional({
     example: 'Xingfa 100 Biệt Thự',

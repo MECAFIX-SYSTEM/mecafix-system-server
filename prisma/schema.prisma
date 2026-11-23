@@ -161,7 +161,7 @@ model User {
 model AluminumProfile {
   id                String         @id @default(uuid())
   code              String         @unique // C3303, D3304, D3318...
-  system            AluminumSystem
+  system            String
   name              String // Khung bao cửa đi, Cánh cửa đi...
   standardLengthMm  Decimal        @default(5800.0) @db.Decimal(8, 2)
   weightPerMeter    Decimal        @db.Decimal(6, 3) // Trọng lượng kg/m
@@ -172,9 +172,9 @@ model AluminumProfile {
 }
 
 model AluminumSystemCatalog {
-  system             AluminumSystem @id
+  system             String         @id
   name               String
-  defaultGlassType   GlassType      @default(TEMPERED_8MM)
+  defaultGlassType   String         @default("TEMPERED_8MM")
   framePricePerM2    Decimal        @db.Decimal(12, 2)
   calculationFormula Json
   isActive           Boolean        @default(true)
@@ -185,12 +185,12 @@ model AluminumSystemCatalog {
 }
 
 model GlassTypeCatalog {
-  glassType  GlassType @id
-  name       String
-  pricePerM2 Decimal   @db.Decimal(12, 2)
-  isActive   Boolean   @default(true)
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  glassType     String    @id
+  name          String
+  pricePerM2    Decimal   @db.Decimal(12, 2)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   @@index([isActive])
 }
@@ -216,9 +216,9 @@ model Project {
   assignedFabricatorId String?
   assignedFabricator   User?          @relation("AssignedFabricatorProjects", fields: [assignedFabricatorId], references: [id])
   assignedInstallers   User[]         @relation("AssignedInstallerProjects")
-  system               AluminumSystem @default(XINGFA_65)
+  system               String         @default("XINGFA_65")
   customSystemName     String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
-  glassType            GlassType      @default(TEMPERED_8MM)
+  glassType            String         @default("TEMPERED_8MM")
   unitPricePerM2       Decimal        @default(2500000) @db.Decimal(12, 2)
   customConfig         Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
 
@@ -289,7 +289,7 @@ model Door {
   project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   code             String // D1, D2, W1...
   doorType         DoorType
-  system           AluminumSystem
+  system           String
   openingDirection OpeningDirection? // <-- Thêm dòng này (để nullable ? để tương thích dữ liệu cũ)
 
   // --- THÊM LIÊN KẾT VỚI BIẾN THỂ TẠI ĐÂY ---
@@ -312,7 +312,7 @@ model Door {
   hardwareConfig        Json? // [{ "sku": "KINLONG-4D", "qty": 3 }]
 
   // Chốt chặn lọt lòng kính (Luồng 2 - Khóa an toàn)
-  glassType         GlassType
+  glassType         String
   glassWidthTheory  Decimal   @db.Decimal(8, 2) // mm lý thuyết
   glassHeightTheory Decimal   @db.Decimal(8, 2) // mm lý thuyết
 
@@ -379,7 +379,7 @@ model QcTicket {
 model ProfileProductionRule {
   id String @id @default(uuid())
 
-  system           AluminumSystem @default(XINGFA_65) // Tái sử dụng Enum hệ nhôm Luồng 1
+  system           String         @default("XINGFA_65") // Mã hệ nhôm trong danh mục
   customSystemName String? // Tên hệ nhôm tùy chỉnh nếu là OTHER_SYSTEM
   profileCode      String         @unique // Mã cây nhôm: "C3303", "C3328", "D3304"...
   profileName      String // Tên loại cây: "Khung bao cửa đi", "Cánh cửa đi mở trong"...
@@ -481,7 +481,7 @@ model DoorGlassItem {
   glassLabel        String // Mã Con dán tem kính: "K-D01", "K-S01", "K-D01-F"...
   status            GlassOrderStatus @default(PENDING)
   componentPosition String? // null nếu cửa đơn; "TOP", "BOTTOM"... nếu cửa chia đố
-  glassType         GlassType // Tái sử dụng Enum GlassType của Luồng 1
+  glassType         String // Mã loại kính trong danh mục
   widthMm           Decimal          @db.Decimal(8, 2)
   heightMm          Decimal          @db.Decimal(8, 2)
   quantity          Int              @default(1)

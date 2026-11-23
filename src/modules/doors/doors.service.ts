@@ -15,16 +15,7 @@ import { UpdateDoorDto } from './dto/update-door.dto'
 import { UpdateDoorPricingConfigDto } from './dto/update-door-pricing-config.dto'
 import { DoorCalculationEngine } from './door-calculation.engine'
 import type { CustomDeductions } from './door-calculation.engine'
-import {
-  AluminumSystem,
-  DoorType,
-  Prisma,
-  ProjectStatus,
-  SurveyQcStatus,
-  TaskStatus,
-  TaskType,
-  UserRole,
-} from '@prisma/client'
+import { DoorType, Prisma, ProjectStatus, SurveyQcStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
 import {
@@ -1298,7 +1289,7 @@ export class DoorsService {
    * Trả về thông tin công trình, hệ nhôm, loại kính, và toàn bộ danh mục bộ cửa cần đo kèm mô tả rule
    */
   private getCustomDeductions(
-    _system: AluminumSystem,
+    _system: string,
     formulaValue: unknown,
     doorType: DoorType,
     numPanels: number,

@@ -17,12 +17,7 @@ export class AluminumProfilesService {
   constructor(private readonly prisma: PrismaService) {}
 
   /** Kiểm tra các ràng buộc nghiệp vụ trên bộ giá trị cuối cùng (sau khi merge với dữ liệu cũ) */
-  private validateCombination(
-    system: AluminumSystem,
-    customSystemName: string | null,
-    doorType: DoorType,
-    role: ProfileRole,
-  ) {
+  private validateCombination(system: string, customSystemName: string | null, doorType: DoorType, role: ProfileRole) {
     if (system === AluminumSystem.OTHER_SYSTEM && !customSystemName) {
       throw new BadRequestException('Khi system là OTHER_SYSTEM, bắt buộc phải truyền customSystemName!')
     }
