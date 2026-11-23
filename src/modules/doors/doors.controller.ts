@@ -111,11 +111,11 @@ export class DoorsController {
 
   @Patch(':doorId/pricing-config')
   @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
-  @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật biến thể, hệ nhôm hoặc loại kính.' })
+  @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật màu, biến thể, hệ nhôm hoặc loại kính.' })
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / THỢ ĐO] Đổi biến thể, hệ nhôm hoặc loại kính cho một bộ cửa',
+    summary: '[CHỦ XƯỞNG / THỢ ĐO] Cập nhật màu, biến thể, hệ nhôm hoặc loại kính cho một bộ cửa',
     description:
-      'Cập nhật biến thể/hệ nhôm/loại kính, snapshot giá và tổng báo giá project. Khi chỉ đổi hệ nhôm hoặc kính, số đo được giữ và báo giá cập nhật ngay. Khi đổi biến thể, số đo cũ bị xóa, project chuyển về SURVEYING để thợ đo nhập lại và QC duyệt trước khi báo giá lại.',
+      'Cập nhật màu nhôm riêng, biến thể/hệ nhôm/loại kính, snapshot giá và tổng báo giá project. Màu không ảnh hưởng giá; gửi chuỗi rỗng để dùng màu mặc định của project. Khi đổi biến thể, số đo cũ bị xóa, project chuyển về SURVEYING để thợ đo nhập lại và QC duyệt trước khi báo giá lại.',
   })
   @ApiBody({ type: UpdateDoorPricingConfigDto })
   @ApiResponse({ status: 200, description: 'Cấu hình cửa và tổng báo giá đã được cập nhật.' })
