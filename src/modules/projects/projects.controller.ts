@@ -303,6 +303,18 @@ Mỗi dự án trả về đầy đủ:
     return this.projectsService.findDiscounts(query)
   }
 
+  @Get(':id/customer-quote')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[QC / CHỦ XƯỞNG] Lấy báo giá để trao đổi với khách hàng',
+    description:
+      'Chỉ trả báo giá khi project đã QUOTED. Trả thông tin khách hàng, giá từng cửa, giảm giá và tổng tiền để QC_INSPECTOR có thể tư vấn cho khách; không chốt project hay đổi trạng thái.',
+  })
+  @ApiResponse({ status: 200, description: 'Thông tin khách hàng và báo giá theo từng cửa.' })
+  async getCustomerQuote(@Param('id') id: string) {
+    return this.projectsService.getCustomerQuote(id)
+  }
+
   @Get(':id')
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem toàn bộ chi tiết công trình, số đo từng cửa và báo giá',
@@ -942,7 +954,7 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Ghi nhận tiền cọc và xác nhận khách đã chốt làm',
     description:
-      'Đây là bước chốt cuối chỉ dành cho chủ xưởng. Gửi tiền cọc và ảnh chủ xưởng chọn trực tiếp qua multipart field files (tối đa 10 ảnh, mỗi ảnh tối đa 10MB). Backend tự lấy các ảnh chờ đã được chủ xưởng hoặc thợ đo upload trước đó; frontend có thể hiển thị chúng từ GET /projects/{id}/customer-confirmation.pendingEvidence. Project chỉ chuyển sang PRODUCTION_CONFIRMED khi đang QUOTED, mọi cửa đã được QC số đo duyệt và có ít nhất một ảnh.',
+      'Đây là bước chốt cuối chỉ dành cho chủ xưởng. Gửi tiền cọc và ảnh chủ xưởng chọn trực tiếp qua multipart field files (tối đa 10 ảnh, mỗi ảnh tối đa 10MB). Backend tự lấy các ảnh chờ đã được chủ xưởng hoặc QC_INSPECTOR upload trước đó; frontend có thể hiển thị chúng từ GET /projects/{id}/customer-confirmation.pendingEvidence. Project chỉ chuyển sang PRODUCTION_CONFIRMED khi đang QUOTED, mọi cửa đã được QC số đo duyệt và có ít nhất một ảnh.',
   })
   @ApiBody({
     schema: {
@@ -976,7 +988,7 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem thông tin khách hàng, tiền cọc và ảnh xác nhận chốt làm',
     description:
-      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, ảnh đã chốt và pendingEvidence (ảnh chủ xưởng/thợ đo đã upload nhưng chưa chốt), mỗi ảnh có URL xem thời hạn 5 phút.',
+      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, ảnh đã chốt và pendingEvidence (ảnh chủ xưởng/QC_INSPECTOR đã upload nhưng chưa chốt), mỗi ảnh có URL xem thời hạn 5 phút.',
   })
   @ApiResponse({ status: 200, description: 'Chi tiết xác nhận chốt làm và các URL ảnh minh chứng.' })
   async getCustomerConfirmation(@Param('id') id: string) {
