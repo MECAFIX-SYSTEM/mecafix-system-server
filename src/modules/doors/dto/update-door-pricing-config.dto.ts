@@ -16,6 +16,14 @@ export class UpdateDoorComponentPanelsDto {
 }
 
 export class UpdateDoorPricingConfigDto {
+  @ApiPropertyOptional({
+    example: 'Đen nhám',
+    description: 'Màu nhôm riêng cho bộ cửa; gửi chuỗi rỗng để xóa màu riêng và dùng màu mặc định của project.',
+  })
+  @IsOptional()
+  @IsString()
+  aluminumColor?: string
+
   @ApiPropertyOptional({ example: 'XINGFA_65', description: 'Mã hệ nhôm mới của bộ cửa.' })
   @IsOptional()
   @IsString()
