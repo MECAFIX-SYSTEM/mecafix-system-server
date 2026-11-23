@@ -638,24 +638,35 @@ export class ProjectsService {
         const totalAreaM2 = calculateProjectAreaM2(doors)
         const unitPricePerM2 = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
         const calculatedTotalQuoted = calculateProjectQuoted(doors, unitPricePerM2)
-        const storedTotalQuoted = Number(project.totalQuoted)
-        const totalQuoted = storedTotalQuoted > 0 ? storedTotalQuoted : calculatedTotalQuoted
-        const status = project.status
+        const storedDiscountAmount = Number(project.discountAmount) || 0
+        const hasDiscount = storedDiscountAmount > 0 || project.discountType !== null
 
-        const storedSubtotal = Number(project.subtotalQuoted)
-        const subtotalQuoted =
-          storedSubtotal > 0
-            ? storedSubtotal
-            : storedTotalQuoted > 0 && Number(project.discountAmount) > 0
-              ? storedTotalQuoted + Number(project.discountAmount)
-              : calculatedTotalQuoted
+        // Giá gốc chuẩn = Tổng tiền khung + Tổng tiền kính của toàn bộ các bộ cửa
+        const subtotalQuoted = calculatedTotalQuoted
+
+        let totalQuoted = Number(project.totalQuoted)
+        let discountAmount = storedDiscountAmount
+
+        if (hasDiscount) {
+          if (project.discountType === DiscountType.PERCENTAGE) {
+            discountAmount = Math.round(subtotalQuoted * (Number(project.discountValue) / 100))
+          } else {
+            discountAmount = Number(project.discountValue) > 0 ? Number(project.discountValue) : storedDiscountAmount
+          }
+          totalQuoted = Math.max(0, subtotalQuoted - discountAmount)
+        } else {
+          totalQuoted = totalQuoted > 0 ? totalQuoted : subtotalQuoted
+        }
+        const status = project.status
 
         const needsQuoteSync = project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED
         if (
           needsQuoteSync &&
           (status !== project.status ||
             Number(project.totalAreaM2) !== totalAreaM2 ||
-            (storedTotalQuoted === 0 && calculatedTotalQuoted > 0))
+            Number(project.subtotalQuoted) !== subtotalQuoted ||
+            Number(project.totalQuoted) !== totalQuoted ||
+            (hasDiscount && storedDiscountAmount !== discountAmount))
         ) {
           await this.prisma.project.update({
             where: { id: project.id },
@@ -664,6 +675,9 @@ export class ProjectsService {
               totalAreaM2: new Decimal(totalAreaM2),
               subtotalQuoted: new Decimal(subtotalQuoted),
               totalQuoted: new Decimal(totalQuoted),
+              ...(hasDiscount && {
+                discountAmount: new Decimal(discountAmount),
+              }),
             },
           })
         }
@@ -677,7 +691,7 @@ export class ProjectsService {
           subtotalQuoted,
           discountType: project.discountType,
           discountValue: Number(project.discountValue) || 0,
-          discountAmount: Number(project.discountAmount) || 0,
+          discountAmount,
           discountReason: project.discountReason,
           discountNote: project.discountNote,
           discountAppliedAt: project.discountAppliedAt,
@@ -1102,20 +1116,45 @@ export class ProjectsService {
     const status = project.status
     const totalAreaM2 = calculateProjectAreaM2(project.doors)
     const calculatedTotalProjectPrice = calculateProjectQuoted(project.doors, unitPricePerM2)
-    const storedTotalQuoted = Number(project.totalQuoted)
-    const effectiveTotalQuoted = storedTotalQuoted > 0 ? storedTotalQuoted : calculatedTotalProjectPrice
+    const storedDiscountAmount = Number(project.discountAmount) || 0
+    const hasDiscount = storedDiscountAmount > 0 || project.discountType !== null
+
+    // Giá gốc dự toán chuẩn xác = Tổng tiền khung + Tổng tiền kính của mọi bộ cửa
+    const trueSubtotal = calculatedTotalProjectPrice
+
+    let effectiveTotalQuoted = Number(project.totalQuoted)
+    let effectiveDiscountAmount = storedDiscountAmount
+
+    if (hasDiscount) {
+      if (project.discountType === DiscountType.PERCENTAGE) {
+        effectiveDiscountAmount = Math.round(trueSubtotal * (Number(project.discountValue) / 100))
+      } else {
+        effectiveDiscountAmount =
+          Number(project.discountValue) > 0 ? Number(project.discountValue) : storedDiscountAmount
+      }
+      effectiveTotalQuoted = Math.max(0, trueSubtotal - effectiveDiscountAmount)
+    } else {
+      effectiveTotalQuoted = effectiveTotalQuoted > 0 ? effectiveTotalQuoted : trueSubtotal
+    }
+
     if (
       (project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED) &&
       (status !== project.status ||
         Number(project.totalAreaM2) !== totalAreaM2 ||
-        (storedTotalQuoted === 0 && calculatedTotalProjectPrice > 0))
+        Number(project.subtotalQuoted) !== trueSubtotal ||
+        Number(project.totalQuoted) !== effectiveTotalQuoted ||
+        (hasDiscount && storedDiscountAmount !== effectiveDiscountAmount))
     ) {
       await this.prisma.project.update({
         where: { id: project.id },
         data: {
           status,
           totalAreaM2: new Decimal(totalAreaM2),
+          subtotalQuoted: new Decimal(trueSubtotal),
           totalQuoted: new Decimal(effectiveTotalQuoted),
+          ...(hasDiscount && {
+            discountAmount: new Decimal(effectiveDiscountAmount),
+          }),
         },
       })
     }
@@ -1206,15 +1245,10 @@ export class ProjectsService {
       doors,
       totalAreaM2,
       unitPricePerM2,
-      subtotalQuoted:
-        Number(project.subtotalQuoted) > 0
-          ? Number(project.subtotalQuoted)
-          : Number(project.discountAmount) > 0
-            ? effectiveTotalQuoted + Number(project.discountAmount)
-            : calculatedTotalProjectPrice,
+      subtotalQuoted: trueSubtotal,
       discountType: project.discountType,
       discountValue: Number(project.discountValue) || 0,
-      discountAmount: Number(project.discountAmount) || 0,
+      discountAmount: effectiveDiscountAmount,
       discountReason: project.discountReason,
       discountNote: project.discountNote,
       discountAppliedAt: project.discountAppliedAt,
@@ -1761,8 +1795,14 @@ export class ProjectsService {
             select: {
               rawWidth: true,
               rawHeight: true,
-              componentMeasurements: true,
               quantity: true,
+              componentMeasurements: true,
+              componentPanels: true,
+              numPanels: true,
+              framePriceSnapshot: true,
+              glassPriceSnapshot: true,
+              glassWidthTheory: true,
+              glassHeightTheory: true,
               surveyQcStatus: true,
               variantRule: {
                 select: {
@@ -1793,9 +1833,8 @@ export class ProjectsService {
       const oldTotalQuoted = Number(project.totalQuoted)
       const oldUnitPricePerM2 = Number(project.unitPricePerM2)
 
-      const calculatedOriginalQuoted = calculateProjectQuoted(project.doors, oldUnitPricePerM2)
-      const storedSubtotal = Number(project.subtotalQuoted)
-      const baseSubtotal = storedSubtotal > 0 ? storedSubtotal : calculatedOriginalQuoted
+      // Giá gốc dự toán = Tổng tiền khung + Tổng tiền kính của toàn bộ các bộ cửa
+      const baseSubtotal = calculateProjectQuoted(project.doors, oldUnitPricePerM2)
 
       let discountAmount = 0
       let discountType: DiscountType | null = null
@@ -1902,8 +1941,14 @@ export class ProjectsService {
             select: {
               rawWidth: true,
               rawHeight: true,
-              componentMeasurements: true,
               quantity: true,
+              componentMeasurements: true,
+              componentPanels: true,
+              numPanels: true,
+              framePriceSnapshot: true,
+              glassPriceSnapshot: true,
+              glassWidthTheory: true,
+              glassHeightTheory: true,
               surveyQcStatus: true,
               variantRule: {
                 select: {
@@ -1932,11 +1977,8 @@ export class ProjectsService {
 
       const totalAreaM2 = calculateProjectAreaM2(project.doors)
       const currentUnitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
-      const calculatedOriginalQuoted = calculateProjectQuoted(project.doors, currentUnitPrice)
-      const storedSubtotal = Number(project.subtotalQuoted)
-
-      // Giá gốc trước khi giảm: lấy từ subtotalQuoted nếu đã có, hoặc tính từ các bộ cửa
-      const baseSubtotal = storedSubtotal > 0 ? storedSubtotal : calculatedOriginalQuoted
+      // Giá gốc trước khi giảm = Tổng tiền khung + Tổng tiền kính của toàn bộ các bộ cửa
+      const baseSubtotal = calculateProjectQuoted(project.doors, currentUnitPrice)
       if (baseSubtotal <= 0) {
         throw new BadRequestException('Giá gốc dự toán của công trình không hợp lệ hoặc bằng 0.')
       }
@@ -2027,14 +2069,21 @@ export class ProjectsService {
           id: true,
           code: true,
           status: true,
+          unitPricePerM2: true,
           subtotalQuoted: true,
           discountAmount: true,
           doors: {
             select: {
               rawWidth: true,
               rawHeight: true,
-              componentMeasurements: true,
               quantity: true,
+              componentMeasurements: true,
+              componentPanels: true,
+              numPanels: true,
+              framePriceSnapshot: true,
+              glassPriceSnapshot: true,
+              glassWidthTheory: true,
+              glassHeightTheory: true,
               surveyQcStatus: true,
               variantRule: {
                 select: {
@@ -2056,8 +2105,9 @@ export class ProjectsService {
       }
 
       const totalAreaM2 = calculateProjectAreaM2(project.doors)
-      const baseSubtotal =
-        Number(project.subtotalQuoted) > 0 ? Number(project.subtotalQuoted) : calculateProjectQuoted(project.doors)
+      const currentUnitPrice = Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65
+      // Khôi phục về đúng tổng tiền khung + tổng tiền kính
+      const baseSubtotal = calculateProjectQuoted(project.doors, currentUnitPrice)
 
       const restoredUnitPricePerM2 =
         totalAreaM2 > 0 ? Math.ceil(baseSubtotal / totalAreaM2) : DEFAULT_UNIT_PRICE_XINGFA_65

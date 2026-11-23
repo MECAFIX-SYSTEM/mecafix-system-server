@@ -33,8 +33,8 @@ describe('ProjectsService - Discount & Promotion Management', () => {
   )
 
   const mockApprovedDoor = {
-    rawWidth: 1360,
-    rawHeight: 1700,
+    rawWidth: 2000,
+    rawHeight: 2000,
     componentMeasurements: [],
     quantity: 1,
     surveyQcStatus: SurveyQcStatus.APPROVED,
@@ -165,7 +165,7 @@ describe('ProjectsService - Discount & Promotion Management', () => {
           'prj-1',
           {
             discountType: DiscountType.FIXED_AMOUNT,
-            discountValue: 6000000,
+            discountValue: 12000000,
           },
           'owner-uuid',
         ),
