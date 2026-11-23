@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { IsString, IsNotEmpty, IsEnum, IsBoolean, IsOptional, IsArray, ValidateNested } from 'class-validator'
-import { Type } from 'class-transformer'
+import { Transform, plainToInstance } from 'class-transformer'
+import { BadRequestException } from '@nestjs/common'
 import { DoorType } from '@prisma/client'
 
 export class VariantComponentItemDto {
@@ -20,6 +21,39 @@ export class VariantComponentItemDto {
   @IsEnum(DoorType, { message: 'doorType của component không hợp lệ' })
   @IsNotEmpty({ message: 'doorType của component không được để trống' })
   doorType: DoorType
+}
+
+/**
+ * Request multipart/form-data gửi mọi giá trị dưới dạng chuỗi.
+ * Vì bật enableImplicitConversion nên chuỗi "false" bị đổi thành true,
+ * do đó đọc giá trị gốc từ obj[key].
+ */
+
+export const toBool = ({ obj, key }: { obj: any; key: string }) => {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
+  const v = obj[key]
+  if (v === 'true' || v === true) return true
+  if (v === 'false' || v === false) return false
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-return
+  return v
+}
+
+const toComponents = ({ obj, key }: { obj: any; key: string }) => {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
+  const v = obj[key]
+  if (v === undefined || v === null || v === '') return undefined
+
+  let parsed: unknown = v
+  if (typeof v === 'string') {
+    try {
+      parsed = JSON.parse(v)
+    } catch {
+      throw new BadRequestException(
+        'components phải là chuỗi JSON hợp lệ, VD: [{"position":"TOP","doorType":"FIXED_WINDOW"}]',
+      )
+    }
+  }
+  return Array.isArray(parsed) ? plainToInstance(VariantComponentItemDto, parsed) : parsed
 }
 
 export class CreateDoorVariantDto {
@@ -62,6 +96,7 @@ export class CreateDoorVariantDto {
       'Quy cách đo đố:\n- true: Cửa có chia đố / đa khoang -> BẮT BUỘC truyền mảng components có ít nhất 2 phần tử (trừ kiểu GRID)\n- false: Cửa đơn không chia đố -> KHÔNG TRUYỀN components (hệ thống tự tạo 1 component SINGLE) hoặc truyền 1 component',
   })
   @IsBoolean()
+  @Transform(toBool)
   requiresMullionDimension: boolean
 
   @ApiPropertyOptional({
@@ -70,16 +105,18 @@ export class CreateDoorVariantDto {
       { position: 'TOP', doorType: DoorType.FIXED_WINDOW },
       { position: 'BOTTOM', doorType: DoorType.CASEMENT_WINDOW },
     ],
-    description: 'Danh sách các khoang thành phần. Bắt buộc tối thiểu 2 phần tử khi requiresMullionDimension = true',
+    description:
+      'Danh sách các khoang thành phần. Bắt buộc tối thiểu 2 phần tử khi requiresMullionDimension = true. Với multipart/form-data, gửi dưới dạng chuỗi JSON.',
   })
   @IsArray()
   @IsOptional()
+  @Transform(toComponents)
   @ValidateNested({ each: true })
-  @Type(() => VariantComponentItemDto)
   components?: VariantComponentItemDto[]
 
   @ApiPropertyOptional({ default: true })
   @IsBoolean()
   @IsOptional()
+  @Transform(toBool)
   isActive?: boolean
 }

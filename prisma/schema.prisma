@@ -269,6 +269,7 @@ model DoorVariantRule {
   id                       String   @id @default(uuid())
   variantKey               String   @unique
   name                     String
+  imageKey                 String?
   ruleDescription          String   @db.Text
   surveyorFormGuide        String   @default("") @db.Text
   requiresMullionDimension Boolean  @default(false)
