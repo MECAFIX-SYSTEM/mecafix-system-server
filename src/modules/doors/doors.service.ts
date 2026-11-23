@@ -471,11 +471,12 @@ export class DoorsService {
     if (
       dto.system === undefined &&
       dto.glassType === undefined &&
+      dto.aluminumColor === undefined &&
       dto.variantKey === undefined &&
       dto.numPanels === undefined &&
       dto.componentPanels === undefined
     ) {
-      throw new BadRequestException('Cần truyền biến thể, hệ nhôm hoặc loại kính để cập nhật bộ cửa.')
+      throw new BadRequestException('Cần truyền màu, biến thể, hệ nhôm hoặc loại kính để cập nhật bộ cửa.')
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -688,6 +689,7 @@ export class DoorsService {
           glassType,
           glassNameSnapshot: glassCatalog.name,
           glassPriceSnapshot: glassCatalog.pricePerM2,
+          ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
           ...(variantRule && { variantRuleId: variantRule.id }),
           numPanels,
           componentPanels: componentPanels.length
@@ -728,6 +730,8 @@ export class DoorsService {
             system,
             previousGlassType: door.glassType,
             glassType,
+            previousAluminumColor: door.aluminumColor,
+            aluminumColor: dto.aluminumColor === undefined ? door.aluminumColor : dto.aluminumColor.trim() || null,
             previousVariantKey: door.variantRule?.variantKey ?? null,
             variantKey: variantRule?.variantKey ?? null,
             measurementsReset: variantConfigChanged,
