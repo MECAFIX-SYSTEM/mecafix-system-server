@@ -86,7 +86,7 @@ export class QcEvidenceController {
   }
 
   @Post(':id/customer-confirmation/evidence')
-  @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
@@ -95,9 +95,9 @@ export class QcEvidenceController {
   )
   @ApiConsumes('multipart/form-data')
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / THỢ ĐO] Upload ảnh khách hàng xác nhận chốt làm project',
+    summary: '[CHỦ XƯỞNG / QC] Upload ảnh khách hàng xác nhận chốt làm project',
     description:
-      'Chủ xưởng hoặc thợ đo được phân công có thể upload ảnh qua multipart/form-data field file. Chỉ nhận JPEG, PNG hoặc WebP tối đa 10MB; project phải đang QUOTED. Ảnh được lưu vào danh sách chờ chốt của project. Chủ xưởng xem danh sách này tại GET /projects/{id}/customer-confirmation; khi bấm chốt, backend tự gộp ảnh chờ với ảnh gửi trực tiếp.',
+      'Chủ xưởng hoặc QC_INSPECTOR có thể upload ảnh qua multipart/form-data field file. Chỉ nhận JPEG, PNG hoặc WebP tối đa 10MB; project phải đang QUOTED. Ảnh được lưu vào danh sách chờ chốt của project. Chủ xưởng xem danh sách này tại GET /projects/{id}/customer-confirmation; khi bấm chốt, backend tự gộp ảnh chờ với ảnh gửi trực tiếp.',
   })
   @ApiBody({
     schema: {
