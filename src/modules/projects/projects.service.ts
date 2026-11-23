@@ -19,6 +19,7 @@ import { ApplyProjectDiscountDto } from './dto/apply-project-discount.dto'
 import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
 import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
 import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
+import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { getAssignmentDurationMinutes } from './assignment-duration.util'
 import {
@@ -3912,7 +3913,16 @@ export class ProjectsService {
     return project
   }
 
-  async uploadCustomerConfirmationEvidence(id: string, file: QcEvidenceFile, userId: string, userRole: UserRole) {
+  async uploadCustomerConfirmationEvidence(
+    id: string,
+    file: QcEvidenceFile,
+    dto: UploadCustomerConfirmationEvidenceDto,
+    userId: string,
+    userRole: UserRole,
+  ) {
+    if (!Number.isFinite(dto.depositPaid) || dto.depositPaid <= 0) {
+      throw new BadRequestException('Số tiền cọc phải lớn hơn 0.')
+    }
     await this.getCustomerConfirmationUploadProject(id, userRole)
     const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, file, userId)
 
@@ -3920,7 +3930,11 @@ export class ProjectsService {
       async (tx) => {
         const project = await tx.project.findUnique({
           where: { id },
-          select: { id: true, status: true, customerConfirmationPendingEvidenceKeys: true },
+          select: {
+            id: true,
+            status: true,
+            customerConfirmationPendingEvidenceKeys: true,
+          },
         })
         if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
         if (project.status !== ProjectStatus.QUOTED) {
@@ -3940,6 +3954,7 @@ export class ProjectsService {
           },
           data: {
             customerConfirmationPendingEvidenceKeys: [...new Set([...currentKeys, uploaded.key])],
+            customerConfirmationPendingDepositPaid: new Decimal(dto.depositPaid),
           },
         })
         if (updated.count !== 1) {
@@ -3948,11 +3963,11 @@ export class ProjectsService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     )
-    return uploaded
+    return { ...uploaded, pendingDepositPaid: dto.depositPaid }
   }
 
   async confirmProduction(id: string, dto: ConfirmDepositDto, shopOwnerId: string, files: QcEvidenceFile[] = []) {
-    if (!Number.isFinite(dto.depositPaid) || dto.depositPaid <= 0) {
+    if (dto.depositPaid !== undefined && (!Number.isFinite(dto.depositPaid) || dto.depositPaid <= 0)) {
       throw new BadRequestException('Số tiền cọc phải lớn hơn 0.')
     }
     if (files.length > 10) {
@@ -3974,11 +3989,16 @@ export class ProjectsService {
         status: true,
         totalQuoted: true,
         customerConfirmationPendingEvidenceKeys: true,
+        customerConfirmationPendingDepositPaid: true,
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     if (project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Chỉ xác nhận chốt làm khi project đang ở trạng thái QUOTED.')
+    }
+    const depositPaid = dto.depositPaid ?? Number(project.customerConfirmationPendingDepositPaid)
+    if (!Number.isFinite(depositPaid) || depositPaid <= 0) {
+      throw new BadRequestException('Cần có số tiền cọc hợp lệ do QC đã nhập hoặc chủ xưởng xác nhận.')
     }
 
     const uploadedEvidenceKeys: string[] = []
@@ -4018,11 +4038,12 @@ export class ProjectsService {
           where: { id, status: ProjectStatus.QUOTED },
           data: {
             status: ProjectStatus.PRODUCTION_CONFIRMED,
-            depositPaid: new Decimal(dto.depositPaid),
+            depositPaid: new Decimal(depositPaid),
             productionConfirmedAt: new Date(),
             productionConfirmedById: shopOwnerId,
             customerConfirmationEvidenceKeys: evidenceKeys,
             customerConfirmationPendingEvidenceKeys: [],
+            customerConfirmationPendingDepositPaid: null,
           },
         })
         if (updated.count !== 1) {
@@ -4040,7 +4061,7 @@ export class ProjectsService {
               projectCode: project.code,
               previousStatus: ProjectStatus.QUOTED,
               status: ProjectStatus.PRODUCTION_CONFIRMED,
-              depositPaid: dto.depositPaid,
+              depositPaid,
               totalQuoted: Number(project.totalQuoted),
               evidenceKeys,
               pendingEvidenceKeys,
@@ -4070,6 +4091,7 @@ export class ProjectsService {
         productionConfirmedById: true,
         customerConfirmationEvidenceKeys: true,
         customerConfirmationPendingEvidenceKeys: true,
+        customerConfirmationPendingDepositPaid: true,
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
@@ -4106,6 +4128,10 @@ export class ProjectsService {
       },
       totalQuoted: Number(project.totalQuoted),
       depositPaid: Number(project.depositPaid),
+      pendingDepositPaid:
+        project.customerConfirmationPendingDepositPaid === null
+          ? null
+          : Number(project.customerConfirmationPendingDepositPaid),
       productionConfirmedAt: project.productionConfirmedAt,
       productionConfirmedById: project.productionConfirmedById,
       evidence,

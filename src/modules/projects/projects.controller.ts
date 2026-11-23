@@ -972,7 +972,8 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   })
   @ApiResponse({
     status: 201,
-    description: 'Đã ghi nhận tiền cọc/minh chứng và chuyển project sang PRODUCTION_CONFIRMED.',
+    description:
+      'Chủ xưởng chốt project sang PRODUCTION_CONFIRMED. depositPaid có thể nhập để ghi đè số tiền QC đã upload; nếu bỏ trống thì dùng số tiền đang chờ.',
   })
   async confirmProduction(
     @Param('id') id: string,
@@ -988,7 +989,7 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem thông tin khách hàng, tiền cọc và ảnh xác nhận chốt làm',
     description:
-      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, ảnh đã chốt và pendingEvidence (ảnh chủ xưởng/QC_INSPECTOR đã upload nhưng chưa chốt), mỗi ảnh có URL xem thời hạn 5 phút.',
+      'Trả thông tin khách hàng, tổng báo giá, tiền cọc hiện tại, pendingDepositPaid do QC/chủ xưởng đã nhập nhưng chưa chốt, ảnh đã chốt và pendingEvidence; mỗi ảnh có URL xem thời hạn 5 phút.',
   })
   @ApiResponse({ status: 200, description: 'Chi tiết xác nhận chốt làm và các URL ảnh minh chứng.' })
   async getCustomerConfirmation(@Param('id') id: string) {
