@@ -177,8 +177,25 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   aluminumColor?: string
 
   @ApiPropertyOptional({
+    example: '2026-11-25T09:00:00+07:00',
+    description:
+      'Ngày hẹn đo (ISO 8601 kèm múi giờ), tùy chọn. Task khảo sát sẽ có plannedStartAt = max(bây giờ, ngày hẹn đo) và dueAt = plannedStartAt + thời hạn. Không gửi thì dùng ngày hẹn đo đã lưu trên project (nếu có).',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  surveyScheduledAt?: string
+
+  @ApiPropertyOptional({
+    example: '2026-12-05T08:00:00+07:00',
+    description: 'Ngày hẹn thi công (ISO 8601 kèm múi giờ), tùy chọn. Phải sau ngày hẹn đo.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  installScheduledAt?: string
+
+  @ApiPropertyOptional({
     example: '2026-12-15T17:00:00+07:00',
-    description: 'Ngày giờ bàn giao dự kiến (ISO 8601 kèm múi giờ), tùy chọn.',
+    description: 'Ngày giờ bàn giao dự kiến (ISO 8601 kèm múi giờ), tùy chọn. Phải sau ngày hẹn thi công.',
   })
   @IsOptional()
   @IsDateString({ strict: true })

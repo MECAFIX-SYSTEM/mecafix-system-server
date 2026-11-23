@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { User, UserRole } from '@prisma/client'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -7,6 +7,19 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { DoorAssignmentsService } from './door-assignments.service'
 import { AssignDoorsDto } from './dto/assign-doors.dto'
+import { UpdateProjectScheduleDto } from './dto/update-project-schedule.dto'
+
+const ASSIGN_DESCRIPTION = `
+Mỗi phần tử: \`doorId\` + \`installerId\` + thời lượng (\`durationHours\`, \`durationMinutes\` hoặc cả hai, tổng 1 phút đến 720 giờ)
++ \`plannedStartAt\` (tùy chọn, giờ bắt đầu dự kiến).
+
+- Dự án phải có đủ mốc thời gian (PATCH /door-assignments/projects/{id}/schedule).
+- Giờ bắt đầu và giờ kết thúc phải nằm trong khung giờ của giai đoạn (xem GET .../schedule).
+- Một thợ không được có hai việc chồng giờ (kể cả việc ở dự án khác). Chạm biên (việc này kết thúc đúng lúc việc kia bắt đầu) là hợp lệ.
+- Không gửi \`plannedStartAt\`: server giữ khung giờ cũ nếu là giao lại, nếu không thì xếp vào mốc sớm nhất và nối tiếp các việc trước đó của cùng thợ theo thứ tự trong request.
+- Giao lại (đổi người / gia hạn) chỉ được khi task chưa bắt đầu hoặc đang REWORK; task hiện hành được cập nhật, không tạo task mới.
+- \`dryRun: true\` chỉ kiểm tra và trả lịch dự kiến, không ghi DB, không gửi thông báo.
+`
 
 @ApiTags('Luồng 3-4: Phân công thợ theo từng bộ cửa')
 @Controller('door-assignments')
@@ -15,12 +28,45 @@ import { AssignDoorsDto } from './dto/assign-doors.dto'
 export class DoorAssignmentsController {
   constructor(private readonly service: DoorAssignmentsService) {}
 
+  // ---------------- Mốc thời gian dự án ----------------
+
+  @Patch('projects/:projectId/schedule')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Đặt mốc: ngày hẹn đo, ngày hẹn thi công, ngày bàn giao',
+    description:
+      'Thứ tự bắt buộc: ngày tạo <= ngày hẹn đo < ngày hẹn thi công < ngày bàn giao. Chỉ gửi mốc cần đổi, các mốc còn lại giữ nguyên rồi kiểm tra lại cả chuỗi. ' +
+      'Nếu mốc mới làm việc đã xếp lịch rơi ra ngoài khung giờ giai đoạn thì trả 409 kèm danh sách việc bị lệch (phải giao lại các việc đó trước).',
+  })
+  updateSchedule(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: UpdateProjectScheduleDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.service.updateSchedule(projectId, dto, user.id)
+  }
+
+  @Get('projects/:projectId/schedule')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Xem mốc thời gian dự án và khung giờ cho phép của 3 giai đoạn',
+    description:
+      'windows.frame: từ bây giờ đến ngày hẹn thi công. windows.site và windows.cleaning: từ ngày hẹn thi công đến ngày bàn giao. missing liệt kê mốc còn thiếu.',
+  })
+  getSchedule(@Param('projectId', ParseUUIDPipe) projectId: string) {
+    return this.service.getSchedule(projectId)
+  }
+
+  // ---------------- Giao việc 3 giai đoạn ----------------
+
   @Post('projects/:projectId/frame')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao từng bộ cửa cho thợ lắp khung kèm thời hạn (MANUFACTURING)',
+    summary: '[CHỦ XƯỞNG] Giai đoạn 1: giao từng bộ cửa cho thợ lắp khung (hạn chót = ngày hẹn thi công)',
     description:
-      'Mỗi phần tử: doorId + installerId và thời hạn bằng durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Ví dụ: 90 phút dùng durationMinutes: 90; 1 giờ 30 phút dùng durationHours: 1, durationMinutes: 30. Tổng thời hạn từ 1 phút đến 720 giờ. Nhiều thợ cùng làm 1 project, mỗi bộ cửa 1 thợ. Bộ cửa phải có đủ thanh nhôm đã cắt và QC đạt. Giao lại (đổi người / gia hạn) được khi task chưa bắt đầu hoặc đang REWORK; task hiện hành được cập nhật, không hủy/tạo task mới.',
+      'Dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING (xếp lịch trước được; thợ chỉ bấm bắt đầu được khi dự án MANUFACTURING). ' +
+      'Bộ cửa chưa QC khung đạt. Việc phải kết thúc trước ngày hẹn thi công.' +
+      ASSIGN_DESCRIPTION,
   })
   assignFrame(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -33,9 +79,11 @@ export class DoorAssignmentsController {
   @Post('projects/:projectId/site')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Giao từng bộ cửa (khung + kính) cho thợ thi công tại công trình kèm thời hạn',
+    summary:
+      '[CHỦ XƯỞNG] Giai đoạn 2: giao từng bộ cửa (khung + kính) cho thợ thi công (từ ngày hẹn thi công đến ngày bàn giao)',
     description:
-      'Mỗi phần tử nhận durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Ví dụ: 90 phút dùng durationMinutes: 90; 1 giờ 30 phút dùng durationHours: 1, durationMinutes: 30. Tổng thời hạn từ 1 phút đến 720 giờ. Dự án ở READY_TO_SHIP hoặc INSTALLING; bộ cửa phải đã QC khung đạt.',
+      'Dự án từ PRODUCTION_CONFIRMED đến INSTALLING (thợ chỉ bấm bắt đầu được khi dự án INSTALLING). Bộ cửa chưa nghiệm thu lắp đặt đạt.' +
+      ASSIGN_DESCRIPTION,
   })
   assignSite(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -48,9 +96,12 @@ export class DoorAssignmentsController {
   @Post('projects/:projectId/cleaning')
   @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[QC / CHỦ XƯỞNG] Giao từng bộ cửa cho thợ lắp đi vệ sinh bàn giao kèm thời hạn',
+    summary:
+      '[QC / CHỦ XƯỞNG] Giai đoạn 3: giao từng bộ cửa cho thợ vệ sinh bàn giao (sau thi công, trước ngày bàn giao)',
     description:
-      'Mỗi phần tử: doorId + installerId và thời hạn bằng durationHours, durationMinutes, hoặc cả hai (khi gửi cả hai, durationMinutes là phần lẻ 0-59). Tổng thời hạn từ 1 phút đến 720 giờ. Dự án ở INSTALLING, QC_PASSED hoặc HANDING_OVER; bộ cửa phải đã nghiệm thu lắp đặt đạt (siteQcStatus = PASSED) và chưa vệ sinh đạt. Dự án đang QC_PASSED sẽ tự chuyển HANDING_OVER sau lần giao đầu tiên. Giao lại (đổi người / gia hạn) được khi task chưa bắt đầu hoặc đang REWORK (QC trả về). Thợ bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start rồi báo xong qua POST /door-assignments/tasks/{taskId}/complete-cleaning.',
+      'Dự án từ PRODUCTION_CONFIRMED đến HANDING_OVER. Nếu bộ cửa đã có task thi công chưa xong thì vệ sinh phải bắt đầu sau hạn thi công của bộ đó. ' +
+      'Dự án đang QC_PASSED sẽ tự chuyển HANDING_OVER sau lần giao đầu tiên. Thợ bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start rồi báo xong qua POST /door-assignments/tasks/{taskId}/complete-cleaning.' +
+      ASSIGN_DESCRIPTION,
   })
   assignCleaning(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -60,20 +111,43 @@ export class DoorAssignmentsController {
     return this.service.assign(projectId, 'CLEANING', dto, user.id)
   }
 
+  // ---------------- Xem ----------------
+
   @Get('projects/:projectId')
   @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
-  @ApiOperation({ summary: '[CHỦ XƯỞNG / QC] Xem từng bộ cửa đang giao cho ai, hạn, trạng thái, quá hạn' })
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Xem từng bộ cửa đang giao cho ai, khung giờ, trạng thái, quá hạn, trễ giờ bắt đầu',
+  })
   listByProject(@Param('projectId', ParseUUIDPipe) projectId: string) {
     return this.service.listByProject(projectId)
   }
 
   @Get('my-tasks')
   @Roles(UserRole.ON_SITE_INSTALLER)
-  @ApiOperation({ summary: '[THỢ] Danh sách bộ cửa được giao cho tôi (lắp khung + thi công)' })
+  @ApiOperation({
+    summary: '[THỢ] Danh sách bộ cửa được giao cho tôi, xếp theo giờ bắt đầu dự kiến',
+  })
   @ApiQuery({ name: 'projectId', required: false })
   myTasks(@CurrentUser() user: User, @Query('projectId') projectId?: string) {
     return this.service.myTasks(user.id, projectId)
   }
+
+  @Get('installers/:installerId/schedule')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Xem lịch các việc chưa xong của một thợ (để tránh trùng giờ trước khi giao)',
+  })
+  @ApiQuery({ name: 'from', required: false, example: '2026-12-01T00:00:00+07:00' })
+  @ApiQuery({ name: 'to', required: false, example: '2026-12-15T00:00:00+07:00' })
+  installerSchedule(
+    @Param('installerId', ParseUUIDPipe) installerId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.service.installerSchedule(installerId, from, to)
+  }
+
+  // ---------------- Thợ báo xong ----------------
 
   @Post('tasks/:taskId/complete-site')
   @Roles(UserRole.ON_SITE_INSTALLER)
