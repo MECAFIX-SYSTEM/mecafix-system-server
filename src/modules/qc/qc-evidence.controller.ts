@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   Inject,
@@ -23,6 +24,7 @@ import { ProjectsService } from '../projects/projects.service'
 import { QcEvidenceCategory } from './dto/qc-evidence-category.enum'
 import { UploadQcEvidenceDto } from './dto/upload-qc-evidence.dto'
 import { QcEvidenceStorageService, QcEvidenceFile } from './qc-evidence-storage.service'
+import { UploadCustomerConfirmationEvidenceDto } from '../projects/dto/upload-customer-confirmation-evidence.dto'
 
 @ApiTags('Luồng 3: Sản xuất & QC')
 @Controller('projects')
@@ -95,27 +97,31 @@ export class QcEvidenceController {
   )
   @ApiConsumes('multipart/form-data')
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / QC] Upload ảnh khách hàng xác nhận chốt làm project',
+    summary: '[CHỦ XƯỞNG / QC] Upload ảnh xác nhận và số tiền cọc của khách hàng',
     description:
-      'Chủ xưởng hoặc QC_INSPECTOR có thể upload ảnh qua multipart/form-data field file. Chỉ nhận JPEG, PNG hoặc WebP tối đa 10MB; project phải đang QUOTED. Ảnh được lưu vào danh sách chờ chốt của project. Chủ xưởng xem danh sách này tại GET /projects/{id}/customer-confirmation; khi bấm chốt, backend tự gộp ảnh chờ với ảnh gửi trực tiếp.',
+      'Chủ xưởng hoặc QC_INSPECTOR gửi multipart/form-data gồm file (JPEG, PNG hoặc WebP, tối đa 10MB) và depositPaid. Project phải đang QUOTED. Ảnh và tiền cọc được lưu chờ; chủ xưởng xem tại GET /projects/{id}/customer-confirmation rồi chốt cuối.',
   })
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['file'],
-      properties: { file: { type: 'string', format: 'binary' } },
+      required: ['file', 'depositPaid'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        depositPaid: { type: 'number', example: 25000000 },
+      },
     },
   })
-  @ApiResponse({ status: 201, description: 'Ảnh xác nhận được lưu vào kho riêng tư; response trả object key.' })
+  @ApiResponse({ status: 201, description: 'Ảnh và số tiền cọc được lưu chờ chủ xưởng xác nhận cuối.' })
   async uploadCustomerConfirmationEvidence(
     @Param('id') projectId: string,
     @UploadedFile() file: QcEvidenceFile | undefined,
+    @Body() dto: UploadCustomerConfirmationEvidenceDto,
     @CurrentUser() user: User,
   ) {
     if (!file) {
       throw new BadRequestException('Thiếu file ảnh trong multipart field "file".')
     }
-    return this.projectsService.uploadCustomerConfirmationEvidence(projectId, file, user.id, user.role)
+    return this.projectsService.uploadCustomerConfirmationEvidence(projectId, file, dto, user.id, user.role)
   }
 
   @Get(':id/qc/evidence-url')

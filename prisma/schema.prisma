@@ -238,6 +238,7 @@ model Project {
   productionConfirmedById          String?
   customerConfirmationEvidenceKeys Json?
   customerConfirmationPendingEvidenceKeys Json @default("[]")
+  customerConfirmationPendingDepositPaid Decimal? @db.Decimal(12, 2)
   pdfQuoteUrl                      String?
   isQuoteApproved                  Boolean       @default(false)
 
