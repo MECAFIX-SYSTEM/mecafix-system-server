@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { AluminumSystem, DiscountType, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { DiscountType, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { FABRICATOR_WORK_STAGE_LABELS, FabricatorWorkStage } from './fabricator-work-stage.enum'
 
 class AssignedWorkerResponseDto {
@@ -92,8 +92,8 @@ export class ProjectResponseDto {
   @ApiProperty({ example: '12 Đường Số 8, Thảo Điền, TP. Thủ Đức' })
   clientAddress: string
 
-  @ApiPropertyOptional({ enum: AluminumSystem, description: 'Hệ nhôm gợi ý; hệ thực tế được chọn theo từng cửa.' })
-  system?: AluminumSystem
+  @ApiPropertyOptional({ example: 'XINGFA_65', description: 'Hệ nhôm gợi ý; hệ thực tế được chọn theo từng cửa.' })
+  system?: string
 
   @ApiPropertyOptional({ example: 'Đen nhám', nullable: true })
   aluminumColor?: string | null

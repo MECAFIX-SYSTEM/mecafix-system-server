@@ -4,15 +4,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import 'dotenv/config'
-import {
-  PrismaClient,
-  UserRole,
-  AluminumSystem,
-  DoorType,
-  ProfileRole,
-  SupportedSwing,
-  GlassType,
-} from '@prisma/client'
+import { PrismaClient, UserRole, AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
@@ -66,7 +58,7 @@ async function main() {
 
   for (const item of GLASS_TYPE_CATALOG_DEFAULTS) {
     await prisma.glassTypeCatalog.upsert({
-      where: { glassType: item.glassType as GlassType },
+      where: { glassType: item.glassType },
       update: {},
       create: item,
     })

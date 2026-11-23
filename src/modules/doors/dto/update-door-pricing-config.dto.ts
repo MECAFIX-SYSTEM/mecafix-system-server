@@ -1,15 +1,14 @@
 import { ApiPropertyOptional } from '@nestjs/swagger'
-import { AluminumSystem, GlassType } from '@prisma/client'
-import { IsEnum, IsOptional } from 'class-validator'
+import { IsOptional, IsString } from 'class-validator'
 
 export class UpdateDoorPricingConfigDto {
-  @ApiPropertyOptional({ enum: AluminumSystem, description: 'Hệ nhôm mới của bộ cửa.' })
+  @ApiPropertyOptional({ example: 'XINGFA_65', description: 'Mã hệ nhôm mới của bộ cửa.' })
   @IsOptional()
-  @IsEnum(AluminumSystem)
-  system?: AluminumSystem
+  @IsString()
+  system?: string
 
-  @ApiPropertyOptional({ enum: GlassType, description: 'Loại kính mới của bộ cửa.' })
+  @ApiPropertyOptional({ example: 'TEMPERED_8MM', description: 'Mã loại kính mới của bộ cửa.' })
   @IsOptional()
-  @IsEnum(GlassType)
-  glassType?: GlassType
+  @IsString()
+  glassType?: string
 }

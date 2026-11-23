@@ -20,7 +20,7 @@ type Db = Prisma.TransactionClient
 
 interface RuleLite {
   id: string
-  system: AluminumSystem
+  system: string
   profileCode: string
   profileName: string
   customSystemName: string | null
@@ -135,7 +135,7 @@ export async function buildCutItems(db: Db, projectId: string): Promise<Prisma.D
   })
 
   const pick = (
-    system: AluminumSystem,
+    system: string,
     systemName: string | null,
     doorType: DoorType,
     role: ProfileRole,
