@@ -23,7 +23,7 @@ describe('ProjectsService customer confirmation evidence upload', () => {
     upload: jest
       .fn<(...args: unknown[]) => Promise<{ key: string; contentType: string; size: number }>>()
       .mockResolvedValue({
-        key: 'projects/project-1/qc/customer-confirmation/surveyor.jpg',
+        key: 'projects/project-1/qc/customer-confirmation/qc.jpg',
         contentType: 'image/jpeg',
         size: 20,
       }),
@@ -38,52 +38,49 @@ describe('ProjectsService customer confirmation evidence upload', () => {
     project.findUnique.mockResolvedValue({
       id: 'project-1',
       status: ProjectStatus.QUOTED,
-      assignedToId: 'surveyor-1',
     })
     txProject.findUnique.mockResolvedValue({
       id: 'project-1',
       status: ProjectStatus.QUOTED,
-      assignedToId: 'surveyor-1',
       customerConfirmationPendingEvidenceKeys: [],
     })
     txProject.updateMany.mockResolvedValue({ count: 1 })
   })
 
-  it('allows the assigned surveyor to upload while the project is quoted', async () => {
-    await expect(
-      service.getCustomerConfirmationUploadProject('project-1', 'surveyor-1', UserRole.SURVEYOR),
-    ).resolves.toEqual(expect.objectContaining({ id: 'project-1', status: ProjectStatus.QUOTED }))
+  it('allows QC to upload while the project is quoted', async () => {
+    await expect(service.getCustomerConfirmationUploadProject('project-1', UserRole.QC_INSPECTOR)).resolves.toEqual(
+      expect.objectContaining({ id: 'project-1', status: ProjectStatus.QUOTED }),
+    )
   })
 
-  it('rejects a surveyor who is not assigned to the project', async () => {
-    await expect(
-      service.getCustomerConfirmationUploadProject('project-1', 'other-surveyor', UserRole.SURVEYOR),
-    ).rejects.toBeInstanceOf(ForbiddenException)
+  it('does not allow a surveyor to upload customer confirmation evidence', async () => {
+    await expect(service.getCustomerConfirmationUploadProject('project-1', UserRole.SURVEYOR)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    )
   })
 
   it('keeps the quoted status requirement for evidence uploads', async () => {
     project.findUnique.mockResolvedValue({
       id: 'project-1',
       status: ProjectStatus.SURVEYING,
-      assignedToId: 'surveyor-1',
     })
 
-    await expect(
-      service.getCustomerConfirmationUploadProject('project-1', 'owner-1', UserRole.SHOP_OWNER),
-    ).rejects.toBeInstanceOf(BadRequestException)
+    await expect(service.getCustomerConfirmationUploadProject('project-1', UserRole.SHOP_OWNER)).rejects.toBeInstanceOf(
+      BadRequestException,
+    )
   })
 
-  it('saves an uploaded surveyor photo to the project pending evidence list', async () => {
+  it('saves an uploaded QC photo to the project pending evidence list', async () => {
     const file = { buffer: Buffer.from('image'), mimetype: 'image/jpeg', size: 5 }
 
-    await service.uploadCustomerConfirmationEvidence('project-1', file, 'surveyor-1', UserRole.SURVEYOR)
+    await service.uploadCustomerConfirmationEvidence('project-1', file, 'qc-1', UserRole.QC_INSPECTOR)
 
-    expect(evidenceStorage.upload).toHaveBeenCalledWith('project-1', 'customer-confirmation', file, 'surveyor-1')
+    expect(evidenceStorage.upload).toHaveBeenCalledWith('project-1', 'customer-confirmation', file, 'qc-1')
     expect(txProject.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'project-1', status: ProjectStatus.QUOTED, assignedToId: 'surveyor-1' },
+        where: { id: 'project-1', status: ProjectStatus.QUOTED },
         data: {
-          customerConfirmationPendingEvidenceKeys: ['projects/project-1/qc/customer-confirmation/surveyor.jpg'],
+          customerConfirmationPendingEvidenceKeys: ['projects/project-1/qc/customer-confirmation/qc.jpg'],
         },
       }),
     )

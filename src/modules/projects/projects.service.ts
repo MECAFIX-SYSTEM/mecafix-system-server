@@ -971,6 +971,7 @@ export class ProjectsService {
         id: door.id,
         code: door.code,
         doorType: door.doorType,
+        quantity: door.quantity,
         system: door.system,
         systemName: door.systemNameSnapshot,
         aluminumColor: door.aluminumColor,
@@ -3896,14 +3897,14 @@ export class ProjectsService {
   /**
    * Chuyển trạng thái dự án (Có State Machine Validation & Chốt chặn QC)
    */
-  async getCustomerConfirmationUploadProject(id: string, userId: string, userRole: UserRole) {
+  async getCustomerConfirmationUploadProject(id: string, userRole: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id },
-      select: { id: true, status: true, assignedToId: true },
+      select: { id: true, status: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-    if (userRole === UserRole.SURVEYOR && project.assignedToId !== userId) {
-      throw new ForbiddenException('Chỉ thợ đo được phân công cho công trình mới upload được ảnh khách chốt làm.')
+    if (userRole !== UserRole.SHOP_OWNER && userRole !== UserRole.QC_INSPECTOR) {
+      throw new ForbiddenException('Chỉ chủ xưởng hoặc QC_INSPECTOR mới upload được ảnh khách chốt làm.')
     }
     if (project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Chỉ upload minh chứng chốt làm khi project đang ở trạng thái QUOTED.')
@@ -3912,21 +3913,21 @@ export class ProjectsService {
   }
 
   async uploadCustomerConfirmationEvidence(id: string, file: QcEvidenceFile, userId: string, userRole: UserRole) {
-    await this.getCustomerConfirmationUploadProject(id, userId, userRole)
+    await this.getCustomerConfirmationUploadProject(id, userRole)
     const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, file, userId)
 
     await this.prisma.$transaction(
       async (tx) => {
         const project = await tx.project.findUnique({
           where: { id },
-          select: { id: true, status: true, assignedToId: true, customerConfirmationPendingEvidenceKeys: true },
+          select: { id: true, status: true, customerConfirmationPendingEvidenceKeys: true },
         })
         if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
         if (project.status !== ProjectStatus.QUOTED) {
           throw new BadRequestException('Chỉ upload minh chứng chốt làm khi project đang ở trạng thái QUOTED.')
         }
-        if (userRole === UserRole.SURVEYOR && project.assignedToId !== userId) {
-          throw new ForbiddenException('Chỉ thợ đo được phân công cho công trình mới upload được ảnh khách chốt làm.')
+        if (userRole !== UserRole.SHOP_OWNER && userRole !== UserRole.QC_INSPECTOR) {
+          throw new ForbiddenException('Chỉ chủ xưởng hoặc QC_INSPECTOR mới upload được ảnh khách chốt làm.')
         }
 
         const currentKeys = Array.isArray(project.customerConfirmationPendingEvidenceKeys)
@@ -3936,7 +3937,6 @@ export class ProjectsService {
           where: {
             id,
             status: ProjectStatus.QUOTED,
-            ...(userRole === UserRole.SURVEYOR && { assignedToId: userId }),
           },
           data: {
             customerConfirmationPendingEvidenceKeys: [...new Set([...currentKeys, uploaded.key])],
@@ -4110,6 +4110,46 @@ export class ProjectsService {
       productionConfirmedById: project.productionConfirmedById,
       evidence,
       pendingEvidence,
+    }
+  }
+
+  async getCustomerQuote(id: string) {
+    const project = await this.findOne(id)
+    if (project.status !== ProjectStatus.QUOTED) {
+      throw new BadRequestException('Chỉ lấy báo giá gửi khách khi project đã ở trạng thái QUOTED.')
+    }
+
+    return {
+      projectId: project.id,
+      projectCode: project.code,
+      projectName: project.name,
+      status: project.status,
+      customer: {
+        name: project.clientName,
+        phone: project.clientPhone,
+        address: project.clientAddress,
+      },
+      expectedDeliveryAt: project.expectedDeliveryAt,
+      doors: project.doors.map((door) => ({
+        code: door.code,
+        doorType: door.doorType,
+        system: door.system,
+        systemName: door.systemName,
+        aluminumColor: door.aluminumColor,
+        glassType: door.glassType,
+        glassName: door.glassName,
+        quantity: door.quantity,
+        areaM2PerDoor: door.areaM2PerDoor,
+        frameTotal: door.frameTotal,
+        glassTotal: door.glassTotal,
+        totalDoorPrice: door.totalDoorPrice,
+      })),
+      totalAreaM2: project.totalAreaM2,
+      subtotalQuoted: project.subtotalQuoted,
+      discountType: project.discountType,
+      discountValue: project.discountValue,
+      discountAmount: project.discountAmount,
+      totalQuoted: project.totalQuoted,
     }
   }
 
