@@ -19,8 +19,6 @@ export class DoorVariantResponseDto {
   @ApiProperty()
   name: string
 
-  // ĐÃ XÓA KHAI BÁO doorType Ở ĐÂY VÌ CỘT NÀY ĐÃ BỊ XÓA KHỎI BẢNG DOOR_VARIANT_RULE
-
   @ApiProperty()
   ruleDescription: string
 
@@ -39,6 +37,12 @@ export class DoorVariantResponseDto {
     description: 'Cấu trúc các khoang thành phần',
   })
   components?: VariantComponentDto[] | null
+
+  @ApiPropertyOptional({ nullable: true, description: 'Object key ảnh minh họa trên S3/B2' })
+  imageKey?: string | null
+
+  @ApiPropertyOptional({ nullable: true, description: 'Signed URL xem ảnh, hết hạn sau 1 giờ' })
+  imageUrl?: string | null
 
   @ApiProperty()
   isActive: boolean

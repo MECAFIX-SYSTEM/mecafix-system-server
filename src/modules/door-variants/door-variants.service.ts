@@ -7,18 +7,30 @@ import { CreateDoorVariantDto } from './dto/create-door-variant.dto'
 import { UpdateDoorVariantDto } from './dto/update-door-variant.dto'
 import { FilterDoorVariantDto } from './dto/filter-door-variant.dto'
 import { DoorType } from '@prisma/client'
+import { DoorVariantImageStorageService } from './door-variant-image-storage.service'
+import { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 
 @Injectable()
 export class DoorVariantsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly imageStorage: DoorVariantImageStorageService,
+  ) {}
 
   /**
-   * Tạo mới một quy tắc biến thể cửa
+   * Gắn imageUrl (signed URL) vào kết quả trả về
    */
+  private async withImageUrl<T extends { imageKey: string | null }>(rule: T) {
+    return {
+      ...rule,
+      imageUrl: rule.imageKey ? await this.imageStorage.createDownloadUrl(rule.imageKey) : null,
+    }
+  }
+
   /**
-   * Tạo mới một quy tắc biến thể cửa
+   * Tạo mới một quy tắc biến thể cửa (kèm ảnh minh họa tùy chọn)
    */
-  async create(dto: CreateDoorVariantDto) {
+  async create(dto: CreateDoorVariantDto, image?: QcEvidenceFile, uploaderId?: string) {
     const existing = await this.prisma.doorVariantRule.findUnique({
       where: { variantKey: dto.variantKey.trim().toUpperCase() },
     })
@@ -61,30 +73,38 @@ export class DoorVariantsService {
       }
     }
 
-    return this.prisma.doorVariantRule.create({
-      data: {
-        variantKey: dto.variantKey.trim().toUpperCase(),
-        name: dto.name.trim(),
-        // XÓA DÒNG NÀY: doorType: null,
-        ruleDescription: dto.ruleDescription.trim(),
-        surveyorFormGuide: dto.surveyorFormGuide ?? '',
-        requiresMullionDimension: dto.requiresMullionDimension,
-        components: finalComponents as any,
-        isActive: dto.isActive ?? true,
-      },
-    })
+    // 3. Validate xong hết mới upload ảnh lên S3
+    const imageKey = image ? await this.imageStorage.upload(image, uploaderId ?? 'unknown') : null
+
+    try {
+      const created = await this.prisma.doorVariantRule.create({
+        data: {
+          variantKey: dto.variantKey.trim().toUpperCase(),
+          name: dto.name.trim(),
+          ruleDescription: dto.ruleDescription.trim(),
+          surveyorFormGuide: dto.surveyorFormGuide ?? '',
+          requiresMullionDimension: dto.requiresMullionDimension,
+          components: finalComponents as any,
+          imageKey,
+          isActive: dto.isActive ?? true,
+        },
+      })
+      return await this.withImageUrl(created)
+    } catch (e) {
+      // Tạo DB lỗi thì dọn ảnh vừa upload để không bị mồ côi
+      await this.imageStorage.delete(imageKey)
+      throw e
+    }
   }
 
   /**
    * Lấy danh sách quy tắc biến thể (có hỗ trợ lọc theo loại cửa & isActive)
    */
   async findAll(filter: FilterDoorVariantDto) {
-    return this.prisma.doorVariantRule.findMany({
+    const rules = await this.prisma.doorVariantRule.findMany({
       where: {
         ...(filter.isActive !== undefined && { isActive: filter.isActive }),
         ...(filter.doorType && {
-          // BỎ CÁI NÀY: OR: [ { doorType: filter.doorType }, { components: ... } ]
-          // CHỈ GIỮ LẠI TÌM TRONG COMPONENTS:
           components: {
             array_contains: [{ doorType: filter.doorType }],
           },
@@ -92,10 +112,12 @@ export class DoorVariantsService {
       },
       orderBy: [{ variantKey: 'asc' }],
     })
+
+    return Promise.all(rules.map((rule) => this.withImageUrl(rule)))
   }
 
   /**
-   * Xem chi tiết 1 quy tắc theo ID hoặc theo variantKey
+   * Xem chi tiết 1 quy tắc theo ID
    */
   async findOne(id: string) {
     const rule = await this.prisma.doorVariantRule.findUnique({
@@ -111,7 +133,7 @@ export class DoorVariantsService {
       throw new NotFoundException('Không tìm thấy quy tắc biến thể cửa')
     }
 
-    return rule
+    return this.withImageUrl(rule)
   }
 
   /**
@@ -126,13 +148,13 @@ export class DoorVariantsService {
       throw new NotFoundException(`Không tìm thấy quy tắc với key '${variantKey}'`)
     }
 
-    return rule
+    return this.withImageUrl(rule)
   }
 
   /**
-   * Cập nhật quy tắc biến thể
+   * Cập nhật quy tắc biến thể (kèm thay / xóa ảnh minh họa)
    */
-  async update(id: string, dto: UpdateDoorVariantDto) {
+  async update(id: string, dto: UpdateDoorVariantDto, image?: QcEvidenceFile, uploaderId?: string) {
     const rule = await this.prisma.doorVariantRule.findUnique({ where: { id } })
     if (!rule) throw new NotFoundException('Không tìm thấy quy tắc biến thể cửa để cập nhật')
 
@@ -182,27 +204,56 @@ export class DoorVariantsService {
       }
     }
 
-    // 4. Lưu cập nhật (bỏ qua doorType ở root, lưu components đồng nhất)
-    return this.prisma.doorVariantRule.update({
-      where: { id },
-      data: {
-        ...(dto.variantKey && { variantKey: newVariantKey }),
-        ...(dto.name && { name: dto.name.trim() }),
-        ...(dto.ruleDescription && { ruleDescription: dto.ruleDescription.trim() }),
-        ...(dto.surveyorFormGuide !== undefined && { surveyorFormGuide: dto.surveyorFormGuide }),
-        ...(dto.requiresMullionDimension !== undefined && {
-          requiresMullionDimension: dto.requiresMullionDimension,
-        }),
-        components: finalComponents as any,
-        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
-      },
-    })
+    // 4. Xử lý ảnh: undefined = giữ nguyên | null = xóa ảnh | string = ảnh mới
+    let newImageKey: string | null | undefined
+    if (image) {
+      newImageKey = await this.imageStorage.upload(image, uploaderId ?? 'unknown')
+    } else if (dto.removeImage) {
+      newImageKey = null
+    }
+
+    // 5. Lưu cập nhật
+    try {
+      const updated = await this.prisma.doorVariantRule.update({
+        where: { id },
+        data: {
+          ...(dto.variantKey && { variantKey: newVariantKey }),
+          ...(dto.name && { name: dto.name.trim() }),
+          ...(dto.ruleDescription && { ruleDescription: dto.ruleDescription.trim() }),
+          ...(dto.surveyorFormGuide !== undefined && { surveyorFormGuide: dto.surveyorFormGuide }),
+          ...(dto.requiresMullionDimension !== undefined && {
+            requiresMullionDimension: dto.requiresMullionDimension,
+          }),
+          components: finalComponents as any,
+          ...(newImageKey !== undefined && { imageKey: newImageKey }),
+          ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        },
+      })
+
+      // Lưu DB thành công mới xóa ảnh cũ trên S3
+      if (newImageKey !== undefined) {
+        await this.imageStorage.delete(rule.imageKey)
+      }
+
+      return await this.withImageUrl(updated)
+    } catch (e) {
+      // Lưu DB lỗi thì dọn ảnh mới vừa upload
+      if (typeof newImageKey === 'string') {
+        await this.imageStorage.delete(newImageKey)
+      }
+      throw e
+    }
   }
 
   /**
-   * Xóa quy tắc biến thể nếu không có bộ cửa nào đang sử dụng.
+   * Xóa quy tắc biến thể nếu không có bộ cửa nào đang sử dụng (xóa luôn ảnh trên S3).
    */
   async remove(id: string) {
+    const current = await this.prisma.doorVariantRule.findUnique({
+      where: { id },
+      select: { imageKey: true },
+    })
+
     const deleteResult = await this.prisma.doorVariantRule.deleteMany({
       where: {
         id,
@@ -211,6 +262,7 @@ export class DoorVariantsService {
     })
 
     if (deleteResult.count === 1) {
+      await this.imageStorage.delete(current?.imageKey)
       return { message: 'Đã xóa hoàn toàn quy tắc biến thể' }
     }
 
