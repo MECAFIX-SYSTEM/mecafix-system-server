@@ -237,6 +237,7 @@ model Project {
   productionConfirmedAt            DateTime?
   productionConfirmedById          String?
   customerConfirmationEvidenceKeys Json?
+  customerConfirmationPendingEvidenceKeys Json @default("[]")
   pdfQuoteUrl                      String?
   isQuoteApproved                  Boolean       @default(false)
 

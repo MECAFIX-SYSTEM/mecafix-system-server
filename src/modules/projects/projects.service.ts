@@ -3896,40 +3896,111 @@ export class ProjectsService {
   /**
    * Chuyển trạng thái dự án (Có State Machine Validation & Chốt chặn QC)
    */
-  async getCustomerConfirmationUploadProject(id: string) {
+  async getCustomerConfirmationUploadProject(id: string, userId: string, userRole: UserRole) {
     const project = await this.prisma.project.findUnique({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, assignedToId: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (userRole === UserRole.SURVEYOR && project.assignedToId !== userId) {
+      throw new ForbiddenException('Chỉ thợ đo được phân công cho công trình mới upload được ảnh khách chốt làm.')
+    }
     if (project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Chỉ upload minh chứng chốt làm khi project đang ở trạng thái QUOTED.')
     }
     return project
   }
 
-  async confirmProduction(id: string, dto: ConfirmDepositDto, shopOwnerId: string) {
+  async uploadCustomerConfirmationEvidence(id: string, file: QcEvidenceFile, userId: string, userRole: UserRole) {
+    await this.getCustomerConfirmationUploadProject(id, userId, userRole)
+    const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, file, userId)
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, status: true, assignedToId: true, customerConfirmationPendingEvidenceKeys: true },
+        })
+        if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+        if (project.status !== ProjectStatus.QUOTED) {
+          throw new BadRequestException('Chỉ upload minh chứng chốt làm khi project đang ở trạng thái QUOTED.')
+        }
+        if (userRole === UserRole.SURVEYOR && project.assignedToId !== userId) {
+          throw new ForbiddenException('Chỉ thợ đo được phân công cho công trình mới upload được ảnh khách chốt làm.')
+        }
+
+        const currentKeys = Array.isArray(project.customerConfirmationPendingEvidenceKeys)
+          ? project.customerConfirmationPendingEvidenceKeys.filter((key): key is string => typeof key === 'string')
+          : []
+        const updated = await tx.project.updateMany({
+          where: {
+            id,
+            status: ProjectStatus.QUOTED,
+            ...(userRole === UserRole.SURVEYOR && { assignedToId: userId }),
+          },
+          data: {
+            customerConfirmationPendingEvidenceKeys: [...new Set([...currentKeys, uploaded.key])],
+          },
+        })
+        if (updated.count !== 1) {
+          throw new ConflictException('Project vừa được cập nhật; vui lòng tải lại rồi upload ảnh lại.')
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
+    return uploaded
+  }
+
+  async confirmProduction(id: string, dto: ConfirmDepositDto, shopOwnerId: string, files: QcEvidenceFile[] = []) {
     if (!Number.isFinite(dto.depositPaid) || dto.depositPaid <= 0) {
       throw new BadRequestException('Số tiền cọc phải lớn hơn 0.')
     }
+    if (files.length > 10) {
+      throw new BadRequestException('Mỗi lần chốt chỉ nhận tối đa 10 ảnh.')
+    }
+    const providedEvidenceKeys = dto.evidenceKeys ?? []
     if (
-      !Array.isArray(dto.evidenceKeys) ||
-      dto.evidenceKeys.length === 0 ||
-      dto.evidenceKeys.some((key) => typeof key !== 'string' || key.trim().length === 0)
+      !Array.isArray(providedEvidenceKeys) ||
+      providedEvidenceKeys.some((key) => typeof key !== 'string' || key.trim().length === 0)
     ) {
-      throw new BadRequestException('Bắt buộc gửi ít nhất một key ảnh xác nhận khách hàng chốt làm.')
+      throw new BadRequestException('Danh sách key ảnh xác nhận khách hàng không hợp lệ.')
     }
 
     const project = await this.prisma.project.findUnique({
       where: { id },
-      select: { id: true, code: true, status: true, totalQuoted: true },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        totalQuoted: true,
+        customerConfirmationPendingEvidenceKeys: true,
+      },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     if (project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Chỉ xác nhận chốt làm khi project đang ở trạng thái QUOTED.')
     }
 
-    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, dto.evidenceKeys)
+    const uploadedEvidenceKeys: string[] = []
+    for (const file of files) {
+      const uploaded = await this.evidenceStorage.upload(
+        id,
+        QcEvidenceCategory.CUSTOMER_CONFIRMATION,
+        file,
+        shopOwnerId,
+      )
+      uploadedEvidenceKeys.push(uploaded.key)
+    }
+    const pendingValue: unknown = project.customerConfirmationPendingEvidenceKeys
+    const pendingEvidenceKeys = Array.isArray(pendingValue)
+      ? pendingValue.filter((key): key is string => typeof key === 'string')
+      : []
+    const evidenceKeys = [...new Set([...pendingEvidenceKeys, ...providedEvidenceKeys, ...uploadedEvidenceKeys])]
+    if (evidenceKeys.length === 0) {
+      throw new BadRequestException('Bắt buộc gửi ít nhất một ảnh xác nhận khách chốt làm.')
+    }
+
+    await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, evidenceKeys)
 
     return this.prisma.$transaction(
       async (tx) => {
@@ -3950,7 +4021,8 @@ export class ProjectsService {
             depositPaid: new Decimal(dto.depositPaid),
             productionConfirmedAt: new Date(),
             productionConfirmedById: shopOwnerId,
-            customerConfirmationEvidenceKeys: dto.evidenceKeys,
+            customerConfirmationEvidenceKeys: evidenceKeys,
+            customerConfirmationPendingEvidenceKeys: [],
           },
         })
         if (updated.count !== 1) {
@@ -3970,7 +4042,8 @@ export class ProjectsService {
               status: ProjectStatus.PRODUCTION_CONFIRMED,
               depositPaid: dto.depositPaid,
               totalQuoted: Number(project.totalQuoted),
-              evidenceKeys: dto.evidenceKeys,
+              evidenceKeys,
+              pendingEvidenceKeys,
             },
           },
         })
@@ -3996,6 +4069,7 @@ export class ProjectsService {
         productionConfirmedAt: true,
         productionConfirmedById: true,
         customerConfirmationEvidenceKeys: true,
+        customerConfirmationPendingEvidenceKeys: true,
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
@@ -4004,6 +4078,17 @@ export class ProjectsService {
     const evidenceKeys = Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
     const evidence = await Promise.all(
       evidenceKeys.map(async (key) => ({
+        key,
+        url: await this.evidenceStorage.createDownloadUrl(id, key),
+        expiresInSeconds: 300,
+      })),
+    )
+    const pendingValue: unknown = project.customerConfirmationPendingEvidenceKeys
+    const pendingEvidenceKeys = Array.isArray(pendingValue)
+      ? pendingValue.filter((key): key is string => typeof key === 'string')
+      : []
+    const pendingEvidence = await Promise.all(
+      pendingEvidenceKeys.map(async (key) => ({
         key,
         url: await this.evidenceStorage.createDownloadUrl(id, key),
         expiresInSeconds: 300,
@@ -4024,6 +4109,7 @@ export class ProjectsService {
       productionConfirmedAt: project.productionConfirmedAt,
       productionConfirmedById: project.productionConfirmedById,
       evidence,
+      pendingEvidence,
     }
   }
 
