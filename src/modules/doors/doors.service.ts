@@ -202,8 +202,10 @@ export class DoorsService {
       }
     }
 
-    if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException(`Công trình đang ở giai đoạn '${project.status}'. Không được phép thêm mới bộ cửa!`)
+    if (project.status !== ProjectStatus.SURVEYING) {
+      throw new BadRequestException(
+        `Chỉ được thêm bộ cửa khi project đang SURVEYING. Project hiện ở '${project.status}'; chủ xưởng cần giao khảo sát bổ sung trước.`,
+      )
     }
 
     // Project fields remain defaults for older callers; explicit door choices override them.
@@ -465,9 +467,15 @@ export class DoorsService {
     }
   }
 
-  async updatePricingConfig(id: string, dto: UpdateDoorPricingConfigDto, shopOwnerId: string) {
-    if (dto.system === undefined && dto.glassType === undefined) {
-      throw new BadRequestException('Cần truyền system hoặc glassType để cập nhật cấu hình giá bộ cửa.')
+  async updatePricingConfig(id: string, dto: UpdateDoorPricingConfigDto, userId: string, userRole: UserRole) {
+    if (
+      dto.system === undefined &&
+      dto.glassType === undefined &&
+      dto.variantKey === undefined &&
+      dto.numPanels === undefined &&
+      dto.componentPanels === undefined
+    ) {
+      throw new BadRequestException('Cần truyền biến thể, hệ nhôm hoặc loại kính để cập nhật bộ cửa.')
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -476,8 +484,30 @@ export class DoorsService {
         include: { project: true, variantRule: true },
       })
       if (!door) throw new NotFoundException('Không tìm thấy bộ cửa')
+      if (userRole === UserRole.SURVEYOR) {
+        if (door.project.assignedToId !== userId) {
+          throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+        }
+        const activeSurveyTask = await tx.task.findFirst({
+          where: {
+            projectId: door.projectId,
+            assignedToId: userId,
+            taskType: TaskType.SURVEY,
+            status: TaskStatus.IN_PROGRESS,
+          },
+          select: { id: true },
+        })
+        if (!activeSurveyTask) {
+          throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi cập nhật cấu hình bộ cửa.')
+        }
+      }
       if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
-        throw new BadRequestException('Chỉ được đổi hệ nhôm/kính trước khi project được xác nhận sản xuất.')
+        throw new BadRequestException('Chỉ được cập nhật bộ cửa trước khi project được xác nhận sản xuất.')
+      }
+      if (dto.variantKey !== undefined && door.project.status === ProjectStatus.QUOTED) {
+        throw new BadRequestException(
+          'Đổi biến thể cần khảo sát và QC lại; chủ xưởng gọi POST /projects/{id}/request-additional-door-survey trước.',
+        )
       }
 
       const system = dto.system ?? door.system
@@ -491,6 +521,88 @@ export class DoorsService {
       if (!glassCatalog?.isActive) {
         throw new BadRequestException('Loại kính chưa được cấu hình hoặc đang ngưng sử dụng.')
       }
+
+      const variantRule =
+        dto.variantKey === undefined
+          ? door.variantRule
+          : await tx.doorVariantRule.findUnique({
+              where: { variantKey: dto.variantKey.trim().toUpperCase() },
+            })
+      if (dto.variantKey !== undefined && (!variantRule || !variantRule.isActive)) {
+        throw new BadRequestException('Biến thể chưa được cấu hình hoặc đang ngưng sử dụng.')
+      }
+      const variantComponents = readDoorRuleComponents(variantRule?.components)
+      if (variantRule && !variantComponents.some((component) => component.doorType === door.doorType)) {
+        throw new BadRequestException(`Loại cửa ${door.doorType} không phù hợp với biến thể ${variantRule.variantKey}.`)
+      }
+      if (!variantRule && (dto.numPanels !== undefined || dto.componentPanels !== undefined)) {
+        throw new BadRequestException('Cần chọn biến thể trước khi cập nhật cấu hình số cánh.')
+      }
+      const components = variantComponents.length
+        ? variantComponents
+        : [{ position: 'SINGLE', doorType: door.doorType }]
+      const variantChanged = variantRule !== null && variantRule.id !== door.variantRuleId
+      const hasGridComponent = components.some((component) => component.position.toUpperCase() === 'GRID')
+      const isSplitDoor = (variantRule?.requiresMullionDimension ?? false) || components.length > 1 || hasGridComponent
+      const movingPositions = components
+        .filter(
+          (component) =>
+            component.doorType === DoorType.CASEMENT_DOOR || component.doorType === DoorType.CASEMENT_WINDOW,
+        )
+        .map((component) => component.position.trim().toUpperCase())
+      const requestedComponentPanels = dto.componentPanels?.map((panel) => ({
+        position: panel.position.trim().toUpperCase(),
+        numPanels: panel.numPanels,
+      }))
+      const previousComponentPanels = readComponentPanelCounts(door.componentPanels).map((panel) => ({
+        position: panel.position.trim().toUpperCase(),
+        numPanels: panel.numPanels,
+      }))
+      let numPanels: number | null = door.numPanels
+      let componentPanels: ComponentPanelCount[] = previousComponentPanels
+
+      if (movingPositions.length === 0) {
+        if (dto.numPanels !== undefined || requestedComponentPanels?.length) {
+          throw new BadRequestException('Biến thể chỉ có FIXED_WINDOW không được khai báo số cánh.')
+        }
+        numPanels = null
+        componentPanels = []
+      } else if (isSplitDoor) {
+        if (dto.numPanels !== undefined) {
+          throw new BadRequestException('Biến thể chia đố cần khai báo số cánh bằng componentPanels.')
+        }
+        componentPanels = requestedComponentPanels ?? (variantChanged ? [] : previousComponentPanels)
+        const positions = componentPanels.map((panel) => panel.position)
+        if (
+          new Set(positions).size !== positions.length ||
+          positions.length !== movingPositions.length ||
+          movingPositions.some((position) => !positions.includes(position))
+        ) {
+          throw new BadRequestException(
+            `componentPanels phải khai báo đúng các vị trí cửa mở: ${movingPositions.join(', ')}.`,
+          )
+        }
+        numPanels = null
+      } else {
+        if (requestedComponentPanels?.length) {
+          throw new BadRequestException('componentPanels chỉ dùng cho biến thể chia đố.')
+        }
+        const panelCount =
+          dto.numPanels ??
+          (variantChanged
+            ? undefined
+            : (door.numPanels ?? getComponentPanelCount(variantRule?.variantKey, 'SINGLE', door.doorType)))
+        if (panelCount !== 1 && panelCount !== 2) {
+          throw new BadRequestException('Biến thể cửa đơn cần khai báo numPanels là 1 hoặc 2.')
+        }
+        numPanels = panelCount
+        componentPanels = []
+      }
+      const componentPanelsChanged =
+        JSON.stringify(componentPanels) !== JSON.stringify(previousComponentPanels) || numPanels !== door.numPanels
+      const hasVariantConfigInput =
+        dto.variantKey !== undefined || dto.numPanels !== undefined || dto.componentPanels !== undefined
+      const variantConfigChanged = variantChanged || (hasVariantConfigInput && componentPanelsChanged)
 
       const storedMeasurements = readComponentMeasurements(door.componentMeasurements)
       const measurements =
@@ -511,30 +623,30 @@ export class DoorsService {
       const formula = systemChanged
         ? systemCatalog.calculationFormula
         : (door.systemFormulaSnapshot ?? systemCatalog.calculationFormula)
-      const recalculatedMeasurements = systemChanged
-        ? measurements.map((measurement) => {
-            const panelCount = getDoorComponentPanelCount(door, measurement.position, measurement.doorType)
-            const calculation = DoorCalculationEngine.calculate(
-              measurement.doorType,
-              system,
-              measurement.rawWidth,
-              measurement.rawHeight,
-              panelCount,
-              this.getCustomDeductions(system, formula, measurement.doorType, panelCount),
-            )
-            if (calculation.glassWidthTheory <= 0 || calculation.glassHeightTheory <= 0) {
-              throw new BadRequestException(
-                `Kích thước khoang ${measurement.position} không phù hợp với công thức hệ nhôm ${system}.`,
+      const recalculatedMeasurements =
+        systemChanged && !variantConfigChanged
+          ? measurements.map((measurement) => {
+              const panelCount = getDoorComponentPanelCount(door, measurement.position, measurement.doorType)
+              const calculation = DoorCalculationEngine.calculate(
+                measurement.doorType,
+                system,
+                measurement.rawWidth,
+                measurement.rawHeight,
+                panelCount,
+                this.getCustomDeductions(system, formula, measurement.doorType, panelCount),
               )
-            }
-            return { ...measurement, ...calculation }
-          })
-        : measurements
+              if (calculation.glassWidthTheory <= 0 || calculation.glassHeightTheory <= 0) {
+                throw new BadRequestException(
+                  `Kích thước khoang ${measurement.position} không phù hợp với công thức hệ nhôm ${system}.`,
+                )
+              }
+              return { ...measurement, ...calculation }
+            })
+          : measurements
 
       const firstMeasurement = recalculatedMeasurements[0]
-      const hasMeasuredDimensions = recalculatedMeasurements.length > 0
       const measurementUpdate =
-        systemChanged && hasMeasuredDimensions
+        systemChanged && !variantConfigChanged && firstMeasurement
           ? {
               componentMeasurements: recalculatedMeasurements.map((measurement): Prisma.InputJsonObject => ({
                 position: measurement.position,
@@ -552,6 +664,18 @@ export class DoorsService {
               sashHeight: new Decimal(firstMeasurement.sashHeight ?? 0),
             }
           : {}
+      const resetMeasurements = variantConfigChanged
+        ? {
+            rawWidth: new Decimal(0),
+            rawHeight: new Decimal(0),
+            componentMeasurements: Prisma.JsonNull,
+            glassWidthTheory: new Decimal(0),
+            glassHeightTheory: new Decimal(0),
+            sashWidth: new Decimal(0),
+            sashHeight: new Decimal(0),
+            surveyQcStatus: SurveyQcStatus.NOT_SUBMITTED,
+          }
+        : {}
       const updatedDoor = await tx.door.update({
         where: { id },
         data: {
@@ -564,7 +688,16 @@ export class DoorsService {
           glassType,
           glassNameSnapshot: glassCatalog.name,
           glassPriceSnapshot: glassCatalog.pricePerM2,
+          ...(variantRule && { variantRuleId: variantRule.id }),
+          numPanels,
+          componentPanels: componentPanels.length
+            ? componentPanels.map((panel): Prisma.InputJsonObject => ({
+                position: panel.position,
+                numPanels: panel.numPanels,
+              }))
+            : Prisma.JsonNull,
           ...measurementUpdate,
+          ...resetMeasurements,
         },
       })
 
@@ -579,11 +712,12 @@ export class DoorsService {
         data: {
           totalAreaM2: new Decimal(totalAreaM2),
           totalQuoted: new Decimal(totalQuoted),
+          ...(variantConfigChanged && { status: ProjectStatus.SURVEYING }),
         },
       })
       await tx.auditLog.create({
         data: {
-          userId: shopOwnerId,
+          userId,
           action: 'UPDATE_DOOR_PRICING_CONFIG',
           targetEntity: 'Door',
           targetId: id,
@@ -594,6 +728,9 @@ export class DoorsService {
             system,
             previousGlassType: door.glassType,
             glassType,
+            previousVariantKey: door.variantRule?.variantKey ?? null,
+            variantKey: variantRule?.variantKey ?? null,
+            measurementsReset: variantConfigChanged,
             framePricePerM2: Number(updatedDoor.framePriceSnapshot),
             glassPricePerM2: Number(glassCatalog.pricePerM2),
             totalQuoted,
@@ -656,6 +793,11 @@ export class DoorsService {
 
     if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Công trình đã chốt sản xuất, không được phép chỉnh sửa số đo cửa!')
+    }
+    if (door.project.status === ProjectStatus.QUOTED) {
+      throw new BadRequestException(
+        'Project đã báo giá; chủ xưởng cần giao khảo sát bổ sung trước khi thay đổi số đo cửa.',
+      )
     }
 
     if (dto.system !== undefined && dto.system !== door.system) {
@@ -932,7 +1074,7 @@ export class DoorsService {
   /**
    * Xóa bộ cửa (Tự động trừ tiền và diện tích công trình)
    */
-  async remove(id: string, userId: string) {
+  async remove(id: string, userId: string, userRole: UserRole) {
     const door = await this.prisma.door.findUnique({
       where: { id },
       include: { project: true },
@@ -940,6 +1082,24 @@ export class DoorsService {
 
     if (!door) {
       throw new NotFoundException('Không tìm thấy bộ cửa')
+    }
+
+    if (userRole === UserRole.SURVEYOR) {
+      if (door.project.assignedToId !== userId) {
+        throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
+      }
+      const activeSurveyTask = await this.prisma.task.findFirst({
+        where: {
+          projectId: door.projectId,
+          assignedToId: userId,
+          taskType: TaskType.SURVEY,
+          status: TaskStatus.IN_PROGRESS,
+        },
+        select: { id: true },
+      })
+      if (!activeSurveyTask) {
+        throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi xóa bộ cửa.')
+      }
     }
 
     if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
@@ -961,13 +1121,17 @@ export class DoorsService {
         0,
       )
       const totalQuotedPrice = calculateProjectQuoted(remainingDoors, unitPrice)
+      const nextStatus =
+        remainingDoors.length > 0 && remainingDoors.every((item) => item.surveyQcStatus === SurveyQcStatus.APPROVED)
+          ? ProjectStatus.QUOTED
+          : ProjectStatus.SURVEYING
 
       await tx.project.update({
         where: { id: door.projectId },
         data: {
           totalAreaM2: new Decimal(totalProjectArea),
           totalQuoted: new Decimal(totalQuotedPrice),
-          status: ProjectStatus.SURVEYING,
+          status: nextStatus,
         },
       })
     })
@@ -999,8 +1163,10 @@ export class DoorsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi danh mục cửa!')
+    if (project.status !== ProjectStatus.SURVEYING) {
+      throw new BadRequestException(
+        'Chỉ được khai báo/thêm bộ cửa khi project đang SURVEYING. Chủ xưởng cần giao khảo sát bổ sung nếu project đã QUOTED.',
+      )
     }
 
     if (actorRole === UserRole.SURVEYOR) {
@@ -1018,12 +1184,6 @@ export class DoorsService {
       })
       if (!activeSurveyTask) {
         throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi khai báo biến thể cửa.')
-      }
-      const existingDoorCount = await this.prisma.door.count({ where: { projectId } })
-      if (existingDoorCount > 0) {
-        throw new ConflictException(
-          'Danh sách cửa của công trình đã được khai báo. Không thể ghi đè khi thợ đo đang làm việc.',
-        )
       }
     }
 
@@ -1145,10 +1305,7 @@ export class DoorsService {
           where: { id: projectId },
           select: { status: true, assignedToId: true, aluminumColor: true },
         })
-        if (
-          !currentProject ||
-          (currentProject.status !== ProjectStatus.SURVEYING && currentProject.status !== ProjectStatus.QUOTED)
-        ) {
+        if (!currentProject || currentProject.status !== ProjectStatus.SURVEYING) {
           throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi khai báo cửa.')
         }
 
@@ -1156,28 +1313,32 @@ export class DoorsService {
           if (currentProject.assignedToId !== actorId) {
             throw new ForbiddenException('Bạn không còn được phân công khảo sát công trình này')
           }
-          const [activeTask, existingDoorCount] = await Promise.all([
-            tx.task.findFirst({
-              where: {
-                projectId,
-                assignedToId: actorId,
-                taskType: TaskType.SURVEY,
-                status: TaskStatus.IN_PROGRESS,
-              },
-              select: { id: true },
-            }),
-            tx.door.count({ where: { projectId } }),
-          ])
+          const activeTask = await tx.task.findFirst({
+            where: {
+              projectId,
+              assignedToId: actorId,
+              taskType: TaskType.SURVEY,
+              status: TaskStatus.IN_PROGRESS,
+            },
+            select: { id: true },
+          })
           if (!activeTask) {
             throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi khai báo biến thể cửa.')
           }
-          if (existingDoorCount > 0) {
-            throw new ConflictException(
-              'Danh sách cửa của công trình đã được khai báo. Không thể ghi đè khi thợ đo đang làm việc.',
-            )
-          }
-        } else {
-          await tx.door.deleteMany({ where: { projectId } })
+        } else if (await tx.door.count({ where: { projectId } })) {
+          throw new ConflictException(
+            'Project đã có bộ cửa; không được ghi đè danh sách. Hãy dùng API thêm bộ cửa mới hoặc cập nhật/xóa từng bộ cửa.',
+          )
+        }
+
+        const existingCodes = await tx.door.findMany({
+          where: { projectId, code: { in: codes } },
+          select: { code: true },
+        })
+        if (existingCodes.length) {
+          throw new ConflictException(
+            `Mã bộ cửa đã tồn tại trong project: ${existingCodes.map((door) => door.code).join(', ')}.`,
+          )
         }
 
         const doorsData = dto.doors.map((d) => {
@@ -1227,17 +1388,23 @@ export class DoorsService {
           data: doorsData,
         })
 
+        const allDoors = await tx.door.findMany({
+          where: { projectId },
+          include: { variantRule: true },
+        })
+        const totalAreaM2 = allDoors.reduce((sum, door) => sum + calculateDoorAreaM2(door) * door.quantity, 0)
+        const totalQuoted = calculateProjectQuoted(allDoors, Number(project.unitPricePerM2))
         await tx.project.update({
           where: { id: projectId },
           data: {
             status: ProjectStatus.SURVEYING,
-            totalAreaM2: new Decimal(0),
-            totalQuoted: new Decimal(0),
+            totalAreaM2: new Decimal(totalAreaM2),
+            totalQuoted: new Decimal(totalQuoted),
           },
         })
 
         return tx.door.findMany({
-          where: { projectId },
+          where: { projectId, code: { in: codes } },
           include: {
             variantRule: {
               select: {

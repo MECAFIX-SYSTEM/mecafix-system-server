@@ -12,6 +12,7 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
 import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
 import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
 import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
@@ -1213,6 +1214,92 @@ export class ProjectsService {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
       project: assignmentResult.project,
       workTask: assignmentResult.workTask,
+    }
+  }
+
+  async requestAdditionalDoorSurvey(id: string, dto: RequestAdditionalDoorSurveyDto, shopOwnerId: string) {
+    const durationMinutes = getAssignmentDurationMinutes(dto)
+    const surveyor = await this.prisma.user.findFirst({
+      where: { id: dto.surveyorId, role: UserRole.SURVEYOR, isActive: true },
+      select: { id: true },
+    })
+    if (!surveyor) {
+      throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị vô hiệu hóa.')
+    }
+
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, code: true, status: true, assignedToId: true },
+        })
+        if (!project) {
+          throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+        }
+        if (project.status !== ProjectStatus.QUOTED) {
+          throw new BadRequestException('Chỉ giao khảo sát bổ sung khi project đang ở trạng thái QUOTED.')
+        }
+
+        const assignedAt = new Date()
+        const dueAt = new Date(assignedAt.getTime() + durationMinutes * 60 * 1000)
+        const workTask = await tx.task.create({
+          data: {
+            projectId: id,
+            assignedToId: surveyor.id,
+            taskType: TaskType.SURVEY,
+            status: TaskStatus.TODO,
+            assignedAt,
+            dueAt,
+          },
+        })
+        const updated = await tx.project.updateMany({
+          where: { id, status: ProjectStatus.QUOTED },
+          data: {
+            assignedToId: surveyor.id,
+            status: ProjectStatus.SURVEYING,
+            totalAreaM2: new Decimal(0),
+            totalQuoted: new Decimal(0),
+          },
+        })
+        if (updated.count !== 1) {
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi giao khảo sát.')
+        }
+
+        await tx.auditLog.create({
+          data: {
+            userId: shopOwnerId,
+            action: 'REQUEST_ADDITIONAL_DOOR_SURVEY',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              projectCode: project.code,
+              previousAssignedToId: project.assignedToId,
+              assignedToId: surveyor.id,
+              taskId: workTask.id,
+              dueAt: dueAt.toISOString(),
+            },
+          },
+        })
+
+        return { workTask, projectCode: project.code }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
+
+    void this.notificationsService
+      ?.notifyProjectAssigned({
+        userId: surveyor.id,
+        role: UserRole.SURVEYOR,
+        projectCode: result.projectCode,
+        projectId: id,
+      })
+      .catch(() => undefined)
+
+    return {
+      message: 'Đã giao khảo sát bổ sung; project chuyển về SURVEYING để cập nhật bộ cửa và số đo.',
+      projectId: id,
+      status: ProjectStatus.SURVEYING,
+      workTask: result.workTask,
     }
   }
 

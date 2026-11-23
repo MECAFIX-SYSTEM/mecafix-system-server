@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, UseGuards } from '@nestjs/common'
+import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody, ApiParam } from '@nestjs/swagger'
 import { DoorsService } from './doors.service'
 import { CreateDoorDto } from './dto/create-door.dto'
@@ -110,12 +110,12 @@ export class DoorsController {
   }
 
   @Patch(':doorId/pricing-config')
-  @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR, UserRole.QC_INSPECTOR)
-  @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật hệ nhôm hoặc loại kính.' })
+  @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
+  @ApiParam({ name: 'doorId', description: 'ID của bộ cửa cần cập nhật biến thể, hệ nhôm hoặc loại kính.' })
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / THỢ ĐO / QC] Đổi hệ nhôm hoặc loại kính cho một bộ cửa',
+    summary: '[CHỦ XƯỞNG / THỢ ĐO] Đổi biến thể, hệ nhôm hoặc loại kính cho một bộ cửa',
     description:
-      'Cập nhật cấu hình và snapshot giá riêng của cửa, sau đó tính lại tổng báo giá project. Khi đổi hệ nhôm, server tính lại kích thước kính từ số đo phủ bì đã lưu. Không yêu cầu đo lại, không reset trạng thái QC và không đổi trạng thái project.',
+      'Cập nhật biến thể/hệ nhôm/loại kính, snapshot giá và tổng báo giá project. Khi chỉ đổi hệ nhôm hoặc kính, số đo được giữ và báo giá cập nhật ngay. Khi đổi biến thể, số đo cũ bị xóa, project chuyển về SURVEYING để thợ đo nhập lại và QC duyệt trước khi báo giá lại.',
   })
   @ApiBody({ type: UpdateDoorPricingConfigDto })
   @ApiResponse({ status: 200, description: 'Cấu hình cửa và tổng báo giá đã được cập nhật.' })
@@ -124,7 +124,7 @@ export class DoorsController {
     @Body() dto: UpdateDoorPricingConfigDto,
     @CurrentUser() user: User,
   ) {
-    return this.doorsService.updatePricingConfig(doorId, dto, user.id)
+    return this.doorsService.updatePricingConfig(doorId, dto, user.id, user.role)
   }
 
   @Patch(':doorId')
@@ -195,15 +195,28 @@ Mỗi request gửi số đo hoàn chỉnh cho đúng một bộ cửa. Sau khi 
     return this.doorsService.update(doorId, dto, user.id, user.role)
   }
 
+  @Delete(':doorId')
+  @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / THỢ ĐO] Xóa bộ cửa khỏi project trước khi chốt sản xuất',
+    description:
+      'Xóa bộ cửa khi project đang SURVEYING hoặc QUOTED và tính lại diện tích/tổng báo giá. SURVEYOR phải là người được giao project và đã bắt đầu task khảo sát.',
+  })
+  @ApiResponse({ status: 200, description: 'Đã xóa bộ cửa và tính lại báo giá project.' })
+  async remove(@Param('doorId') doorId: string, @CurrentUser() user: User) {
+    return this.doorsService.remove(doorId, user.id, user.role)
+  }
+
   @Post('preset-doors/:projectId')
   @Roles(UserRole.SHOP_OWNER, UserRole.SURVEYOR)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG / THỢ ĐO] Khai báo danh sách cửa và chọn biến thể theo từng bộ',
+    summary: '[CHỦ XƯỞNG / THỢ ĐO] Khai báo hoặc thêm danh sách cửa và chọn biến thể theo từng bộ',
     description: `
 ### QUY TẮC RÀNG BUỘC:
-- Chủ xưởng có thể khai báo cửa trước; hoặc thợ đo được phân công có thể khai báo lúc khảo sát sau khi bắt đầu task.
-- Nếu thợ đo khai báo, project phải chưa có bộ cửa nào để tránh ghi đè danh sách/số đo đang làm. Sau bước này thợ đo nhập số đo từng cửa bằng \`PATCH /api/v1/doors/{doorId}\`.
-- Trường \`totalDoors\` đại diện cho tổng số lượng bộ cửa của công trình.
+- Chủ xưởng khai báo danh sách ban đầu khi project đang \`SURVEYING\`; khi project đã \`QUOTED\`, chủ xưởng gọi \`POST /api/v1/projects/{id}/request-additional-door-survey\` trước để giao task khảo sát mới và chuyển project về \`SURVEYING\`.
+- SURVEYOR được giao phải bắt đầu task khảo sát trước khi khai báo/thêm cửa. API chỉ thêm các mã cửa mới, không ghi đè hoặc xóa danh sách cửa/số đo hiện có.
+- Sau khi khai báo, thợ đo nhập số đo từng cửa bằng \`PATCH /api/v1/doors/{doorId}\`; QC duyệt số đo, hệ thống tính lại tổng diện tích và báo giá.
+- Trường \`totalDoors\` là số cửa trong request lần này, phải bằng số phần tử của mảng \`doors\`.
 - Mảng \`doors\` phải chứa **chính xác số lượng object bằng với \`totalDoors\`**.
 - Mỗi object là 1 bộ cửa riêng biệt (không có trường \`quantity\`), bắt buộc phải có mã riêng (\`code\`) và biến thể quy tắc (\`variantKey\`).
 - Bắt buộc chọn \`system\` riêng cho từng bộ cửa; không lấy hệ nhôm từ project. \`glassType\` có thể truyền riêng hoặc để lấy kính mặc định của hệ nhôm. Giá và công thức được snapshot từ danh mục lúc tạo cửa.
@@ -267,7 +280,7 @@ Mỗi request gửi số đo hoàn chỉnh cho đúng một bộ cửa. Sau khi 
 1. Bấm **Authorize** bằng JWT của tài khoản role \`SURVEYOR\`.
 2. Nhập \`projectId\` vào path rồi bấm **Execute**.
 3. Chỉ surveyor được gán trực tiếp vào công trình mới xem được; surveyor khác nhận \`403 Forbidden\`.
-4. Nếu \`doorsToMeasure\` rỗng, chọn biến thể qua \`GET /api/v1/door-variants\`, hệ nhôm qua pricing catalog, rồi gửi danh sách cửa bằng \`POST /api/v1/doors/preset-doors/{projectId}\`. Khai báo này chỉ được làm một lần trên project chưa có cửa.
+4. Khi cần thêm cửa, chủ xưởng giao khảo sát bổ sung trước nếu project đã \`QUOTED\`; sau đó chọn biến thể qua \`GET /api/v1/door-variants\`, chọn hệ nhôm/kính qua pricing catalog, rồi gửi các cửa mới bằng \`POST /api/v1/doors/preset-doors/{projectId}\`.
 5. Tùy chọn cập nhật màu mặc định/ngày giờ bàn giao bằng \`PATCH /api/v1/projects/{projectId}/survey-details\`.
 6. Trong \`doorsToMeasure\`, mỗi cửa có \`doorId\`, mã cửa, hệ nhôm, màu, \`isMeasured\`, \`currentDimensions\` và hướng dẫn \`measurementGuidance\`.
 7. Nếu \`requiresMullionDimension=false\`, dùng W/H phủ bì chung. Nếu \`true\`, dùng từng \`components[].position\` làm position cho cặp W/H trong \`PATCH /api/v1/doors/{doorId}\`. Với \`GRID\`, gửi một phần tử cho mỗi ô, đặt position như \`GRID_1\`, \`GRID_2\`.
