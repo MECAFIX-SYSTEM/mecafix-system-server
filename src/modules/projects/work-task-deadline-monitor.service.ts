@@ -1,9 +1,13 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
-import { TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { NotificationsService } from '../notifications/notifications.service'
 import { NotificationType } from '../notifications/schemas/notification.schema'
-import { DOOR_TASK_TYPES, DOOR_TASK_WORK_NAME } from '../door-assignments/door-task.constants'
+import {
+  CLEANING_PROJECT_STATUSES,
+  DOOR_TASK_TYPES,
+  DOOR_TASK_WORK_NAME,
+} from '../door-assignments/door-task.constants'
 
 @Injectable()
 export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
@@ -23,6 +27,12 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
           error instanceof Error ? error.stack : JSON.stringify(error),
         )
       })
+      void this.notifyLateStartTasks().catch((error: unknown) => {
+        this.logger.error(
+          'Failed to check late-start work tasks',
+          error instanceof Error ? error.stack : JSON.stringify(error),
+        )
+      })
     }, 60_000)
     this.timer.unref()
   }
@@ -31,6 +41,15 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer)
   }
 
+  private workNameOf(taskType: TaskType) {
+    return taskType === TaskType.SURVEY
+      ? 'khảo sát'
+      : taskType === TaskType.CUT_ALUMINUM
+        ? 'cắt nhôm'
+        : (DOOR_TASK_WORK_NAME[taskType] ?? 'công việc')
+  }
+
+  /** Task quá hạn hoàn thành (dueAt) */
   private async notifyOverdueTasks() {
     const now = new Date()
     const overdueTasks = await this.prisma.task.findMany({
@@ -63,12 +82,7 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
       if (claimed.count !== 1) continue
 
       try {
-        const workName =
-          task.taskType === TaskType.SURVEY
-            ? 'khảo sát'
-            : task.taskType === TaskType.CUT_ALUMINUM
-              ? 'cắt nhôm'
-              : (DOOR_TASK_WORK_NAME[task.taskType] ?? 'công việc')
+        const workName = this.workNameOf(task.taskType)
         const doorPart = task.door ? ` bộ cửa ${task.door.code}` : ''
         await this.notificationsService.sendToRoles([UserRole.SHOP_OWNER], {
           title: 'Công việc đã quá hạn',
@@ -77,6 +91,7 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
           referenceType: 'Project',
           referenceId: task.projectId,
           metadata: {
+            kind: 'OVERDUE',
             taskId: task.id,
             projectId: task.projectId,
             projectCode: task.project.code,
@@ -93,6 +108,81 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
         await this.prisma.task.updateMany({
           where: { id: task.id, overdueNotifiedAt: now },
           data: { overdueNotifiedAt: null },
+        })
+        throw error
+      }
+    }
+  }
+
+  /**
+   * Task đã quá giờ bắt đầu dự kiến (plannedStartAt) mà thợ vẫn chưa bấm bắt đầu.
+   * Chỉ quét task mà trạng thái dự án đã cho phép bắt đầu (khớp ProjectsService.startWorkTask),
+   * để việc xếp lịch trước không bị báo oan.
+   */
+  private async notifyLateStartTasks() {
+    const now = new Date()
+    const lateTasks = await this.prisma.task.findMany({
+      where: {
+        status: TaskStatus.TODO,
+        startedAt: null,
+        completedAt: null,
+        plannedStartAt: { lt: now },
+        startOverdueNotifiedAt: null,
+        OR: [
+          { taskType: { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM] } },
+          { taskType: TaskType.FRAME_ASSEMBLY, project: { status: ProjectStatus.MANUFACTURING } },
+          { taskType: TaskType.ON_SITE_INSTALLATION, project: { status: ProjectStatus.INSTALLING } },
+          { taskType: TaskType.HANDOVER_CLEANING, project: { status: { in: CLEANING_PROJECT_STATUSES } } },
+        ],
+      },
+      include: {
+        project: { select: { id: true, code: true, name: true, status: true } },
+        assignedTo: { select: { id: true, fullName: true } },
+        door: { select: { id: true, code: true } },
+      },
+      orderBy: { plannedStartAt: 'asc' },
+    })
+
+    for (const task of lateTasks) {
+      const claimed = await this.prisma.task.updateMany({
+        where: {
+          id: task.id,
+          status: TaskStatus.TODO,
+          startedAt: null,
+          plannedStartAt: { lt: now },
+          startOverdueNotifiedAt: null,
+        },
+        data: { startOverdueNotifiedAt: now },
+      })
+      if (claimed.count !== 1) continue
+
+      try {
+        const workName = this.workNameOf(task.taskType)
+        const doorPart = task.door ? ` bộ cửa ${task.door.code}` : ''
+        await this.notificationsService.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'Thợ chưa bắt đầu đúng giờ',
+          content: `Task ${workName}${doorPart} của ${task.project.code} do ${task.assignedTo.fullName} phụ trách đã quá giờ bắt đầu dự kiến nhưng chưa bắt đầu.`,
+          type: NotificationType.TASK_OVERDUE,
+          referenceType: 'Project',
+          referenceId: task.projectId,
+          metadata: {
+            kind: 'LATE_START',
+            taskId: task.id,
+            projectId: task.projectId,
+            projectCode: task.project.code,
+            projectStatus: task.project.status,
+            taskType: task.taskType,
+            doorId: task.doorId,
+            doorCode: task.door?.code ?? null,
+            assignedToId: task.assignedToId,
+            assignedToName: task.assignedTo.fullName,
+            plannedStartAt: task.plannedStartAt?.toISOString(),
+          },
+        })
+      } catch (error) {
+        await this.prisma.task.updateMany({
+          where: { id: task.id, startOverdueNotifiedAt: now },
+          data: { startOverdueNotifiedAt: null },
         })
         throw error
       }

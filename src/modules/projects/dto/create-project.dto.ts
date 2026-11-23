@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import { IsDateString, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateBy } from 'class-validator'
 
-const IsFutureDate = () =>
+const IsFutureDate = (message = 'Thời gian bàn giao dự kiến phải nằm trong tương lai.') =>
   ValidateBy({
     name: 'isFutureDate',
     validator: {
@@ -10,7 +10,7 @@ const IsFutureDate = () =>
         const timestamp = Date.parse(value)
         return Number.isFinite(timestamp) && timestamp > Date.now()
       },
-      defaultMessage: () => 'Thời gian bàn giao dự kiến phải nằm trong tương lai.',
+      defaultMessage: () => message,
     },
   })
 
@@ -76,8 +76,27 @@ export class CreateProjectDto {
   aluminumColor?: string
 
   @ApiPropertyOptional({
+    example: '2026-11-25T09:00:00+07:00',
+    description:
+      'Ngày hẹn đo (ISO 8601 kèm múi giờ), phải ở tương lai. Thứ tự: ngày tạo <= ngày hẹn đo < ngày hẹn thi công < ngày bàn giao.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @IsFutureDate('Ngày hẹn đo phải nằm trong tương lai.')
+  surveyScheduledAt?: string
+
+  @ApiPropertyOptional({
+    example: '2026-12-05T08:00:00+07:00',
+    description: 'Ngày hẹn thi công (ISO 8601 kèm múi giờ), phải ở tương lai và sau ngày hẹn đo.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @IsFutureDate('Ngày hẹn thi công phải nằm trong tương lai.')
+  installScheduledAt?: string
+
+  @ApiPropertyOptional({
     example: '2026-12-15T17:00:00+07:00',
-    description: 'Ngày giờ bàn giao dự kiến phải ở tương lai, ISO 8601 kèm múi giờ.',
+    description: 'Ngày giờ bàn giao dự kiến phải ở tương lai, ISO 8601 kèm múi giờ, sau ngày hẹn thi công.',
   })
   @IsOptional()
   @IsDateString({ strict: true })

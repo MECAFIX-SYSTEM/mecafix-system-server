@@ -51,7 +51,22 @@ import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-wor
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
-import { CLEANING_PROJECT_STATUSES, DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
+import {
+  ACTIVE_TASK_STATUSES,
+  CLEANING_PROJECT_STATUSES,
+  DOOR_TASK_TYPES,
+  DOOR_TASK_WORK_NAME,
+  TASK_TYPE_TO_KIND,
+  isTaskLateStart,
+} from '../door-assignments/door-task.constants'
+import {
+  ProjectSchedule,
+  assertScheduleChain,
+  fmtVn,
+  getKindWindow,
+  rangesOverlap,
+  taskStart,
+} from '../door-assignments/door-assignment-schedule.util'
 import { NotificationsService } from '../notifications/notifications.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import { randomUUID } from 'node:crypto'
@@ -73,6 +88,9 @@ const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, P
 
 /** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
+
+/** Sai lệch đồng hồ cho phép khi so "giờ bắt đầu không được ở quá khứ" */
+const START_TOLERANCE_MS = 60_000
 
 /** 1 dòng trong hàng chờ QC theo thợ (bộ cửa thợ đã báo xong, chờ QC) */
 export interface QcWorkerQueueRow {
@@ -235,6 +253,124 @@ export class ProjectsService {
     }
   }
 
+  /**
+   * Giờ bắt đầu dự kiến của 1 task:
+   *   - Có `requested`: dùng đúng giờ đó, không được ở quá khứ.
+   *   - Không có: lấy `floor` (VD ngày hẹn đo) nếu còn ở tương lai, ngược lại bắt đầu ngay (now).
+   */
+  private resolvePlannedStart(requested: string | undefined, now: Date, floor?: Date | null): Date {
+    if (requested) {
+      const start = new Date(requested)
+      if (start.getTime() < now.getTime() - START_TOLERANCE_MS) {
+        throw new BadRequestException(`Giờ bắt đầu dự kiến ${fmtVn(start)} đã ở quá khứ.`)
+      }
+      return start
+    }
+    return floor && floor.getTime() > now.getTime() ? floor : now
+  }
+
+  /** Việc phải kết thúc trước mốc giới hạn (VD ngày hẹn thi công). Không có mốc thì bỏ qua. */
+  private assertDueWithinLimit(dueAt: Date, maxDueAt: Date | null | undefined, label: string) {
+    if (maxDueAt && dueAt.getTime() > maxDueAt.getTime()) {
+      throw new BadRequestException(
+        `Hạn hoàn thành ${fmtVn(dueAt)} vượt ${label} (${fmtVn(maxDueAt)}). ` +
+          'Hãy giảm thời lượng, đổi giờ bắt đầu hoặc dời mốc dự án.',
+      )
+    }
+  }
+
+  /**
+   * Một thợ không được có hai việc chồng giờ (mọi dự án, mọi loại việc).
+   * Bỏ qua chính task đang được giao lại (cùng project + loại việc, không gắn bộ cửa).
+   * Chạm biên (kết thúc đúng lúc việc kia bắt đầu) là hợp lệ.
+   */
+  private async assertWorkerFree(
+    tx: Prisma.TransactionClient,
+    params: { workerId: string; projectId: string; taskType: TaskType; start: Date; end: Date },
+  ) {
+    const busy = await tx.task.findMany({
+      where: {
+        assignedToId: params.workerId,
+        status: { in: ACTIVE_TASK_STATUSES },
+        dueAt: { not: null },
+        NOT: { projectId: params.projectId, taskType: params.taskType, doorId: null },
+      },
+      include: {
+        project: { select: { code: true } },
+        door: { select: { code: true } },
+      },
+      orderBy: { dueAt: 'asc' },
+    })
+
+    const workNameOf = (type: TaskType) =>
+      type === TaskType.SURVEY
+        ? 'khảo sát'
+        : type === TaskType.CUT_ALUMINUM
+          ? 'cắt nhôm'
+          : (DOOR_TASK_WORK_NAME[type] ?? 'công việc')
+
+    const conflicts: string[] = []
+    for (const b of busy) {
+      if (!b.dueAt) continue
+      const bStart = taskStart(b)
+      if (rangesOverlap(params.start, params.end, bStart, b.dueAt)) {
+        const doorPart = b.door ? ` bộ ${b.door.code}` : ''
+        conflicts.push(
+          `việc ${workNameOf(b.taskType)}${doorPart} (${b.project.code}) từ ${fmtVn(bStart)} đến ${fmtVn(b.dueAt)}`,
+        )
+      }
+    }
+
+    if (conflicts.length > 0) {
+      const shown = conflicts.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')
+      const more =
+        conflicts.length > MAX_LABELS_IN_MESSAGE ? ` và ${conflicts.length - MAX_LABELS_IN_MESSAGE} việc khác` : ''
+      throw new ConflictException(
+        `Thợ đã có ${shown}${more}, trùng với khung giờ ${fmtVn(params.start)} - ${fmtVn(params.end)}.`,
+      )
+    }
+  }
+
+  /**
+   * Mốc mới không được làm các việc theo bộ cửa ĐÃ xếp lịch rơi ra ngoài khung giờ của giai đoạn
+   * (cùng quy tắc với DoorAssignmentsService.updateSchedule). Task cũ chưa có plannedStartAt được bỏ qua.
+   */
+  private async assertScheduleKeepsDoorTasks(projectId: string, next: ProjectSchedule) {
+    const activeTasks = await this.prisma.task.findMany({
+      where: {
+        projectId,
+        doorId: { not: null },
+        taskType: { in: DOOR_TASK_TYPES },
+        status: { in: ACTIVE_TASK_STATUSES },
+        plannedStartAt: { not: null },
+      },
+      include: { door: { select: { code: true } } },
+    })
+    const violations: string[] = []
+    for (const t of activeTasks) {
+      const kind = TASK_TYPE_TO_KIND[t.taskType]
+      if (!kind || !t.plannedStartAt || !t.dueAt) continue
+      const w = getKindWindow(kind, next)
+      if (w.missing.length > 0) continue
+      const name = `${DOOR_TASK_WORK_NAME[t.taskType]} bộ ${t.door?.code}`
+      if (t.status === TaskStatus.TODO && w.earliest && t.plannedStartAt < w.earliest) {
+        violations.push(`${name} bắt đầu ${fmtVn(t.plannedStartAt)}, sớm hơn mốc mới ${fmtVn(w.earliest)}`)
+      }
+      if (w.latest && t.dueAt > w.latest) {
+        violations.push(`${name} kết thúc ${fmtVn(t.dueAt)}, muộn hơn mốc mới ${fmtVn(w.latest)}`)
+      }
+    }
+    if (violations.length > 0) {
+      const shown = violations.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')
+      const more =
+        violations.length > MAX_LABELS_IN_MESSAGE ? ` và ${violations.length - MAX_LABELS_IN_MESSAGE} việc khác` : ''
+      throw new ConflictException(
+        `Không đổi được mốc thời gian vì ${violations.length} việc đã xếp lịch sẽ bị lệch: ${shown}${more}. ` +
+          'Hãy giao lại các việc đó (giai đoạn cần dời) trước.',
+      )
+    }
+  }
+
   private async assignOrReassignTask(
     tx: Prisma.TransactionClient,
     params: {
@@ -243,6 +379,10 @@ export class ProjectsService {
       assignedToId: string
       durationMinutes: number
       assignedById: string
+      plannedStartAt: Date
+      /** Hạn chót cho phép của việc này (VD ngày hẹn thi công); bỏ trống = không giới hạn */
+      maxDueAt?: Date | null
+      maxDueLabel?: string
     },
   ) {
     const latestTask = await tx.task.findFirst({
@@ -254,7 +394,18 @@ export class ProjectsService {
     })
 
     const assignedAt = new Date()
-    const dueAt = new Date(assignedAt.getTime() + params.durationMinutes * 60 * 1000)
+    const plannedStartAt = params.plannedStartAt
+    const dueAt = new Date(plannedStartAt.getTime() + params.durationMinutes * 60 * 1000)
+
+    this.assertDueWithinLimit(dueAt, params.maxDueAt, params.maxDueLabel ?? 'mốc giới hạn')
+    await this.assertWorkerFree(tx, {
+      workerId: params.assignedToId,
+      projectId: params.projectId,
+      taskType: params.taskType,
+      start: plannedStartAt,
+      end: dueAt,
+    })
+
     if (latestTask) {
       if (latestTask.status === TaskStatus.DONE) {
         throw new ConflictException('Task đã hoàn thành, không thể phân công lại.')
@@ -276,8 +427,10 @@ export class ProjectsService {
         data: {
           assignedToId: params.assignedToId,
           assignedAt,
+          plannedStartAt,
           dueAt,
           overdueNotifiedAt: null,
+          startOverdueNotifiedAt: null,
         },
       })
       if (updated.count !== 1) {
@@ -297,6 +450,8 @@ export class ProjectsService {
             assignedToId: params.assignedToId,
             previousStatus: latestTask.status,
             status: latestTask.status,
+            previousPlannedStartAt: latestTask.plannedStartAt?.toISOString() ?? null,
+            plannedStartAt: plannedStartAt.toISOString(),
             previousDueAt: latestTask.dueAt?.toISOString() ?? null,
             dueAt: dueAt.toISOString(),
           },
@@ -313,6 +468,7 @@ export class ProjectsService {
         taskType: params.taskType,
         status: TaskStatus.TODO,
         assignedAt,
+        plannedStartAt,
         dueAt,
       },
     })
@@ -394,6 +550,14 @@ export class ProjectsService {
       }
     }
 
+    // Thứ tự mốc: ngày tạo <= hẹn đo < hẹn thi công < bàn giao
+    assertScheduleChain({
+      createdAt: new Date(),
+      surveyScheduledAt: dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : null,
+      installScheduledAt: dto.installScheduledAt ? new Date(dto.installScheduledAt) : null,
+      expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : null,
+    })
+
     const project = await this.prisma.project.create({
       data: {
         code: dto.code ?? `PRJ-${new Date().getFullYear()}-${randomUUID().toUpperCase()}`,
@@ -403,6 +567,8 @@ export class ProjectsService {
         clientAddress: dto.clientAddress,
         ...(dto.system !== undefined && { system: dto.system }),
         ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+        ...(dto.surveyScheduledAt !== undefined && { surveyScheduledAt: new Date(dto.surveyScheduledAt) }),
+        ...(dto.installScheduledAt !== undefined && { installScheduledAt: new Date(dto.installScheduledAt) }),
         ...(dto.expectedDeliveryAt !== undefined && { expectedDeliveryAt: new Date(dto.expectedDeliveryAt) }),
         status: ProjectStatus.SURVEYING,
       },
@@ -414,7 +580,13 @@ export class ProjectsService {
         action: 'CREATE_PROJECT',
         targetEntity: 'Project',
         targetId: project.id,
-        metaData: { code: project.code, name: project.name },
+        metaData: {
+          code: project.code,
+          name: project.name,
+          surveyScheduledAt: project.surveyScheduledAt?.toISOString() ?? null,
+          installScheduledAt: project.installScheduledAt?.toISOString() ?? null,
+          expectedDeliveryAt: project.expectedDeliveryAt?.toISOString() ?? null,
+        },
       },
     })
 
@@ -496,6 +668,7 @@ export class ProjectsService {
           })
         }
 
+        // projectData đã gồm surveyScheduledAt, installScheduledAt, expectedDeliveryAt
         return {
           ...projectData,
           status,
@@ -549,6 +722,7 @@ export class ProjectsService {
             doorId: true,
             door: { select: { id: true, code: true } },
             assignedAt: true,
+            plannedStartAt: true,
             dueAt: true,
             startedAt: true,
             completedAt: true,
@@ -676,6 +850,7 @@ export class ProjectsService {
             task.dueAt.getTime() < now.getTime() &&
             task.completedAt === null &&
             task.status !== TaskStatus.DONE,
+          isLateStart: isTaskLateStart(task, now),
         })),
         totalAreaM2: calculateProjectAreaM2(doors),
         totalQuoted:
@@ -732,6 +907,7 @@ export class ProjectsService {
         dueAt.getTime() < now.getTime() &&
         task.completedAt === null &&
         task.status !== TaskStatus.DONE
+      // task (include) đã gồm plannedStartAt
       return {
         ...task,
         ...(task.taskType === TaskType.CUT_ALUMINUM &&
@@ -755,6 +931,7 @@ export class ProjectsService {
             }
           })()),
         isOverdue,
+        isLateStart: isTaskLateStart(task, now),
         overdueSeconds: isOverdue && dueAt ? Math.floor((now.getTime() - dueAt.getTime()) / 1000) : 0,
       }
     })
@@ -769,6 +946,7 @@ export class ProjectsService {
         taskType: true,
         status: true,
         startedAt: true,
+        plannedStartAt: true,
         progressImages: true,
         project: { select: { id: true, status: true } },
       },
@@ -783,6 +961,14 @@ export class ProjectsService {
     if (!roleMatches) throw new ForbiddenException('Vai trò của bạn không được bắt đầu loại task này.')
     if (task.status !== TaskStatus.TODO && task.status !== TaskStatus.REWORK) {
       throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
+    }
+
+    if (
+      task.status === TaskStatus.TODO &&
+      task.plannedStartAt &&
+      Date.now() < task.plannedStartAt.getTime() - START_TOLERANCE_MS
+    ) {
+      throw new BadRequestException(`Chưa đến giờ bắt đầu dự kiến (${fmtVn(task.plannedStartAt)}).`)
     }
     if (task.taskType === TaskType.SURVEY && !file) {
       throw new BadRequestException('Thợ đo phải gửi ảnh hiện trường khi bắt đầu task khảo sát.')
@@ -840,6 +1026,8 @@ export class ProjectsService {
         clientPhone: true,
         clientAddress: true,
         aluminumColor: true,
+        surveyScheduledAt: true,
+        installScheduledAt: true,
         expectedDeliveryAt: true,
         system: true,
         status: true,
@@ -1005,6 +1193,8 @@ export class ProjectsService {
       clientPhone: project.clientPhone,
       clientAddress: project.clientAddress,
       aluminumColor: project.aluminumColor,
+      surveyScheduledAt: project.surveyScheduledAt,
+      installScheduledAt: project.installScheduledAt,
       expectedDeliveryAt: project.expectedDeliveryAt,
       system: project.system,
       status,
@@ -1050,6 +1240,19 @@ export class ProjectsService {
     if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
       throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi thông tin phân công!')
     }
+
+    // Mốc thời gian sau khi gộp với dữ liệu hiện có; kiểm tra thứ tự khi có mốc nào được gửi lên
+    const nextSchedule: ProjectSchedule = {
+      createdAt: project.createdAt,
+      surveyScheduledAt: dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : project.surveyScheduledAt,
+      installScheduledAt: dto.installScheduledAt ? new Date(dto.installScheduledAt) : project.installScheduledAt,
+      expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
+    }
+    if (dto.surveyScheduledAt || dto.installScheduledAt || dto.expectedDeliveryAt) {
+      assertScheduleChain(nextSchedule)
+    }
+    // Task khảo sát bắt đầu theo ngày hẹn đo (nếu còn ở tương lai), ngược lại bắt đầu ngay
+    const plannedStartAt = this.resolvePlannedStart(undefined, new Date(), nextSchedule.surveyScheduledAt)
 
     // 1. Kiểm tra tài khoản thợ đo
     const surveyor = await this.prisma.user.findFirst({
@@ -1142,8 +1345,10 @@ export class ProjectsService {
           assignedToId: surveyor.id,
           durationMinutes,
           assignedById: shopOwnerId,
+          plannedStartAt,
+          maxDueAt: nextSchedule.installScheduledAt,
+          maxDueLabel: 'ngày hẹn thi công',
         })
-
         const updated = await tx.project.update({
           where: { id },
           data: {
@@ -1159,6 +1364,8 @@ export class ProjectsService {
               customConfig: finalConfig,
             }),
             ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+            ...(dto.surveyScheduledAt !== undefined && { surveyScheduledAt: new Date(dto.surveyScheduledAt) }),
+            ...(dto.installScheduledAt !== undefined && { installScheduledAt: new Date(dto.installScheduledAt) }),
             ...(dto.expectedDeliveryAt !== undefined && {
               expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
             }),
@@ -1189,7 +1396,10 @@ export class ProjectsService {
                 unitPricePerM2: finalUnitPrice,
               }),
               ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor }),
+              ...(dto.surveyScheduledAt !== undefined && { surveyScheduledAt: dto.surveyScheduledAt }),
+              ...(dto.installScheduledAt !== undefined && { installScheduledAt: dto.installScheduledAt }),
               ...(dto.expectedDeliveryAt !== undefined && { expectedDeliveryAt: dto.expectedDeliveryAt }),
+              plannedStartAt: plannedStartAt.toISOString(),
               durationHours: durationMinutes / 60,
               durationMinutes,
             },
@@ -1219,6 +1429,7 @@ export class ProjectsService {
 
   async requestAdditionalDoorSurvey(id: string, dto: RequestAdditionalDoorSurveyDto, shopOwnerId: string) {
     const durationMinutes = getAssignmentDurationMinutes(dto)
+    const plannedStartAt = this.resolvePlannedStart(dto.plannedStartAt, new Date())
     const surveyor = await this.prisma.user.findFirst({
       where: { id: dto.surveyorId, role: UserRole.SURVEYOR, isActive: true },
       select: { id: true },
@@ -1231,7 +1442,7 @@ export class ProjectsService {
       async (tx) => {
         const project = await tx.project.findUnique({
           where: { id },
-          select: { id: true, code: true, status: true, assignedToId: true },
+          select: { id: true, code: true, status: true, assignedToId: true, installScheduledAt: true },
         })
         if (!project) {
           throw new NotFoundException('Không tìm thấy hồ sơ công trình')
@@ -1241,7 +1452,17 @@ export class ProjectsService {
         }
 
         const assignedAt = new Date()
-        const dueAt = new Date(assignedAt.getTime() + durationMinutes * 60 * 1000)
+        const dueAt = new Date(plannedStartAt.getTime() + durationMinutes * 60 * 1000)
+
+        this.assertDueWithinLimit(dueAt, project.installScheduledAt, 'ngày hẹn thi công')
+        await this.assertWorkerFree(tx, {
+          workerId: surveyor.id,
+          projectId: id,
+          taskType: TaskType.SURVEY,
+          start: plannedStartAt,
+          end: dueAt,
+        })
+
         const workTask = await tx.task.create({
           data: {
             projectId: id,
@@ -1249,6 +1470,7 @@ export class ProjectsService {
             taskType: TaskType.SURVEY,
             status: TaskStatus.TODO,
             assignedAt,
+            plannedStartAt,
             dueAt,
           },
         })
@@ -1276,6 +1498,7 @@ export class ProjectsService {
               previousAssignedToId: project.assignedToId,
               assignedToId: surveyor.id,
               taskId: workTask.id,
+              plannedStartAt: plannedStartAt.toISOString(),
               dueAt: dueAt.toISOString(),
             },
           },
@@ -1310,6 +1533,7 @@ export class ProjectsService {
    */
   async assignFabricator(id: string, dto: AssignFabricatorDto, shopOwnerId: string) {
     const durationMinutes = getAssignmentDurationMinutes(dto)
+    const plannedStartAt = this.resolvePlannedStart(dto.plannedStartAt, new Date())
     const result = await this.prisma.$transaction(
       async (tx) => {
         const project = await tx.project.findUnique({
@@ -1354,6 +1578,7 @@ export class ProjectsService {
           assignedToId: fabricator.id,
           durationMinutes,
           assignedById: shopOwnerId,
+          plannedStartAt,
         })
 
         const updatedProject = await tx.project.update({
@@ -1379,6 +1604,7 @@ export class ProjectsService {
               fabricatorId: fabricator.id,
               fabricatorName: fabricator.fullName,
               projectStatus: project.status,
+              plannedStartAt: plannedStartAt.toISOString(),
               durationHours: durationMinutes / 60,
               durationMinutes,
             },
@@ -2490,6 +2716,7 @@ export class ProjectsService {
         qcTickets: qcTicketsByDoor.get(door.id) ?? [],
         assignedWorker: frameTasks.get(door.id)?.assignedTo ?? null,
         taskStatus: frameTasks.get(door.id)?.status ?? null,
+        taskPlannedStartAt: frameTasks.get(door.id)?.plannedStartAt ?? null,
         taskDueAt: frameTasks.get(door.id)?.dueAt ?? null,
         taskCompletedAt: frameTasks.get(door.id)?.completedAt ?? null,
         taskReworkCount: frameTasks.get(door.id)?.reworkCount ?? 0,
@@ -2754,6 +2981,7 @@ export class ProjectsService {
       ...d,
       assignedWorker: siteTasks.get(d.id)?.assignedTo ?? null,
       taskStatus: siteTasks.get(d.id)?.status ?? null,
+      taskPlannedStartAt: siteTasks.get(d.id)?.plannedStartAt ?? null,
       taskDueAt: siteTasks.get(d.id)?.dueAt ?? null,
       taskCompletedAt: siteTasks.get(d.id)?.completedAt ?? null,
       taskReworkCount: siteTasks.get(d.id)?.reworkCount ?? 0,
@@ -3066,6 +3294,7 @@ export class ProjectsService {
       assignedWorker: cleaningTasks.get(d.id)?.assignedTo ?? null,
       taskId: cleaningTasks.get(d.id)?.id ?? null,
       taskStatus: cleaningTasks.get(d.id)?.status ?? null,
+      taskPlannedStartAt: cleaningTasks.get(d.id)?.plannedStartAt ?? null,
       taskDueAt: cleaningTasks.get(d.id)?.dueAt ?? null,
       taskCompletedAt: cleaningTasks.get(d.id)?.completedAt ?? null,
       taskReworkCount: cleaningTasks.get(d.id)?.reworkCount ?? 0,
@@ -3839,6 +4068,7 @@ export class ProjectsService {
             code: true,
             name: true,
             status: true,
+            surveyScheduledAt: true,
             assignedTo: { select: { id: true, fullName: true } },
           },
         },
@@ -4242,6 +4472,8 @@ export class ProjectsService {
         phone: project.clientPhone,
         address: project.clientAddress,
       },
+      surveyScheduledAt: project.surveyScheduledAt,
+      installScheduledAt: project.installScheduledAt,
       expectedDeliveryAt: project.expectedDeliveryAt,
       doors: project.doors.map((door) => ({
         code: door.code,
@@ -4382,6 +4614,25 @@ export class ProjectsService {
       }
     }
 
+    // Đổi mốc thời gian: kiểm tra thứ tự cả chuỗi và không làm lệch các việc theo bộ cửa đã xếp lịch
+    const scheduleTouched =
+      dto.surveyScheduledAt !== undefined ||
+      dto.installScheduledAt !== undefined ||
+      dto.expectedDeliveryAt !== undefined
+    if (scheduleTouched) {
+      if (project.status === ProjectStatus.HANDED_OVER) {
+        throw new BadRequestException('Công trình đã bàn giao, không thể đổi mốc thời gian.')
+      }
+      const nextSchedule: ProjectSchedule = {
+        createdAt: project.createdAt,
+        surveyScheduledAt: dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : project.surveyScheduledAt,
+        installScheduledAt: dto.installScheduledAt ? new Date(dto.installScheduledAt) : project.installScheduledAt,
+        expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
+      }
+      assertScheduleChain(nextSchedule)
+      await this.assertScheduleKeepsDoorTasks(id, nextSchedule)
+    }
+
     const updated = await this.prisma.project.update({
       where: { id },
       data: {
@@ -4392,6 +4643,8 @@ export class ProjectsService {
         ...(dto.clientAddress && { clientAddress: dto.clientAddress }),
         ...(dto.system !== undefined && { system: dto.system }),
         ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
+        ...(dto.surveyScheduledAt !== undefined && { surveyScheduledAt: new Date(dto.surveyScheduledAt) }),
+        ...(dto.installScheduledAt !== undefined && { installScheduledAt: new Date(dto.installScheduledAt) }),
         ...(dto.expectedDeliveryAt !== undefined && {
           expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
         }),
@@ -4414,7 +4667,15 @@ export class ProjectsService {
   async updateSurveyorProjectDetails(id: string, dto: UpdateSurveyorProjectDetailsDto, surveyorId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id },
-      select: { id: true, status: true, assignedToId: true },
+      select: {
+        id: true,
+        status: true,
+        assignedToId: true,
+        createdAt: true,
+        surveyScheduledAt: true,
+        installScheduledAt: true,
+        expectedDeliveryAt: true,
+      },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     if (project.assignedToId !== surveyorId) {
@@ -4425,6 +4686,16 @@ export class ProjectsService {
     }
     if (dto.aluminumColor === undefined && dto.expectedDeliveryAt === undefined) {
       throw new BadRequestException('Cần truyền ít nhất một trường màu nhôm hoặc ngày giờ bàn giao.')
+    }
+
+    // Ngày bàn giao mới phải sau ngày hẹn thi công / hẹn đo đã đặt
+    if (dto.expectedDeliveryAt !== undefined) {
+      assertScheduleChain({
+        createdAt: project.createdAt,
+        surveyScheduledAt: project.surveyScheduledAt,
+        installScheduledAt: project.installScheduledAt,
+        expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
+      })
     }
 
     const activeSurveyTask = await this.prisma.task.findFirst({
@@ -4574,6 +4845,7 @@ export class ProjectsService {
             id: true,
             taskType: true,
             status: true,
+            plannedStartAt: true,
             dueAt: true,
             project: { select: { id: true, code: true, name: true } },
             door: { select: { id: true, code: true } },
@@ -4647,6 +4919,8 @@ export class ProjectsService {
         clientPhone: true,
         clientAddress: true,
         aluminumColor: true,
+        surveyScheduledAt: true,
+        installScheduledAt: true,
         expectedDeliveryAt: true,
         system: true,
         updatedAt: true,
@@ -4809,6 +5083,11 @@ export class ProjectsService {
           name: p.clientName,
           phone: p.clientPhone,
           address: p.clientAddress,
+        },
+        schedule: {
+          surveyScheduledAt: p.surveyScheduledAt,
+          installScheduledAt: p.installScheduledAt,
+          expectedDeliveryAt: p.expectedDeliveryAt,
         },
         assignedFabricator: p.assignedFabricator,
         assignedInstallers: p.assignedInstallers,

@@ -35,6 +35,13 @@ class AssignedTaskResponseDto {
   @ApiPropertyOptional({ example: '2026-11-01T10:00:00.000Z' })
   assignedAt?: Date
 
+  @ApiPropertyOptional({
+    example: '2026-11-01T10:00:00.000Z',
+    nullable: true,
+    description: 'Giờ bắt đầu dự kiến của task (null với task cũ chưa có lịch)',
+  })
+  plannedStartAt?: Date | null
+
   @ApiPropertyOptional({ example: '2026-11-02T10:00:00.000Z', nullable: true })
   dueAt?: Date | null
 
@@ -46,6 +53,12 @@ class AssignedTaskResponseDto {
 
   @ApiPropertyOptional({ example: false })
   isOverdue?: boolean
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'true = đã quá giờ bắt đầu dự kiến (plannedStartAt) mà thợ vẫn chưa bấm bắt đầu',
+  })
+  isLateStart?: boolean
 
   @ApiPropertyOptional({
     enum: FabricatorWorkStage,
@@ -98,7 +111,21 @@ export class ProjectResponseDto {
   @ApiPropertyOptional({ example: 'Đen nhám', nullable: true })
   aluminumColor?: string | null
 
-  @ApiPropertyOptional({ example: '2026-12-15T10:00:00.000Z', nullable: true })
+  @ApiPropertyOptional({
+    example: '2026-11-25T02:00:00.000Z',
+    nullable: true,
+    description: 'Ngày hẹn đo (ngày tạo <= hẹn đo < hẹn thi công < bàn giao)',
+  })
+  surveyScheduledAt?: Date | null
+
+  @ApiPropertyOptional({
+    example: '2026-12-05T01:00:00.000Z',
+    nullable: true,
+    description: 'Ngày hẹn thi công',
+  })
+  installScheduledAt?: Date | null
+
+  @ApiPropertyOptional({ example: '2026-12-15T10:00:00.000Z', nullable: true, description: 'Ngày bàn giao dự kiến' })
   expectedDeliveryAt?: Date | null
 
   @ApiProperty({ enum: ProjectStatus, example: ProjectStatus.SURVEYING })
