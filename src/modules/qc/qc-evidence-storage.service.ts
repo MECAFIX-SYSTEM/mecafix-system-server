@@ -13,7 +13,7 @@ export interface QcEvidenceFile {
   size: number
 }
 
-interface ImageFormat {
+export interface ImageFormat {
   contentType: string
   extension: string
 }
@@ -120,7 +120,7 @@ export class QcEvidenceStorageService {
   }
 }
 
-function detectImageFormat(buffer: Buffer): ImageFormat | undefined {
+export function detectImageFormat(buffer: Buffer): ImageFormat | undefined {
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return { contentType: 'image/jpeg', extension: 'jpg' }
   }
@@ -135,6 +135,6 @@ function detectImageFormat(buffer: Buffer): ImageFormat | undefined {
   }
 }
 
-function matchesMimeType(detectedType: string, declaredType: string): boolean {
+export function matchesMimeType(detectedType: string, declaredType: string): boolean {
   return declaredType === detectedType || (detectedType === 'image/jpeg' && declaredType === 'image/jpg')
 }

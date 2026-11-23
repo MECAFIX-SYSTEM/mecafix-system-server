@@ -185,12 +185,12 @@ model AluminumSystemCatalog {
 }
 
 model GlassTypeCatalog {
-  glassType     GlassType @id
-  name          String
-  pricePerM2    Decimal   @db.Decimal(12, 2)
-  isActive      Boolean   @default(true)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  glassType  GlassType @id
+  name       String
+  pricePerM2 Decimal   @db.Decimal(12, 2)
+  isActive   Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   @@index([isActive])
 }
@@ -269,6 +269,7 @@ model DoorVariantRule {
   id                       String   @id @default(uuid())
   variantKey               String   @unique
   name                     String
+  imageKey                 String?
   ruleDescription          String   @db.Text
   surveyorFormGuide        String   @default("") @db.Text
   requiresMullionDimension Boolean  @default(false)
