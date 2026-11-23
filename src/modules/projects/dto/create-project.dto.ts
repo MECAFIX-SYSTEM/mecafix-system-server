@@ -1,6 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
-import { AluminumSystem } from '@prisma/client'
-import { IsDateString, IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateBy } from 'class-validator'
+import { IsDateString, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateBy } from 'class-validator'
 
 const IsFutureDate = () =>
   ValidateBy({
@@ -59,13 +58,13 @@ export class CreateProjectDto {
   clientAddress: string
 
   @ApiPropertyOptional({
-    enum: AluminumSystem,
+    example: 'XINGFA_65',
     description:
       'Hệ nhôm gợi ý cho công trình. Hệ nhôm thực tế và công thức phải được chọn riêng ở từng bộ cửa khi khảo sát.',
   })
   @IsOptional()
-  @IsEnum(AluminumSystem)
-  system?: AluminumSystem
+  @IsString()
+  system?: string
 
   @ApiPropertyOptional({
     example: 'Đen nhám',

@@ -1,4 +1,4 @@
-import { DoorType, AluminumSystem } from '@prisma/client'
+import { DoorType } from '@prisma/client'
 
 export interface CalculationResult {
   glassWidthTheory: number
@@ -17,7 +17,7 @@ export interface CustomDeductions {
 export class DoorCalculationEngine {
   static calculate(
     doorType: DoorType,
-    _system: AluminumSystem,
+    _system: string,
     rawWidth: number,
     rawHeight: number,
     numPanels = 1,

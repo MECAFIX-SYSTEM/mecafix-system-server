@@ -1,12 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger'
 import { IsEnum, IsOptional, IsString } from 'class-validator'
-import { AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
+import { DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 
 export class FilterAluminumProfileDto {
-  @ApiPropertyOptional({ enum: AluminumSystem })
-  @IsEnum(AluminumSystem)
+  @ApiPropertyOptional({ example: 'XINGFA_65' })
+  @IsString()
   @IsOptional()
-  system?: AluminumSystem
+  system?: string
 
   @ApiPropertyOptional({ enum: DoorType })
   @IsEnum(DoorType)

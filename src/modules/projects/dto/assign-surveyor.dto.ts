@@ -2,7 +2,6 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 import {
   IsString,
   IsNotEmpty,
-  IsEnum,
   IsNumber,
   IsPositive,
   IsOptional,
@@ -12,7 +11,6 @@ import {
   IsDateString,
 } from 'class-validator'
 import { Type } from 'class-transformer'
-import { AluminumSystem, GlassType } from '@prisma/client'
 import { AssignmentDurationDto } from './assignment-duration.dto'
 
 export class PanelDeductionDto {
@@ -127,14 +125,13 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   clientAddress?: string
 
   @ApiPropertyOptional({
-    enum: AluminumSystem,
-    example: AluminumSystem.XINGFA_65,
+    example: 'XINGFA_65',
     description:
       'Hệ nhôm gợi ý cho project, tùy chọn. Hệ nhôm thực tế bắt buộc chọn riêng cho từng bộ cửa trong POST /doors/preset-doors/{projectId}.',
   })
   @IsOptional()
-  @IsEnum(AluminumSystem, { message: 'system không hợp lệ' })
-  system?: AluminumSystem
+  @IsString()
+  system?: string
 
   @ApiPropertyOptional({
     example: 'Xingfa 100 Biệt Thự',
@@ -145,14 +142,13 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   customSystemName?: string
 
   @ApiPropertyOptional({
-    enum: GlassType,
-    example: GlassType.TEMPERED_10MM,
+    example: 'TEMPERED_10MM',
     description:
       'Loại kính mặc định tương thích cho project. Loại kính thực tế có thể chọn riêng cho từng bộ cửa trong preset-doors.',
   })
-  @IsEnum(GlassType)
+  @IsString()
   @IsOptional()
-  glassType?: GlassType
+  glassType?: string
 
   @ApiPropertyOptional({
     example: 3200000,
