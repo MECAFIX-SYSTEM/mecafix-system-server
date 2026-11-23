@@ -1,22 +1,36 @@
-import { ApiProperty } from '@nestjs/swagger'
-import { ArrayMinSize, IsArray, IsNumber, IsString, Min } from 'class-validator'
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
+import { Transform, Type } from 'class-transformer'
+import { IsArray, IsNumber, IsOptional, IsString, Min } from 'class-validator'
+
+function parseEvidenceKeys(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try {
+    const parsed: unknown = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? (parsed as unknown[]) : [value]
+  } catch {
+    return [value]
+  }
+}
 
 export class ConfirmDepositDto {
   @ApiProperty({
     example: 25000000,
     description: 'Số tiền khách đã chuyển khoản cọc thực tế (VNĐ)',
   })
+  @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Số tiền cọc phải là số hợp lệ, tối đa 2 chữ số thập phân' })
   @Min(0.01, { message: 'Số tiền cọc phải lớn hơn 0' })
   depositPaid: number
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     type: [String],
     example: ['projects/project-uuid/qc/customer-confirmation/evidence.jpg'],
-    description: 'Danh sách object key ảnh xác nhận khách đã chốt, lấy từ API upload minh chứng.',
+    description:
+      'Key ảnh thợ đo đã upload trước đó; với multipart/form-data gửi giá trị JSON array. Ảnh chủ xưởng vừa chọn gửi qua files sẽ tự được thêm.',
   })
+  @Transform(({ value }: { value: unknown }) => parseEvidenceKeys(value))
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1, { message: 'Bắt buộc gửi ít nhất một ảnh xác nhận khách chốt làm.' })
   @IsString({ each: true })
-  evidenceKeys: string[]
+  evidenceKeys?: string[]
 }

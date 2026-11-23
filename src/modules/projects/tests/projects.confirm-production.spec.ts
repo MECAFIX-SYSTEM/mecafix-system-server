@@ -25,6 +25,13 @@ describe('ProjectsService customer production confirmation', () => {
   const evidenceStorage = {
     assertEvidenceKeys: jest.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
     createDownloadUrl: jest.fn<(...args: unknown[]) => Promise<string>>().mockResolvedValue('signed-url'),
+    upload: jest
+      .fn<(...args: unknown[]) => Promise<{ key: string; contentType: string; size: number }>>()
+      .mockResolvedValue({
+        key: 'projects/project-1/qc/customer-confirmation/owner-upload.jpg',
+        contentType: 'image/jpeg',
+        size: 100,
+      }),
   }
   const service = new ProjectsService(
     prisma as unknown as PrismaService,
@@ -45,6 +52,7 @@ describe('ProjectsService customer production confirmation', () => {
       productionConfirmedAt: new Date('2026-11-20T08:00:00Z'),
       productionConfirmedById: 'owner-1',
       customerConfirmationEvidenceKeys: ['projects/project-1/qc/customer-confirmation/1.jpg'],
+      customerConfirmationPendingEvidenceKeys: [],
     })
     tx.door.count.mockImplementation((args?: { where?: Record<string, unknown> }) =>
       Promise.resolve(args?.where?.surveyQcStatus ? 0 : 1),
@@ -80,6 +88,63 @@ describe('ProjectsService customer production confirmation', () => {
     expect(result).toEqual({ id: 'project-1', status: ProjectStatus.PRODUCTION_CONFIRMED })
   })
 
+  it('uploads owner files and combines their keys with preuploaded surveyor evidence', async () => {
+    const surveyorEvidenceKey = 'projects/project-1/qc/customer-confirmation/surveyor.jpg'
+    const ownerPhoto = { buffer: Buffer.from('image'), mimetype: 'image/jpeg', size: 5 }
+
+    await service.confirmProduction(
+      'project-1',
+      { depositPaid: 1_000_000, evidenceKeys: [surveyorEvidenceKey] },
+      'owner-1',
+      [ownerPhoto],
+    )
+
+    const expectedKeys = [surveyorEvidenceKey, 'projects/project-1/qc/customer-confirmation/owner-upload.jpg']
+    expect(evidenceStorage.upload).toHaveBeenCalledWith(
+      'project-1',
+      QcEvidenceCategory.CUSTOMER_CONFIRMATION,
+      ownerPhoto,
+      'owner-1',
+    )
+    expect(evidenceStorage.assertEvidenceKeys).toHaveBeenCalledWith(
+      'project-1',
+      QcEvidenceCategory.CUSTOMER_CONFIRMATION,
+      expectedKeys,
+    )
+    expect(tx.project.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ customerConfirmationEvidenceKeys: expectedKeys }),
+      }),
+    )
+  })
+
+  it('automatically includes pending uploaded photos and clears the pending list after confirmation', async () => {
+    const pendingKey = 'projects/project-1/qc/customer-confirmation/surveyor-pending.jpg'
+    prisma.project.findUnique.mockResolvedValueOnce({
+      id: 'project-1',
+      code: 'PRJ-001',
+      status: ProjectStatus.QUOTED,
+      totalQuoted: 5_000_000,
+      customerConfirmationPendingEvidenceKeys: [pendingKey],
+    })
+
+    await service.confirmProduction('project-1', { depositPaid: 1_000_000 }, 'owner-1')
+
+    expect(evidenceStorage.assertEvidenceKeys).toHaveBeenCalledWith(
+      'project-1',
+      QcEvidenceCategory.CUSTOMER_CONFIRMATION,
+      [pendingKey],
+    )
+    expect(tx.project.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          customerConfirmationEvidenceKeys: [pendingKey],
+          customerConfirmationPendingEvidenceKeys: [],
+        }),
+      }),
+    )
+  })
+
   it('rejects confirmation unless the project is quoted', async () => {
     prisma.project.findUnique.mockResolvedValueOnce({
       id: 'project-1',
@@ -99,6 +164,13 @@ describe('ProjectsService customer production confirmation', () => {
       service.confirmProduction('project-1', { depositPaid: 0, evidenceKeys: [] }, 'owner-1'),
     ).rejects.toBeInstanceOf(BadRequestException)
     expect(prisma.project.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('requires evidence either from prior uploads or files attached by the owner', async () => {
+    await expect(service.confirmProduction('project-1', { depositPaid: 100 }, 'owner-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    )
+    expect(tx.project.updateMany).not.toHaveBeenCalled()
   })
 
   it('returns customer confirmation details and expiring evidence URLs', async () => {
