@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer'
 import { ValidationError, validate } from 'class-validator'
-import { AluminumSystem, DoorType } from '@prisma/client'
+import { DoorType } from '@prisma/client'
 import { PresetDoorsDto } from '../dto/preset-doors.dto'
 
 describe('PresetDoorsDto', () => {
@@ -11,7 +11,8 @@ describe('PresetDoorsDto', () => {
         {
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
-          system: AluminumSystem.XINGFA_65,
+          system: 'CUSTOM_ALUMINUM_90',
+          glassType: 'LOW_E_GLASS_6MM',
           variantKey: 'DOOR_SPLIT',
           componentPanels: [
             { position: 'TOP', numPanels: '1' },
@@ -31,7 +32,7 @@ describe('PresetDoorsDto', () => {
         {
           code: 'D1',
           doorType: DoorType.CASEMENT_DOOR,
-          system: AluminumSystem.XINGFA_65,
+          system: 'XINGFA_65',
           variantKey: 'DOOR_SPLIT',
           componentPanels: [{ position: 'BOTTOM', numPanels: 3 }],
         },

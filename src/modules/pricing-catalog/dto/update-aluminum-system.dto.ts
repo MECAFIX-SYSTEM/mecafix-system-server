@@ -1,7 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger'
-import { GlassType } from '@prisma/client'
 import { Type } from 'class-transformer'
-import { IsBoolean, IsEnum, IsNumber, IsObject, IsOptional, IsPositive, IsString, MinLength } from 'class-validator'
+import { IsBoolean, IsNumber, IsObject, IsOptional, IsPositive, IsString, Matches, MinLength } from 'class-validator'
 
 export class UpdateAluminumSystemDto {
   @ApiPropertyOptional({ example: 'Xingfa 65 hệ tiêu chuẩn' })
@@ -10,10 +9,11 @@ export class UpdateAluminumSystemDto {
   @MinLength(1)
   name?: string
 
-  @ApiPropertyOptional({ enum: GlassType })
+  @ApiPropertyOptional({ example: 'TEMPERED_8MM' })
   @IsOptional()
-  @IsEnum(GlassType)
-  defaultGlassType?: GlassType
+  @IsString()
+  @Matches(/^[A-Z][A-Z0-9_]*$/)
+  defaultGlassType?: string
 
   @ApiPropertyOptional({ example: 1_750_000, description: 'Giá khung nhôm tham khảo theo m² phủ bì' })
   @IsOptional()

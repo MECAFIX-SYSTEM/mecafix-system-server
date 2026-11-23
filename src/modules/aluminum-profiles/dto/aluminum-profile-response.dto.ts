@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger'
-import { AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
+import { DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 
 /**
  * 1 loại cây nhôm (bảng ProfileProductionRule).
@@ -16,12 +16,10 @@ export class AluminumProfileResponseDto {
   profileName: string
 
   @ApiProperty({
-    enum: AluminumSystem,
-    enumName: 'AluminumSystem',
-    example: AluminumSystem.XINGFA_65,
-    description: 'Hệ nhôm: XINGFA_65 hoặc OTHER_SYSTEM',
+    example: 'XINGFA_65',
+    description: 'Mã hệ nhôm trong catalog.',
   })
-  system: AluminumSystem
+  system: string
 
   @ApiProperty({
     type: String,

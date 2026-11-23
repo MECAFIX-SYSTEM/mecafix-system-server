@@ -26,7 +26,6 @@ import {
   DiscountType,
   DoorType,
   GlassOrderStatus,
-  GlassType,
   Prisma,
   ProjectStatus,
   QcItemStatus,
@@ -1060,7 +1059,7 @@ export class ProjectsService {
 
     // Project-level system is only a legacy/default hint; each actual Door has its own system.
     let finalSystemName: string | undefined
-    let finalGlassType: GlassType | undefined
+    let finalGlassType: string | undefined
     let finalUnitPrice: number | undefined
     let finalConfig: Prisma.InputJsonValue | undefined
 
