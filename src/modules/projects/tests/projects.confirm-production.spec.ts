@@ -53,6 +53,7 @@ describe('ProjectsService customer production confirmation', () => {
       productionConfirmedById: 'owner-1',
       customerConfirmationEvidenceKeys: ['projects/project-1/qc/customer-confirmation/1.jpg'],
       customerConfirmationPendingEvidenceKeys: [],
+      customerConfirmationPendingDepositPaid: null,
     })
     tx.door.count.mockImplementation((args?: { where?: Record<string, unknown> }) =>
       Promise.resolve(args?.where?.surveyQcStatus ? 0 : 1),
@@ -88,18 +89,15 @@ describe('ProjectsService customer production confirmation', () => {
     expect(result).toEqual({ id: 'project-1', status: ProjectStatus.PRODUCTION_CONFIRMED })
   })
 
-  it('uploads owner files and combines their keys with preuploaded surveyor evidence', async () => {
-    const surveyorEvidenceKey = 'projects/project-1/qc/customer-confirmation/surveyor.jpg'
+  it('uploads owner files and combines their keys with preuploaded QC evidence', async () => {
+    const qcEvidenceKey = 'projects/project-1/qc/customer-confirmation/qc.jpg'
     const ownerPhoto = { buffer: Buffer.from('image'), mimetype: 'image/jpeg', size: 5 }
 
-    await service.confirmProduction(
-      'project-1',
-      { depositPaid: 1_000_000, evidenceKeys: [surveyorEvidenceKey] },
-      'owner-1',
-      [ownerPhoto],
-    )
+    await service.confirmProduction('project-1', { depositPaid: 1_000_000, evidenceKeys: [qcEvidenceKey] }, 'owner-1', [
+      ownerPhoto,
+    ])
 
-    const expectedKeys = [surveyorEvidenceKey, 'projects/project-1/qc/customer-confirmation/owner-upload.jpg']
+    const expectedKeys = [qcEvidenceKey, 'projects/project-1/qc/customer-confirmation/owner-upload.jpg']
     expect(evidenceStorage.upload).toHaveBeenCalledWith(
       'project-1',
       QcEvidenceCategory.CUSTOMER_CONFIRMATION,
@@ -118,17 +116,18 @@ describe('ProjectsService customer production confirmation', () => {
     )
   })
 
-  it('automatically includes pending uploaded photos and clears the pending list after confirmation', async () => {
-    const pendingKey = 'projects/project-1/qc/customer-confirmation/surveyor-pending.jpg'
+  it('uses the pending QC deposit and evidence when the owner confirms, then clears both', async () => {
+    const pendingKey = 'projects/project-1/qc/customer-confirmation/qc-pending.jpg'
     prisma.project.findUnique.mockResolvedValueOnce({
       id: 'project-1',
       code: 'PRJ-001',
       status: ProjectStatus.QUOTED,
       totalQuoted: 5_000_000,
       customerConfirmationPendingEvidenceKeys: [pendingKey],
+      customerConfirmationPendingDepositPaid: 1_000_000,
     })
 
-    await service.confirmProduction('project-1', { depositPaid: 1_000_000 }, 'owner-1')
+    await service.confirmProduction('project-1', {}, 'owner-1')
 
     expect(evidenceStorage.assertEvidenceKeys).toHaveBeenCalledWith(
       'project-1',
@@ -140,6 +139,7 @@ describe('ProjectsService customer production confirmation', () => {
         data: expect.objectContaining({
           customerConfirmationEvidenceKeys: [pendingKey],
           customerConfirmationPendingEvidenceKeys: [],
+          customerConfirmationPendingDepositPaid: null,
         }),
       }),
     )
@@ -174,6 +174,22 @@ describe('ProjectsService customer production confirmation', () => {
   })
 
   it('returns customer confirmation details and expiring evidence URLs', async () => {
+    prisma.project.findUnique.mockResolvedValueOnce({
+      id: 'project-1',
+      code: 'PRJ-001',
+      name: 'Project',
+      status: ProjectStatus.QUOTED,
+      clientName: 'Customer',
+      clientPhone: '0900000000',
+      clientAddress: 'Address',
+      totalQuoted: 5_000_000,
+      depositPaid: 1_000_000,
+      customerConfirmationPendingDepositPaid: 750_000,
+      productionConfirmedAt: new Date('2026-11-20T08:00:00Z'),
+      productionConfirmedById: 'owner-1',
+      customerConfirmationEvidenceKeys: ['projects/project-1/qc/customer-confirmation/1.jpg'],
+      customerConfirmationPendingEvidenceKeys: [],
+    })
     const result = await service.getCustomerConfirmation('project-1')
 
     expect(evidenceStorage.createDownloadUrl).toHaveBeenCalledWith(
@@ -184,6 +200,7 @@ describe('ProjectsService customer production confirmation', () => {
       expect.objectContaining({
         customer: { name: 'Customer', phone: '0900000000', address: 'Address' },
         depositPaid: 1_000_000,
+        pendingDepositPaid: 750_000,
         evidence: [
           {
             key: 'projects/project-1/qc/customer-confirmation/1.jpg',
