@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common'
 import {
@@ -21,7 +22,8 @@ import {
   ApiParam,
   ApiConsumes,
 } from '@nestjs/swagger'
-import { FileInterceptor } from '@nestjs/platform-express'
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express'
+import { memoryStorage } from 'multer'
 import { ProjectsService } from './projects.service'
 import { CreateProjectDto } from './dto/create-project.dto'
 import { UpdateProjectDto } from './dto/update-project.dto'
@@ -930,18 +932,43 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
 
   @Post(':id/confirm-production')
   @Roles(UserRole.SHOP_OWNER)
+  @UseInterceptors(
+    FilesInterceptor('files', 10, {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024, files: 10 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Ghi nhận tiền cọc và xác nhận khách đã chốt làm',
     description:
-      'Chỉ khi project ở QUOTED, mọi bộ cửa đã được QC số đo duyệt, có tiền cọc lớn hơn 0 và ít nhất một ảnh xác nhận đã upload, project mới chuyển sang PRODUCTION_CONFIRMED. Upload ảnh trước qua POST /projects/{id}/customer-confirmation/evidence.',
+      'Đây là bước chốt cuối chỉ dành cho chủ xưởng. Gửi tiền cọc và ảnh chủ xưởng chọn trực tiếp qua multipart field files (tối đa 10 ảnh, mỗi ảnh tối đa 10MB). Backend tự lấy các ảnh chờ đã được chủ xưởng hoặc thợ đo upload trước đó; frontend có thể hiển thị chúng từ GET /projects/{id}/customer-confirmation.pendingEvidence. Project chỉ chuyển sang PRODUCTION_CONFIRMED khi đang QUOTED, mọi cửa đã được QC số đo duyệt và có ít nhất một ảnh.',
   })
-  @ApiBody({ type: ConfirmDepositDto })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['depositPaid'],
+      properties: {
+        depositPaid: { type: 'number', example: 25000000 },
+        evidenceKeys: {
+          type: 'string',
+          description: 'Không bắt buộc; JSON array các key ảnh cũ do frontend gửi nếu cần.',
+        },
+        files: { type: 'array', items: { type: 'string', format: 'binary' } },
+      },
+    },
+  })
   @ApiResponse({
     status: 201,
     description: 'Đã ghi nhận tiền cọc/minh chứng và chuyển project sang PRODUCTION_CONFIRMED.',
   })
-  async confirmProduction(@Param('id') id: string, @Body() dto: ConfirmDepositDto, @CurrentUser() user: User) {
-    return this.projectsService.confirmProduction(id, dto, user.id)
+  async confirmProduction(
+    @Param('id') id: string,
+    @Body() dto: ConfirmDepositDto,
+    @UploadedFiles() files: QcEvidenceFile[] | undefined,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.confirmProduction(id, dto, user.id, files)
   }
 
   @Get(':id/customer-confirmation')
@@ -949,7 +976,7 @@ Có thể truyền \`totalPrice\` hoặc \`totalQuoted\`.
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem thông tin khách hàng, tiền cọc và ảnh xác nhận chốt làm',
     description:
-      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, thời điểm/người xác nhận và URL ảnh có thời hạn 5 phút.',
+      'Trả thông tin khách hàng, tổng báo giá, tiền cọc, ảnh đã chốt và pendingEvidence (ảnh chủ xưởng/thợ đo đã upload nhưng chưa chốt), mỗi ảnh có URL xem thời hạn 5 phút.',
   })
   @ApiResponse({ status: 200, description: 'Chi tiết xác nhận chốt làm và các URL ảnh minh chứng.' })
   async getCustomerConfirmation(@Param('id') id: string) {
