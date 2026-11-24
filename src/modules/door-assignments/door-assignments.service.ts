@@ -34,6 +34,13 @@ import {
   taskStart,
 } from './door-assignment-schedule.util'
 
+import {
+  compareSiteTasks,
+  computeSiteProgress,
+  readNearPercent,
+  sitePriorityRank,
+} from '../productionAssignment/site-progress.util'
+
 export type { AssignKind }
 
 const INSTALLER_ROLE = UserRole.ON_SITE_INSTALLER
@@ -731,11 +738,80 @@ export class DoorAssignmentsService {
             handoverQcStatus: true,
           },
         },
-        project: { select: { id: true, code: true, name: true, status: true, clientAddress: true } },
+        project: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            status: true,
+            clientAddress: true,
+            isUrgent: true,
+            installScheduledAt: true,
+            expectedDeliveryAt: true,
+            autoAssignmentConfigSnapshot: true,
+          },
+        },
       },
     })
     const now = new Date()
-    return tasks.map((t) => ({ ...t, isOverdue: isTaskOverdue(t, now), isLateStart: isTaskLateStart(t, now) }))
+
+    // Tiến độ thi công theo dự án: tổng số bộ cửa và số bộ thợ đã báo xong (task thi công DONE)
+    const projectIds = [...new Set(tasks.map((t) => t.projectId))]
+    const doorTotals = projectIds.length
+      ? await this.prisma.door.groupBy({
+          by: ['projectId'],
+          where: { projectId: { in: projectIds } },
+          _count: { _all: true },
+        })
+      : []
+    const siteDone = projectIds.length
+      ? await this.prisma.task.groupBy({
+          by: ['projectId'],
+          where: {
+            projectId: { in: projectIds },
+            taskType: TaskType.ON_SITE_INSTALLATION,
+            status: TaskStatus.DONE,
+            doorId: { not: null },
+          },
+          _count: { _all: true },
+        })
+      : []
+    const totalByProject = new Map(doorTotals.map((r) => [r.projectId, r._count._all]))
+    const doneByProject = new Map(siteDone.map((r) => [r.projectId, r._count._all]))
+
+    const rows = tasks.map((t) => {
+      const { autoAssignmentConfigSnapshot, installScheduledAt, expectedDeliveryAt, isUrgent, ...projectInfo } =
+        t.project
+      const isSite = t.taskType === TaskType.ON_SITE_INSTALLATION
+      const siteProgress = isSite
+        ? computeSiteProgress({
+            now,
+            installAt: installScheduledAt,
+            handoverAt: expectedDeliveryAt,
+            totalDoors: totalByProject.get(t.projectId) ?? 0,
+            doneDoors: doneByProject.get(t.projectId) ?? 0,
+            nearPercent: readNearPercent(autoAssignmentConfigSnapshot),
+          })
+        : null
+      const progressLevel = siteProgress?.level ?? 'NORMAL'
+      return {
+        ...t,
+        project: { ...projectInfo, isUrgent, installScheduledAt, expectedDeliveryAt },
+        isOverdue: isTaskOverdue(t, now),
+        isLateStart: isTaskLateStart(t, now),
+        siteProgress,
+        progressLevel,
+        priorityRank: sitePriorityRank({ status: t.status, isUrgent, progressLevel }),
+      }
+    })
+
+    // Khẩn cấp / đang làm dở > Đơn gấp > Sắp tới hạn > giờ hẹn gần nhất > đã xong
+    return rows.sort((a, b) =>
+      compareSiteTasks(
+        { rank: a.priorityRank, plannedStartAt: a.plannedStartAt, dueAt: a.dueAt },
+        { rank: b.priorityRank, plannedStartAt: b.plannedStartAt, dueAt: b.dueAt },
+      ),
+    )
   }
 
   // ---------------------------------------------------------------------------

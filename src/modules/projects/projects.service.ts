@@ -1080,7 +1080,7 @@ export class ProjectsService {
         startedAt: true,
         plannedStartAt: true,
         progressImages: true,
-        project: { select: { id: true, status: true, surveyScheduledAt: true } },
+        project: { select: { id: true, code: true, status: true, surveyScheduledAt: true, installScheduledAt: true } },
       },
     })
     if (!task) throw new NotFoundException('Không tìm thấy task')
@@ -1099,7 +1099,10 @@ export class ProjectsService {
     const gateTask = {
       status: task.status,
       plannedStartAt:
-        task.plannedStartAt ?? (task.taskType === TaskType.SURVEY ? task.project.surveyScheduledAt : null),
+        task.taskType === TaskType.ON_SITE_INSTALLATION
+          ? // Thi công: khóa theo NGÀY HẸN THI CÔNG của dự án (00:00 giờ VN), không theo giờ từng bộ cửa
+            (task.project.installScheduledAt ?? task.plannedStartAt)
+          : (task.plannedStartAt ?? (task.taskType === TaskType.SURVEY ? task.project.surveyScheduledAt : null)),
     }
     const gate = getStartGate(gateTask)
     if (gate.isBeforeStartDay && gateTask.plannedStartAt) {
