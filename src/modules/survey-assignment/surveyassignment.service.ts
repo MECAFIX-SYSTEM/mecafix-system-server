@@ -32,6 +32,8 @@ const SUGGEST_LOOKAHEAD_DAYS = 14
 const MAX_SUGGEST_ITERATIONS = 20
 /** Sai lệch đồng hồ cho phép khi so "giờ đo không được ở quá khứ" */
 const START_TOLERANCE_MS = 60_000
+/** Action audit log ghi lại mỗi lần tự động phân công (có metaData.lockMinutes) */
+const AUTO_ASSIGN_AUDIT_ACTION = 'AUTO_ASSIGN_SURVEYOR'
 
 const isSerializationFailure = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034'
@@ -52,8 +54,7 @@ interface Interval {
 const slotOverlaps = (t: number, lockMs: number, iv: Interval) => t < iv.end && iv.start < t + lockMs
 
 /**
- * Tìm thợ rảnh tại giờ requestedAt, dựa trên KHOẢNG giữ lịch (start -> max(dueAt, start + lock)).
- * Nhờ vậy việc giao tay có thời hạn dài (vd 24h) cũng chặn được ca đo trong khoảng đó.
+ * Tìm thợ rảnh tại giờ requestedAt, dựa trên KHOẢNG giữ lịch.
  * Nếu tất cả đều kín: gợi ý mốc trống gần nhất (lặp tới khi thật sự có thợ rảnh).
  */
 function findFreeSurveyors(requestedAt: Date, intervals: Map<string, Interval[]>, lockMs: number) {
@@ -156,6 +157,35 @@ export class SurveyAssignmentService {
     return []
   }
 
+  /**
+   * Với mỗi dự án, lấy lockMinutes của lần TỰ ĐỘNG phân công gần nhất (từ audit log).
+   * Dùng để nhận ra task khảo sát do hệ thống tự xếp (dueAt = giờ đo + lock cũ),
+   * từ đó tính lại khoảng khóa theo cấu hình HIỆN TẠI thay vì dueAt cũ trong DB.
+   */
+  private async getAutoLockMinutesByProject(db: Db, projectIds: string[]) {
+    const result = new Map<string, number>()
+    if (projectIds.length === 0) return result
+
+    const logs = await db.auditLog.findMany({
+      where: {
+        action: AUTO_ASSIGN_AUDIT_ACTION,
+        targetEntity: 'Project',
+        targetId: { in: projectIds },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { targetId: true, metaData: true },
+    })
+    for (const log of logs) {
+      if (result.has(log.targetId)) continue // log mới nhất đã được xử lý trước
+      const meta = log.metaData
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        const value = (meta as Record<string, unknown>).lockMinutes
+        if (typeof value === 'number' && Number.isFinite(value)) result.set(log.targetId, value)
+      }
+    }
+    return result
+  }
+
   // ---------------------------------------------------------------------------
   // LẬP KẾ HOẠCH CHO 1 CA ĐO (không ghi DB)
   // ---------------------------------------------------------------------------
@@ -200,13 +230,37 @@ export class SurveyAssignmentService {
         OR: [{ plannedStartAt: { gte: new Date(surveyAt.getTime() - lockMs) } }, { dueAt: { gt: surveyAt } }],
         ...(opts.excludeProjectId && { projectId: { not: opts.excludeProjectId } }),
       },
-      select: { assignedToId: true, plannedStartAt: true, dueAt: true },
+      select: {
+        projectId: true,
+        assignedToId: true,
+        status: true,
+        startedAt: true,
+        plannedStartAt: true,
+        dueAt: true,
+      },
     })
+
+    // Nhận diện ca tự động (dueAt = giờ đo + lock lúc đó) để áp cấu hình mới cho ca chưa bắt đầu
+    const autoLockByProject = await this.getAutoLockMinutesByProject(db, [
+      ...new Set(busyTasks.map((t) => t.projectId)),
+    ])
+
     const intervals = new Map<string, Interval[]>(surveyorIds.map((id) => [id, []]))
     for (const t of busyTasks) {
       if (!t.plannedStartAt) continue
       const start = t.plannedStartAt.getTime()
-      const end = Math.max(t.dueAt?.getTime() ?? 0, start + lockMs)
+      const dueMs = t.dueAt?.getTime() ?? 0
+
+      const autoLockMinutes = autoLockByProject.get(t.projectId)
+      const isAutoSlotNotStarted =
+        t.status === TaskStatus.TODO &&
+        t.startedAt === null &&
+        autoLockMinutes !== undefined &&
+        dueMs - start === autoLockMinutes * MINUTE_MS
+
+      // Ca tự động chưa bắt đầu: khóa đúng theo cấu hình HIỆN TẠI.
+      // Ca giao tay (thời hạn dài) hoặc ca đã bắt đầu: giữ dueAt như cũ.
+      const end = isAutoSlotNotStarted ? start + lockMs : Math.max(dueMs, start + lockMs)
       intervals.get(t.assignedToId)?.push({ start, end })
     }
 
@@ -435,7 +489,7 @@ export class SurveyAssignmentService {
           await tx.auditLog.create({
             data: {
               userId: actorId,
-              action: 'AUTO_ASSIGN_SURVEYOR',
+              action: AUTO_ASSIGN_AUDIT_ACTION,
               targetEntity: 'Project',
               targetId: projectId,
               metaData: {
