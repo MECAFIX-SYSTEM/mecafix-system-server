@@ -16,6 +16,7 @@ describe('ProjectsService task reassignment', () => {
     updateMany: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     findUniqueOrThrow: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue([]),
   }
   const auditLog = { create: jest.fn<(...args: unknown[]) => Promise<unknown>>() }
   const tx = { project, door, user, task, auditLog }
