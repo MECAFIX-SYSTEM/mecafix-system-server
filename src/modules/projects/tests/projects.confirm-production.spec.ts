@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
 import { BadRequestException } from '@nestjs/common'
 import { ProjectStatus } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
@@ -19,6 +20,7 @@ describe('ProjectsService customer production confirmation', () => {
     auditLog: { create: mockAsync() },
   }
   const prisma = {
+    door: tx.door,
     project: { findUnique: mockAsync() },
     $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   }
@@ -33,9 +35,23 @@ describe('ProjectsService customer production confirmation', () => {
         size: 100,
       }),
   }
+  const cutListService = {
+    saveProductionCutList: jest.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+  }
+  const productionAssignment = {
+    buildConfirmationData: jest.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue({
+      projectData: {},
+      evaluation: { isUrgent: false },
+    }),
+    runSafely: jest.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue({ success: true }),
+  }
   const service = new ProjectsService(
     prisma as unknown as PrismaService,
     evidenceStorage as unknown as QcEvidenceStorageService,
+    undefined,
+    undefined,
+    cutListService as any,
+    productionAssignment as any,
   )
 
   beforeEach(() => {
@@ -54,12 +70,13 @@ describe('ProjectsService customer production confirmation', () => {
       customerConfirmationEvidenceKeys: ['projects/project-1/qc/customer-confirmation/1.jpg'],
       customerConfirmationPendingEvidenceKeys: [],
       customerConfirmationPendingDepositPaid: null,
+      expectedDeliveryAt: new Date('2026-12-01T08:00:00Z'),
     })
     tx.door.count.mockImplementation((args?: { where?: Record<string, unknown> }) =>
       Promise.resolve(args?.where?.surveyQcStatus ? 0 : 1),
     )
     tx.project.updateMany.mockResolvedValue({ count: 1 })
-    tx.project.findUniqueOrThrow.mockResolvedValue({ id: 'project-1', status: ProjectStatus.PRODUCTION_CONFIRMED })
+    tx.project.findUniqueOrThrow.mockResolvedValue({ id: 'project-1', status: ProjectStatus.MANUFACTURING })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
   })
 
@@ -78,15 +95,15 @@ describe('ProjectsService customer production confirmation', () => {
     )
     expect(tx.project.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'project-1', status: ProjectStatus.QUOTED },
+        where: expect.objectContaining({ id: 'project-1', status: ProjectStatus.QUOTED }),
         data: expect.objectContaining({
-          status: ProjectStatus.PRODUCTION_CONFIRMED,
+          status: ProjectStatus.MANUFACTURING,
           depositPaid: expect.anything(),
           customerConfirmationEvidenceKeys: dto.evidenceKeys,
         }),
       }),
     )
-    expect(result).toEqual({ id: 'project-1', status: ProjectStatus.PRODUCTION_CONFIRMED })
+    expect(result).toEqual(expect.objectContaining({ id: 'project-1', status: ProjectStatus.MANUFACTURING }))
   })
 
   it('uploads owner files and combines their keys with preuploaded QC evidence', async () => {
@@ -123,6 +140,7 @@ describe('ProjectsService customer production confirmation', () => {
       code: 'PRJ-001',
       status: ProjectStatus.QUOTED,
       totalQuoted: 5_000_000,
+      expectedDeliveryAt: new Date('2026-12-01T08:00:00Z'),
       customerConfirmationPendingEvidenceKeys: [pendingKey],
       customerConfirmationPendingDepositPaid: 1_000_000,
     })

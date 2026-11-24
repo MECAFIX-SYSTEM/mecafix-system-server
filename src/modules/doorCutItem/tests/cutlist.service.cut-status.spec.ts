@@ -21,6 +21,8 @@ describe('CutListService cut item workflow', () => {
     task: { findFirst: mockAsync(), count: mockAsync() },
     qcTicket: { findMany: mockAsync() },
     auditLog: { create: mockAsync() },
+    cutListPlan: { findMany: mockAsync() },
+    projectProfileTrim: { findMany: mockAsync() },
   }
   const prisma = {
     ...tx,
@@ -31,13 +33,15 @@ describe('CutListService cut item workflow', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    tx.cutListPlan.findMany.mockResolvedValue([])
+    tx.projectProfileTrim.findMany.mockResolvedValue([])
   })
 
   it('marks a cut item complete only for the assigned fabricator', async () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      status: ProjectStatus.MANUFACTURING,
       assignedFabricatorId: 'fabricator-1',
     })
     tx.task.findFirst.mockResolvedValue({ id: 'task-1' })
@@ -78,7 +82,7 @@ describe('CutListService cut item workflow', () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      status: ProjectStatus.MANUFACTURING,
       assignedFabricatorId: 'another-fabricator',
     })
 
@@ -152,7 +156,7 @@ describe('CutListService cut item workflow', () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      status: ProjectStatus.MANUFACTURING,
       assignedFabricatorId: 'fabricator-1',
     })
     tx.doorCutItem.findMany.mockResolvedValue([

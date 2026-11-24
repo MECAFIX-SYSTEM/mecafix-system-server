@@ -30,12 +30,12 @@ describe('ProjectsService task reassignment', () => {
     project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.QUOTED,
+      status: ProjectStatus.MANUFACTURING,
     })
     project.update.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.QUOTED,
+      status: ProjectStatus.MANUFACTURING,
     })
     door.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
     user.findFirst.mockResolvedValue({

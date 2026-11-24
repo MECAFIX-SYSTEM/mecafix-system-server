@@ -285,7 +285,7 @@ describe('ProjectsService - Discount & Promotion Management', () => {
           code: 'PRJ-2026-001',
           name: 'Dự án 1',
           clientName: 'Khách A',
-          status: ProjectStatus.PRODUCTION_CONFIRMED,
+          status: ProjectStatus.MANUFACTURING,
           subtotalQuoted: 100000000,
           discountType: DiscountType.PERCENTAGE,
           discountValue: 10,
