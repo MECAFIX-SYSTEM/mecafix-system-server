@@ -682,6 +682,14 @@ export class ProjectsService {
           })
         }
 
+        const depositPaid = Number(project.depositPaid) || 0
+        const pendingDepositPaid =
+          project.customerConfirmationPendingDepositPaid != null
+            ? Number(project.customerConfirmationPendingDepositPaid)
+            : null
+        const effectiveDeposit = depositPaid > 0 ? depositPaid : (pendingDepositPaid ?? 0)
+        const remainingAmount = Math.max(0, totalQuoted - effectiveDeposit)
+
         // projectData đã gồm surveyScheduledAt, installScheduledAt, expectedDeliveryAt
         return {
           ...projectData,
@@ -697,6 +705,10 @@ export class ProjectsService {
           discountAppliedAt: project.discountAppliedAt,
           discountAppliedById: project.discountAppliedById,
           totalQuoted,
+          totalProjectPrice: totalQuoted,
+          depositPaid,
+          pendingDepositPaid,
+          remainingAmount,
         }
       }),
     )
@@ -1058,6 +1070,8 @@ export class ProjectsService {
         discountNote: true,
         discountAppliedAt: true,
         discountAppliedById: true,
+        depositPaid: true,
+        customerConfirmationPendingDepositPaid: true,
         assignedTo: {
           select: {
             id: true,
@@ -1136,6 +1150,14 @@ export class ProjectsService {
     } else {
       effectiveTotalQuoted = effectiveTotalQuoted > 0 ? effectiveTotalQuoted : trueSubtotal
     }
+
+    const depositPaid = Number(project.depositPaid) || 0
+    const pendingDepositPaid =
+      project.customerConfirmationPendingDepositPaid != null
+        ? Number(project.customerConfirmationPendingDepositPaid)
+        : null
+    const effectiveDeposit = depositPaid > 0 ? depositPaid : (pendingDepositPaid ?? 0)
+    const remainingAmount = Math.max(0, effectiveTotalQuoted - effectiveDeposit)
 
     if (
       (project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED) &&
@@ -1255,6 +1277,9 @@ export class ProjectsService {
       discountAppliedById: project.discountAppliedById,
       totalQuoted: effectiveTotalQuoted,
       totalProjectPrice: effectiveTotalQuoted,
+      depositPaid,
+      pendingDepositPaid,
+      remainingAmount,
     }
   }
 
@@ -1878,6 +1903,8 @@ export class ProjectsService {
           discountNote: true,
           discountAppliedAt: true,
           totalQuoted: true,
+          depositPaid: true,
+          customerConfirmationPendingDepositPaid: true,
         },
       })
 
@@ -1908,6 +1935,19 @@ export class ProjectsService {
           subtotalQuoted: Number(updatedProject.subtotalQuoted),
           discountAmount: Number(updatedProject.discountAmount),
           totalQuoted: Number(updatedProject.totalQuoted),
+          totalProjectPrice: Number(updatedProject.totalQuoted),
+          depositPaid: Number(updatedProject.depositPaid) || 0,
+          pendingDepositPaid:
+            updatedProject.customerConfirmationPendingDepositPaid != null
+              ? Number(updatedProject.customerConfirmationPendingDepositPaid)
+              : null,
+          remainingAmount: Math.max(
+            0,
+            Number(updatedProject.totalQuoted) -
+              (Number(updatedProject.depositPaid) > 0
+                ? Number(updatedProject.depositPaid)
+                : Number(updatedProject.customerConfirmationPendingDepositPaid) || 0),
+          ),
         },
       }
     })
@@ -2051,6 +2091,19 @@ export class ProjectsService {
           discountNote: updated.discountNote,
           discountAppliedAt: updated.discountAppliedAt,
           totalQuoted: Number(updated.totalQuoted),
+          totalProjectPrice: Number(updated.totalQuoted),
+          depositPaid: Number(updated.depositPaid) || 0,
+          pendingDepositPaid:
+            updated.customerConfirmationPendingDepositPaid != null
+              ? Number(updated.customerConfirmationPendingDepositPaid)
+              : null,
+          remainingAmount: Math.max(
+            0,
+            Number(updated.totalQuoted) -
+              (Number(updated.depositPaid) > 0
+                ? Number(updated.depositPaid)
+                : Number(updated.customerConfirmationPendingDepositPaid) || 0),
+          ),
           unitPricePerM2: Number(updated.unitPricePerM2),
           totalAreaM2: Number(updated.totalAreaM2),
         },
@@ -2148,6 +2201,19 @@ export class ProjectsService {
           subtotalQuoted: Number(updated.subtotalQuoted),
           discountAmount: 0,
           totalQuoted: Number(updated.totalQuoted),
+          totalProjectPrice: Number(updated.totalQuoted),
+          depositPaid: Number(updated.depositPaid) || 0,
+          pendingDepositPaid:
+            updated.customerConfirmationPendingDepositPaid != null
+              ? Number(updated.customerConfirmationPendingDepositPaid)
+              : null,
+          remainingAmount: Math.max(
+            0,
+            Number(updated.totalQuoted) -
+              (Number(updated.depositPaid) > 0
+                ? Number(updated.depositPaid)
+                : Number(updated.customerConfirmationPendingDepositPaid) || 0),
+          ),
           unitPricePerM2: Number(updated.unitPricePerM2),
         },
       }
@@ -4545,6 +4611,10 @@ export class ProjectsService {
       discountValue: project.discountValue,
       discountAmount: project.discountAmount,
       totalQuoted: project.totalQuoted,
+      totalProjectPrice: project.totalQuoted,
+      depositPaid: project.depositPaid,
+      pendingDepositPaid: project.pendingDepositPaid,
+      remainingAmount: project.remainingAmount,
     }
   }
 

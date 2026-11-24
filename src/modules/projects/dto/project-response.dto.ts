@@ -168,6 +168,25 @@ export class ProjectResponseDto {
   })
   totalQuoted?: number
 
+  @ApiPropertyOptional({ example: 100937500, description: 'Alias của totalQuoted phục vụ frontend' })
+  totalProjectPrice?: number
+
+  @ApiPropertyOptional({ example: 25000000, description: 'Số tiền khách đã đặt cọc cho công trình (VNĐ)' })
+  depositPaid?: number
+
+  @ApiPropertyOptional({
+    example: 25000000,
+    nullable: true,
+    description: 'Số tiền cọc do QC tải lên đang chờ chủ xưởng duyệt (VNĐ)',
+  })
+  pendingDepositPaid?: number | null
+
+  @ApiPropertyOptional({
+    example: 75937500,
+    description: 'Số tiền sau cùng còn lại khách phải thanh toán (Tổng tiền các bộ cửa trừ khuyến mãi trừ tiền cọc)',
+  })
+  remainingAmount?: number
+
   @ApiPropertyOptional({
     example: 'Đã kiểm tra kích thước lọt lòng',
     description: 'Ghi chú kỹ thuật khi phê duyệt sản xuất',

@@ -12,6 +12,7 @@ describe('ProjectsService additional door survey', () => {
   }
   const task = {
     create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    findMany: jest.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue([]),
   }
   const auditLog = {
     create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
