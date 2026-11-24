@@ -1,5 +1,6 @@
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
 import { ProjectStatus, QcItemStatus, TaskStatus, TaskType } from '@prisma/client'
-import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { DoorAssignmentsService } from '../door-assignments.service'
 
@@ -27,10 +28,15 @@ describe('DoorAssignmentsService reassignment', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-02T10:00:00.000Z'))
     project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
       status: ProjectStatus.INSTALLING,
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      surveyScheduledAt: new Date('2026-11-01T02:00:00Z'),
+      installScheduledAt: new Date('2026-11-02T08:00:00Z'),
+      expectedDeliveryAt: new Date('2026-11-05T18:00:00Z'),
     })
     project.update.mockResolvedValue({})
     door.findMany.mockResolvedValue([
@@ -42,7 +48,7 @@ describe('DoorAssignmentsService reassignment', () => {
       },
     ])
     user.findMany.mockResolvedValue([{ id: 'installer-new', fullName: 'Thợ mới' }])
-    task.findFirst.mockResolvedValue({
+    const existingTask = {
       id: 'task-1',
       projectId: 'project-1',
       doorId: 'door-1',
@@ -54,7 +60,8 @@ describe('DoorAssignmentsService reassignment', () => {
       dueAt: new Date('2026-11-01T12:00:00Z'),
       reworkCount: 1,
       reworkReason: 'Cần chỉnh lại khung',
-    })
+    }
+    task.findFirst.mockResolvedValue(existingTask)
     task.updateMany.mockResolvedValue({ count: 1 })
     task.findUniqueOrThrow.mockResolvedValue({
       id: 'task-1',
@@ -63,9 +70,18 @@ describe('DoorAssignmentsService reassignment', () => {
       reworkCount: 1,
       reworkReason: 'Cần chỉnh lại khung',
     })
-    task.findMany.mockResolvedValue([{ assignedToId: 'installer-new' }])
+    task.findMany.mockImplementation((args?: any) => {
+      if (args?.where?.doorId) {
+        return Promise.resolve([existingTask])
+      }
+      return Promise.resolve([{ assignedToId: 'installer-new' }])
+    })
     task.create.mockResolvedValue({})
     auditLog.create.mockResolvedValue({})
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
   })
 
   it('updates the existing REWORK task and preserves its status and rework details', async () => {

@@ -1,5 +1,7 @@
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { BadRequestException, NotFoundException } from '@nestjs/common'
-import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, TaskStatus, UserRole } from '@prisma/client'
+import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
@@ -82,7 +84,7 @@ describe('ProjectsService production QC flow', () => {
     tx.project.findUnique.mockResolvedValue({
       id: 'project-1',
       code: 'PRJ-001',
-      status: ProjectStatus.PRODUCTION_CONFIRMED,
+      status: ProjectStatus.MANUFACTURING,
     })
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.door.count.mockResolvedValue(0)
@@ -102,18 +104,31 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.qcTicket.create.mockResolvedValue({ id: 'qc-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
-    tx.task.findFirst.mockResolvedValue({
-      id: 'task-1',
-      status: TaskStatus.DONE,
-      workerId: 'worker-1',
-      assignedToId: 'worker-1',
+    tx.task.findFirst.mockImplementation((args?: any) => {
+      if (args?.where?.taskType === TaskType.CUT_ALUMINUM) {
+        return Promise.resolve({
+          id: 'task-1',
+          status: TaskStatus.IN_PROGRESS,
+          taskType: TaskType.CUT_ALUMINUM,
+          workerId: 'worker-1',
+          assignedToId: 'worker-1',
+        })
+      }
+      return Promise.resolve({
+        id: 'task-1',
+        status: TaskStatus.DONE,
+        taskType: args?.where?.taskType ?? TaskType.ON_SITE_INSTALLATION,
+        workerId: 'worker-1',
+        assignedToId: 'worker-1',
+      })
     })
     tx.task.findMany.mockResolvedValue([])
+    tx.task.update.mockResolvedValue({})
     tx.user.findMany.mockResolvedValue([])
     tx.projectExpense.findMany.mockResolvedValue([])
   })
 
-  it('moves a project to MANUFACTURING only after cutting QC passes', async () => {
+  it('completes the cutting task when cutting QC passes', async () => {
     const result = await service.submitCuttingQc(
       'project-1',
       { isPassed: true, checkItems: { matchesCutList: true } },
@@ -125,14 +140,16 @@ describe('ProjectsService production QC flow', () => {
         data: expect.objectContaining({ stage: QcStage.CUTTING_INSPECTION, isPassed: true }),
       }),
     )
-    expect(tx.project.updateMany).toHaveBeenCalledWith({
-      where: { id: 'project-1', status: ProjectStatus.PRODUCTION_CONFIRMED },
-      data: { status: ProjectStatus.MANUFACTURING },
-    })
+    expect(tx.task.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'task-1' },
+        data: expect.objectContaining({ status: TaskStatus.DONE }),
+      }),
+    )
     expect(result.projectStatus).toBe(ProjectStatus.MANUFACTURING)
   })
 
-  it('records cutting failures with evidence and keeps the project in PRODUCTION_CONFIRMED', async () => {
+  it('records cutting failures with evidence and sets cutting task to REWORK', async () => {
     const result = await service.submitCuttingQc(
       'project-1',
       {
@@ -144,8 +161,13 @@ describe('ProjectsService production QC flow', () => {
       'qc-user-1',
     )
 
-    expect(tx.project.updateMany).not.toHaveBeenCalled()
-    expect(result.projectStatus).toBe(ProjectStatus.PRODUCTION_CONFIRMED)
+    expect(tx.task.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'task-1' },
+        data: expect.objectContaining({ status: TaskStatus.REWORK }),
+      }),
+    )
+    expect(result.projectStatus).toBe(ProjectStatus.MANUFACTURING)
     expect(tx.auditLog.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ action: 'QC_CUTTING_REJECTED' }) }),
     )
@@ -451,7 +473,7 @@ describe('ProjectsService production QC flow', () => {
             code: 'PRJ-001',
             name: 'Project One',
             clientName: 'Client One',
-            status: ProjectStatus.PRODUCTION_CONFIRMED,
+            status: ProjectStatus.MANUFACTURING,
           },
         ],
       },
@@ -1117,7 +1139,7 @@ describe('ProjectsService production QC flow', () => {
       ])
       tx.project.groupBy.mockResolvedValue([
         { status: ProjectStatus.MANUFACTURING, _count: { id: 1 } },
-        { status: ProjectStatus.PRODUCTION_CONFIRMED, _count: { id: 2 } },
+        { status: ProjectStatus.READY_TO_SHIP, _count: { id: 2 } },
         { status: ProjectStatus.HANDED_OVER, _count: { id: 3 } },
       ])
 
