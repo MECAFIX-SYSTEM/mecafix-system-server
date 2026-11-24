@@ -1,3 +1,4 @@
+import { ProductionAssignmentModule } from './modules/productionAssignment/productionassignment.module'
 import { AutoAssignmentConfigModule } from './modules/system-config/autoassignmentconfig.module'
 /* eslint-disable @typescript-eslint/require-await */
 import { Module } from '@nestjs/common'
@@ -52,6 +53,7 @@ import { SurveyAssignmentModule } from './modules/survey-assignment/surveyassign
     PricingCatalogModule,
     AutoAssignmentConfigModule,
     SurveyAssignmentModule,
+    ProductionAssignmentModule,
   ],
 })
 export class AppModule {}

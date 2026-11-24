@@ -1,0 +1,472 @@
+/**
+ * production-assignment.service.ts - PHÂN CÔNG TỰ ĐỘNG KHI ĐI SẢN XUẤT
+ *
+ * Gọi ở 2 chỗ:
+ *   1. ProjectsService.confirmProduction:
+ *        - buildConfirmationData()  (trước transaction): tính hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình
+ *        - runSafely()              (sau transaction)  : tự giao thợ cắt + QC + thợ lắp khung
+ *   2. POST /production-assignment/projects/:id/run (chủ xưởng chạy lại / dryRun khi lần tự động thiếu người)
+ *
+ * Giao việc thật tái dùng nghiệp vụ có sẵn nên mọi kiểm tra (trùng giờ, khung giờ, trạng thái dự án, audit,
+ * thông báo) đều giữ nguyên:
+ *   - Thợ cắt     : ProjectsService.assignFabricator
+ *   - Thợ lắp khung: DoorAssignmentsService.assign('FRAME')
+ * Chạy lại nhiều lần an toàn: phần nào đã giao thì bỏ qua.
+ */
+import { BadRequestException, Inject, Injectable, NotFoundException, Optional, forwardRef } from '@nestjs/common'
+import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
+import { PrismaService } from '../../database/prisma.service'
+
+import { assertScheduleChain, fmtVn, taskStart } from '../door-assignments/door-assignment-schedule.util'
+import { ACTIVE_TASK_STATUSES } from '../door-assignments/door-task.constants'
+import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
+import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
+import { NotificationsService } from '../notifications/notifications.service'
+import { NotificationType } from '../notifications/schemas/notification.schema'
+import { AssignFabricatorDto } from '../projects/dto/assign-fabricator.dto'
+import { ProjectsService } from '../projects/projects.service'
+import {
+  WorkerCandidate,
+  buildFrameSlots,
+  pickLeastBusy,
+  planFrameAssignments,
+  splitManufacturingWindow,
+} from './production-assignment.planner'
+import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
+import { evaluateOrder } from '../system-config/auto-assignment.calculator'
+
+const MINUTE_MS = 60_000
+const MAX_DURATION_MINUTES = 43_200 // trần của AssignmentDurationDto
+/** Việc gặp khách (đo, thi công) tính nặng gấp đôi: ưu tiên giữ người cho tuyến hẹn mặt với khách */
+const CUSTOMER_FACING: ReadonlySet<TaskType> = new Set<TaskType>([TaskType.SURVEY, TaskType.ON_SITE_INSTALLATION])
+
+export interface StepResult {
+  step: 'CUTTER' | 'QC' | 'FRAME'
+  status: 'ASSIGNED' | 'PLANNED' | 'SKIPPED' | 'UNASSIGNED'
+  message: string
+  detail?: Record<string, unknown>
+}
+
+export interface ConfirmationInput {
+  confirmedAt: Date
+  handoverAt: Date
+  hasFixedInstallTime: boolean
+  installScheduledAt: Date | null
+  surveyScheduledAt: Date | null
+  createdAt: Date
+  doorCount: number
+}
+
+@Injectable()
+export class ProductionAssignmentService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: AutoAssignmentConfigService,
+    private readonly doorAssignments: DoorAssignmentsService,
+    @Inject(forwardRef(() => ProjectsService))
+    private readonly projectsService: ProjectsService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
+  ) {}
+
+  // ===========================================================================
+  // 1. TRƯỚC KHI CHỐT: hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình (lưu cứng vào dự án, không hồi tố)
+  // ===========================================================================
+  async buildConfirmationData(input: ConfirmationInput) {
+    const { confirmedAt, handoverAt, hasFixedInstallTime, installScheduledAt } = input
+
+    if (handoverAt.getTime() <= confirmedAt.getTime()) {
+      throw new BadRequestException('Ngày giờ hẹn bàn giao phải lớn hơn thời điểm chốt sản xuất.')
+    }
+
+    let fixedInstallAt: Date | null = null
+    if (hasFixedInstallTime) {
+      if (!installScheduledAt) {
+        throw new BadRequestException('Công trình có giờ lắp đặt cố định nhưng chưa nhập ngày hẹn thi công.')
+      }
+      if (
+        installScheduledAt.getTime() <= confirmedAt.getTime() ||
+        installScheduledAt.getTime() >= handoverAt.getTime()
+      ) {
+        throw new BadRequestException(
+          `Giờ lắp đặt cố định (${fmtVn(installScheduledAt)}) phải sau hiện tại và trước ngày bàn giao (${fmtVn(handoverAt)}).`,
+        )
+      }
+      fixedInstallAt = installScheduledAt
+    }
+
+    const snapshot = await this.configService.getSnapshot()
+    const evaluation = evaluateOrder({ confirmedAt, handoverAt, fixedInstallAt, doorCount: input.doorCount }, snapshot)
+
+    // Không có giờ lắp cố định: mốc thi công = hạn chót xưởng (60%) để các khung giờ giai đoạn sau khớp nhau
+    const nextInstallAt = fixedInstallAt ?? evaluation.manufacturingDeadline
+    assertScheduleChain({
+      createdAt: input.createdAt,
+      surveyScheduledAt: input.surveyScheduledAt,
+      installScheduledAt: nextInstallAt,
+      expectedDeliveryAt: handoverAt,
+    })
+
+    return {
+      projectData: {
+        manufacturingDeadline: evaluation.manufacturingDeadline,
+        isUrgent: evaluation.isUrgent,
+        installScheduledAt: nextInstallAt,
+        autoAssignmentConfigSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+      },
+      evaluation: {
+        scale: evaluation.scale,
+        isUrgent: evaluation.isUrgent,
+        urgentReasons: evaluation.urgentReasons,
+        totalHours: evaluation.totalHours,
+        manufacturingHours: evaluation.manufacturingHours,
+        installationHours: evaluation.installationHours,
+        usedFixedInstall: evaluation.usedFixedInstall,
+      },
+    }
+  }
+
+  // ===========================================================================
+  // 2. SAU KHI CHỐT: tự giao thợ cắt + QC + thợ lắp khung
+  // ===========================================================================
+
+  /** Dùng ngay sau confirmProduction: lỗi gì cũng không làm hỏng việc chốt, chỉ trả về trong response */
+  async runSafely(projectId: string, ownerId: string) {
+    try {
+      return await this.run(projectId, ownerId, false)
+    } catch (error) {
+      return {
+        success: false as const,
+        error: error instanceof Error ? error.message : 'Không thể tự động phân công sản xuất.',
+      }
+    }
+  }
+
+  async run(projectId: string, ownerId: string, dryRun = false) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        manufacturingDeadline: true,
+        surveyQcId: true,
+        productionQcId: true,
+        doors: { select: { id: true, code: true, frameQcStatus: true }, orderBy: { code: 'asc' } },
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status !== ProjectStatus.MANUFACTURING) {
+      throw new BadRequestException(`Chỉ tự phân công khi dự án ở MANUFACTURING (hiện tại: ${project.status}).`)
+    }
+    if (!project.manufacturingDeadline) {
+      throw new BadRequestException('Dự án chưa có hạn chót xưởng (manufacturingDeadline), hãy giao tay.')
+    }
+
+    const now = new Date()
+    const deadline = project.manufacturingDeadline
+    if (deadline.getTime() - now.getTime() < 2 * MINUTE_MS) {
+      throw new BadRequestException(`Hạn chót xưởng ${fmtVn(deadline)} đã qua hoặc quá sát, hãy giao tay.`)
+    }
+    const plan = splitManufacturingWindow(now, deadline)
+    const steps: StepResult[] = []
+
+    // ---------------- Chặng 1a: thợ cắt (kiểm tra nhôm + cắt nhôm) ----------------
+    const cutTask = await this.prisma.task.findFirst({
+      where: { projectId, taskType: TaskType.CUT_ALUMINUM },
+      orderBy: { assignedAt: 'desc' },
+      select: { dueAt: true },
+    })
+    if (cutTask) {
+      steps.push({ step: 'CUTTER', status: 'SKIPPED', message: 'Dự án đã có thợ cắt, giữ nguyên.' })
+    } else {
+      const fabricators = await this.loadCandidates(UserRole.WORKSHOP_FABRICATOR)
+      const picked = pickLeastBusy(fabricators, plan.cuttingStart, plan.cuttingEnd)
+      const window = `${fmtVn(plan.cuttingStart)} - ${fmtVn(plan.cuttingEnd)}`
+      if (!picked) {
+        steps.push({
+          step: 'CUTTER',
+          status: 'UNASSIGNED',
+          message: `Không có thợ cắt nào rảnh trong ${window}. Hãy giao tay hoặc dời lịch.`,
+        })
+      } else if (dryRun) {
+        steps.push({
+          step: 'CUTTER',
+          status: 'PLANNED',
+          message: `Sẽ giao thợ cắt ${picked.fullName} (${window}).`,
+          detail: { fabricatorId: picked.id },
+        })
+      } else {
+        try {
+          const dto = {
+            fabricatorId: picked.id,
+            durationMinutes: Math.min(plan.cuttingMinutes, MAX_DURATION_MINUTES),
+            plannedStartAt: plan.cuttingStart.toISOString(),
+          } as AssignFabricatorDto
+          await this.projectsService.assignFabricator(projectId, dto, ownerId)
+          steps.push({
+            step: 'CUTTER',
+            status: 'ASSIGNED',
+            message: `Đã giao thợ cắt ${picked.fullName} (${window}).`,
+            detail: { fabricatorId: picked.id },
+          })
+        } catch (error) {
+          steps.push({ step: 'CUTTER', status: 'UNASSIGNED', message: this.errorText(error) })
+        }
+      }
+    }
+
+    // ---------------- Chặng 1b: QC (giữ xuyên suốt 2 chặng) ----------------
+    steps.push(await this.assignQc(project, dryRun))
+
+    // ---------------- Chặng 2: thợ lắp khung theo từng bộ cửa ----------------
+    const existingFrameTasks = await this.prisma.task.findMany({
+      where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
+      select: { doorId: true },
+    })
+    const hasTask = new Set(existingFrameTasks.map((t) => t.doorId))
+    const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasTask.has(d.id))
+
+    if (doorsToAssign.length === 0) {
+      steps.push({ step: 'FRAME', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ lắp khung.' })
+    } else {
+      // Đã có thợ cắt từ trước (chạy lại): lắp khung bắt đầu sau hạn của thợ cắt
+      const frameStart = cutTask ? (cutTask.dueAt && cutTask.dueAt > now ? cutTask.dueAt : now) : plan.frameStart
+      const slots =
+        frameStart.getTime() < deadline.getTime() ? buildFrameSlots(frameStart, deadline, doorsToAssign) : null
+
+      if (!slots) {
+        steps.push({
+          step: 'FRAME',
+          status: 'UNASSIGNED',
+          message: `Quỹ giờ lắp khung (${fmtVn(frameStart)} - ${fmtVn(deadline)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
+        })
+      } else {
+        const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
+        const result = planFrameAssignments(installers, slots)
+        const unassignedCodes = result.unassigned.map((s) => s.doorCode)
+
+        if (result.assignments.length === 0) {
+          steps.push({
+            step: 'FRAME',
+            status: 'UNASSIGNED',
+            message: `Không có thợ lắp nào rảnh cho các bộ: ${unassignedCodes.join(', ')}. Hãy giao tay hoặc dời lịch.`,
+          })
+        } else if (dryRun) {
+          steps.push({
+            step: 'FRAME',
+            status: 'PLANNED',
+            message: this.frameMessage(result.mode, result.assignments, unassignedCodes, true),
+            detail: {
+              mode: result.mode,
+              assignments: result.assignments.map((a) => ({
+                doorCode: a.doorCode,
+                workerName: a.workerName,
+                start: a.start.toISOString(),
+                end: a.end.toISOString(),
+              })),
+            },
+          })
+        } else {
+          try {
+            const dto = {
+              assignments: result.assignments.map((a) => ({
+                doorId: a.doorId,
+                installerId: a.workerId,
+                durationMinutes: a.minutes,
+                plannedStartAt: a.start.toISOString(),
+              })),
+            } as AssignDoorsDto
+            await this.doorAssignments.assign(projectId, 'FRAME', dto, ownerId)
+            steps.push({
+              step: 'FRAME',
+              status: unassignedCodes.length > 0 ? 'UNASSIGNED' : 'ASSIGNED',
+              message: this.frameMessage(result.mode, result.assignments, unassignedCodes, false),
+              detail: { mode: result.mode, unassignedDoors: unassignedCodes },
+            })
+          } catch (error) {
+            steps.push({ step: 'FRAME', status: 'UNASSIGNED', message: this.errorText(error) })
+          }
+        }
+      }
+    }
+
+    const success = steps.every((s) => s.status !== 'UNASSIGNED')
+    const report = {
+      success,
+      dryRun,
+      plan: {
+        cuttingStart: plan.cuttingStart.toISOString(),
+        cuttingEnd: plan.cuttingEnd.toISOString(),
+        frameStart: plan.frameStart.toISOString(),
+        frameEnd: plan.frameEnd.toISOString(),
+        manufacturingDeadline: deadline.toISOString(),
+      },
+      steps,
+    }
+
+    if (!dryRun) await this.persistAndNotify(project, ownerId, report, success)
+    return report
+  }
+
+  // ===========================================================================
+  // QC
+  // ===========================================================================
+  private async assignQc(
+    project: { id: string; code: string; surveyQcId: string | null; productionQcId: string | null },
+    dryRun: boolean,
+  ): Promise<StepResult> {
+    const qcs = await this.prisma.user.findMany({
+      where: { role: UserRole.QC_INSPECTOR, isActive: true },
+      select: { id: true, fullName: true },
+      orderBy: { fullName: 'asc' },
+    })
+    if (qcs.length === 0) {
+      return { step: 'QC', status: 'UNASSIGNED', message: 'Không có tài khoản QC nào đang hoạt động.' }
+    }
+
+    const current = project.productionQcId ? qcs.find((q) => q.id === project.productionQcId) : undefined
+    if (current) {
+      return { step: 'QC', status: 'SKIPPED', message: `Dự án đã có QC ${current.fullName}, giữ nguyên.` }
+    }
+
+    // Ưu tiên QC đã đi đo cùng thợ đo (nắm công trình), nếu không có thì QC đang gánh ít dự án sản xuất nhất
+    let picked = project.surveyQcId ? qcs.find((q) => q.id === project.surveyQcId) : undefined
+    let reason = 'QC đã đi đo cùng thợ đo'
+    if (!picked) {
+      const counts = await this.prisma.project.groupBy({
+        by: ['productionQcId'],
+        where: { status: ProjectStatus.MANUFACTURING, productionQcId: { in: qcs.map((q) => q.id) } },
+        _count: { _all: true },
+      })
+      const load = new Map(counts.map((c) => [c.productionQcId, c._count._all]))
+      picked = [...qcs].sort(
+        (a, b) => (load.get(a.id) ?? 0) - (load.get(b.id) ?? 0) || a.fullName.localeCompare(b.fullName),
+      )[0]
+      reason = 'QC đang phụ trách ít dự án sản xuất nhất'
+    }
+
+    if (dryRun) {
+      return {
+        step: 'QC',
+        status: 'PLANNED',
+        message: `Sẽ giao QC ${picked.fullName} (${reason}).`,
+        detail: { qcId: picked.id },
+      }
+    }
+
+    await this.prisma.project.update({ where: { id: project.id }, data: { productionQcId: picked.id } })
+    void this.notificationsService
+      ?.notifyProjectAssigned({
+        userId: picked.id,
+        role: UserRole.QC_INSPECTOR,
+        projectCode: project.code,
+        projectId: project.id,
+      })
+      .catch(() => undefined)
+    return {
+      step: 'QC',
+      status: 'ASSIGNED',
+      message: `Đã giao QC ${picked.fullName} (${reason}).`,
+      detail: { qcId: picked.id },
+    }
+  }
+
+  // ===========================================================================
+  // Tiện ích
+  // ===========================================================================
+
+  /** Thợ theo role kèm điểm độ bận và các khung giờ đang giữ (mọi dự án, mọi loại việc) */
+  private async loadCandidates(role: UserRole): Promise<WorkerCandidate[]> {
+    const users = await this.prisma.user.findMany({
+      where: { role, isActive: true },
+      select: { id: true, fullName: true },
+      orderBy: { fullName: 'asc' },
+    })
+    if (users.length === 0) return []
+
+    const tasks = await this.prisma.task.findMany({
+      where: { assignedToId: { in: users.map((u) => u.id) }, status: { in: ACTIVE_TASK_STATUSES } },
+      select: { assignedToId: true, taskType: true, plannedStartAt: true, assignedAt: true, dueAt: true },
+    })
+
+    return users.map((u) => {
+      const mine = tasks.filter((t) => t.assignedToId === u.id)
+      return {
+        id: u.id,
+        fullName: u.fullName,
+        load: mine.reduce((sum, t) => sum + (CUSTOMER_FACING.has(t.taskType) ? 2 : 1), 0),
+        busy: mine.flatMap((t) => (t.dueAt ? [{ start: taskStart(t), end: t.dueAt }] : [])),
+      }
+    })
+  }
+
+  private frameMessage(
+    mode: 'SINGLE' | 'SPLIT',
+    assignments: { workerName: string }[],
+    unassignedCodes: string[],
+    planned: boolean,
+  ) {
+    const names = [...new Set(assignments.map((a) => a.workerName))].join(', ')
+    const verb = planned ? 'Sẽ giao' : 'Đã giao'
+    const base =
+      mode === 'SINGLE'
+        ? `${verb} ${assignments.length} bộ cửa cho thợ lắp khung ${names}.`
+        : `${verb} ${assignments.length} bộ cửa lắp khung, chia cho các thợ rảnh: ${names}.`
+    return unassignedCodes.length > 0 ? `${base} Chưa giao được: ${unassignedCodes.join(', ')}.` : base
+  }
+
+  private errorText(error: unknown): string {
+    if (error && typeof error === 'object' && 'getResponse' in error) {
+      const res = (error as { getResponse: () => unknown }).getResponse()
+      if (typeof res === 'string') return res
+      if (res && typeof res === 'object' && 'message' in res) {
+        const m = res.message
+        if (Array.isArray(m)) return m.filter((x): x is string => typeof x === 'string').join('; ')
+        if (typeof m === 'string') return m
+      }
+    }
+    return error instanceof Error ? error.message : 'Lỗi không xác định khi giao việc.'
+  }
+
+  private async persistAndNotify(
+    project: { id: string; code: string },
+    ownerId: string,
+    report: { success: boolean; steps: StepResult[] },
+    success: boolean,
+  ) {
+    await this.prisma.project.update({
+      where: { id: project.id },
+      data: {
+        productionAssignmentReport: {
+          runAt: new Date().toISOString(),
+          ...report,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    })
+    await this.prisma.auditLog.create({
+      data: {
+        userId: ownerId,
+        action: 'AUTO_ASSIGN_PRODUCTION',
+        targetEntity: 'Project',
+        targetId: project.id,
+        metaData: { projectCode: project.code, success, steps: report.steps } as unknown as Prisma.InputJsonValue,
+      },
+    })
+
+    if (!success) {
+      const problems = report.steps.filter((s) => s.status === 'UNASSIGNED').map((s) => s.message)
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'Tự phân công sản xuất chưa đủ người',
+          content: `Dự án ${project.code}: ${problems.join(' | ')}`,
+          type: NotificationType.TASK_OVERDUE,
+          referenceType: 'Project',
+          referenceId: project.id,
+          metadata: { kind: 'AUTO_ASSIGN_INCOMPLETE', projectId: project.id, projectCode: project.code },
+        })
+        .catch(() => undefined)
+    }
+  }
+}

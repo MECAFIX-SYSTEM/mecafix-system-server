@@ -6,6 +6,7 @@ import { SurveyAssignmentModule } from '../survey-assignment/surveyassignment.mo
 import { ProjectsController } from './projects.controller'
 import { ProjectsService } from './projects.service'
 import { WorkTaskDeadlineMonitor } from './work-task-deadline-monitor.service'
+import { ProductionAssignmentModule } from '../productionAssignment/productionassignment.module'
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { WorkTaskDeadlineMonitor } from './work-task-deadline-monitor.service'
     forwardRef(() => NotificationsModule),
     forwardRef(() => SurveyAssignmentModule),
     forwardRef(() => CutListModule),
+    forwardRef(() => ProductionAssignmentModule),
   ],
   controllers: [ProjectsController],
   providers: [ProjectsService, WorkTaskDeadlineMonitor],

@@ -32,6 +32,7 @@ import {
 import {
   CutOptimizationStrategy,
   DoorType,
+  GlassOrderStatus,
   Prisma,
   ProfileRole,
   ProjectStatus,
@@ -53,6 +54,7 @@ import { BulkItemIdsDto } from './dto/bulk-item-ids.dto'
 import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { NotificationsService } from '../notifications/notifications.service'
+import { NotificationType } from '../notifications/schemas/notification.schema'
 
 import { buildCutItems } from './cut-item-builder'
 import {
@@ -2222,6 +2224,8 @@ export class CutListService {
       })
       .catch(() => undefined)
 
+    void this.warnGlassNotOrdered(projectId, result.projectCode).catch(() => undefined)
+
     return {
       message: result.message,
       doorId: result.doorId,
@@ -2229,5 +2233,26 @@ export class CutListService {
       assembledLines: result.assembledLines,
       frameQcStatus: result.frameQcStatus,
     }
+  }
+
+  /** Mọi bộ đã ráp khung mà kính chưa chốt đặt (chưa có tấm nào hoặc còn PENDING) thì báo đỏ chủ xưởng */
+  private async warnGlassNotOrdered(projectId: string, projectCode: string) {
+    const unassembled = await this.prisma.doorCutItem.count({ where: { projectId, isAssembled: false } })
+    if (unassembled > 0) return
+
+    const [total, pending] = await Promise.all([
+      this.prisma.doorGlassItem.count({ where: { projectId } }),
+      this.prisma.doorGlassItem.count({ where: { projectId, status: GlassOrderStatus.PENDING } }),
+    ])
+    if (total > 0 && pending === 0) return
+
+    await this.notificationsService?.sendToRoles([UserRole.SHOP_OWNER], {
+      title: 'KHẨN: Khung đã lắp xong nhưng chưa đặt kính',
+      content: `Dự án ${projectCode} đã lắp xong khung cả công trình nhưng phiếu đặt kính vẫn chưa chốt. Hãy đặt kính ngay.`,
+      type: NotificationType.TASK_OVERDUE,
+      referenceType: 'Project',
+      referenceId: projectId,
+      metadata: { kind: 'GLASS_NOT_ORDERED', projectId, projectCode },
+    })
   }
 }
