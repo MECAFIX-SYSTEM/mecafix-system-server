@@ -320,7 +320,7 @@ Mỗi dự án trả về đầy đủ:
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xem toàn bộ chi tiết công trình, số đo từng cửa và báo giá',
     description:
-      'Trả thông tin khách hàng, thợ đo, thợ cắt và nhóm thợ lắp được phân công; thời gian tạo/cập nhật project; status; từng cửa gồm số đo phủ bì, kích thước kính, variant và giá; totalAreaM2 là tổng diện tích phủ bì các cửa (đã tính quantity), totalProjectPrice là tổng tiền tất cả cửa.',
+      'Trả thông tin khách hàng, thợ đo, thợ cắt và nhóm thợ lắp được phân công; thời gian tạo/cập nhật project; status; từng cửa gồm số đo phủ bì, kích thước kính, variant và giá; totalAreaM2 là tổng diện tích phủ bì các cửa (đã tính quantity), totalQuoted là tổng tiền báo giá công trình sau giảm giá.',
   })
   @ApiResponse({
     status: 200,

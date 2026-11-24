@@ -168,9 +168,6 @@ export class ProjectResponseDto {
   })
   totalQuoted?: number
 
-  @ApiPropertyOptional({ example: 100937500, description: 'Alias của totalQuoted phục vụ frontend' })
-  totalProjectPrice?: number
-
   @ApiPropertyOptional({ example: 25000000, description: 'Số tiền khách đã đặt cọc cho công trình (VNĐ)' })
   depositPaid?: number
 
