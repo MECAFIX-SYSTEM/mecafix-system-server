@@ -466,6 +466,24 @@ export class CutListService {
     return { plans, items, inspectedRuleIds, barStates }
   }
 
+  /** Ghi đè CutListPlan bằng kết quả mới (KHÔNG đụng DoorCutItem) */
+  private async persistPlans(db: Db, projectId: string, plans: Prisma.CutListPlanCreateManyInput[]) {
+    for (const plan of plans) {
+      await db.cutListPlan.upsert({
+        where: { projectId_ruleId: { projectId, ruleId: plan.ruleId } },
+        create: plan,
+        update: {
+          totalStockBars: plan.totalStockBars,
+          wastePercentage: plan.wastePercentage,
+          cuttingPatterns: plan.cuttingPatterns,
+          kerfMm: plan.kerfMm,
+          pieceAllowanceMm: plan.pieceAllowanceMm,
+          optimizationStrategy: plan.optimizationStrategy,
+        },
+      })
+    }
+  }
+
   /** Ghi DoorCutItem và CutListPlan (ghi đè bản cũ) từ kết quả buildPlans */
   private async savePlans(
     db: Db,
@@ -489,48 +507,9 @@ export class CutListService {
     return built.plans
   }
 
-  /** Kiểm tra mọi cây đã được thợ cắt kiểm + QC đạt. Trả về kết quả tính sơ đồ để dùng lại */
-  async assertReadyAndBuild(db: Db, projectId: string) {
-    const project = await db.project.findUnique({
-      where: { id: projectId },
-      select: { assignedFabricatorId: true },
-    })
-    if (!project?.assignedFabricatorId) {
-      throw new BadRequestException('Phải giao thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
-    }
-
-    const built = await this.buildPlans(db, projectId)
-    const trimRows = await this.loadTrimRows(db, projectId)
-    const sorted = [...built.plans].sort((a, b) => a.profileCode.localeCompare(b.profileCode))
-
-    const notInspected: string[] = []
-    const notQcPassed: string[] = []
-    for (const plan of sorted) {
-      const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
-      const missing = bars.filter((b) => !isBarInspected(b)).map((b) => b.barIndex)
-      if (missing.length > 0) {
-        notInspected.push(`${plan.profileCode} (cây ${missing.join(', ')})`)
-        continue
-      }
-      const notPassed = bars.filter((b) => b.qcStatus !== QcItemStatus.PASSED).map((b) => b.barIndex)
-      if (notPassed.length > 0) notQcPassed.push(`${plan.profileCode} (cây ${notPassed.join(', ')})`)
-    }
-    if (notInspected.length > 0) {
-      throw new BadRequestException(
-        `Thợ cắt chưa kiểm tra xong cây nhôm: ${notInspected.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')}`,
-      )
-    }
-    if (notQcPassed.length > 0) {
-      throw new BadRequestException(
-        `QC chưa duyệt đạt cây nhôm: ${notQcPassed.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')}`,
-      )
-    }
-    return built
-  }
-
   /** Gọi trong transaction của confirmProduction: ghi DoorCutItem + CutListPlan */
   async saveProductionCutList(tx: Db, projectId: string, userId: string) {
-    const built = await this.assertReadyAndBuild(tx, projectId)
+    const built = await this.buildPlans(tx, projectId)
     await this.savePlans(tx, projectId, built)
     await tx.auditLog.create({
       data: {
@@ -718,21 +697,13 @@ export class CutListService {
     }
 
     type ProfileTypeRow = { ruleId: string; profileCode: string; profileName: string; totalStockBars: number }
-    const profileTypes: ProfileTypeRow[] =
-      project.status === ProjectStatus.QUOTED
-        ? (await this.buildPreview(projectId)).list.map((r) => ({
-            ruleId: r.ruleId,
-            profileCode: r.profileCode,
-            profileName: r.profileName,
-            totalStockBars: r.totalStockBars,
-          }))
-        : hasOfficialPlan(project.status)
-          ? await this.prisma.cutListPlan.findMany({
-              where: { projectId },
-              select: { ruleId: true, profileCode: true, profileName: true, totalStockBars: true },
-              orderBy: { profileCode: 'asc' },
-            })
-          : []
+    const profileTypes: ProfileTypeRow[] = hasOfficialPlan(project.status)
+      ? await this.prisma.cutListPlan.findMany({
+          where: { projectId },
+          select: { ruleId: true, profileCode: true, profileName: true, totalStockBars: true },
+          orderBy: { profileCode: 'asc' },
+        })
+      : []
 
     const trimRows = await this.loadTrimRows(this.prisma, projectId)
 
@@ -762,7 +733,7 @@ export class CutListService {
     return {
       projectId,
       projectStatus: project.status,
-      applicable: project.status === ProjectStatus.QUOTED,
+      applicable: project.status === ProjectStatus.MANUFACTURING,
       assignedFabricator: project.assignedFabricator,
       totalProfileTypes: profiles.length,
       inspectedProfileTypes: inspectedCount,
@@ -786,13 +757,17 @@ export class CutListService {
       select: { status: true, assignedFabricatorId: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
-    if (project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở QUOTED')
+    if (project.status !== ProjectStatus.MANUFACTURING) {
+      throw new BadRequestException('Chỉ nhập phần hỏng/méo của cây nhôm khi dự án đang ở MANUFACTURING')
     }
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
     await this.assertFabricatorTaskStarted(projectId, userId)
+    const cutStarted = await this.prisma.doorCutItem.count({ where: { projectId, isCut: true } })
+    if (cutStarted > 0) {
+      throw new BadRequestException('Đã bắt đầu cắt nhôm, không thể sửa kết quả kiểm tra cây nhôm nữa')
+    }
   }
 
   async adjustTrim(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
@@ -838,7 +813,7 @@ export class CutListService {
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
-      if (current?.status !== ProjectStatus.QUOTED) {
+      if (current?.status !== ProjectStatus.MANUFACTURING) {
         throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
       }
 
@@ -931,6 +906,7 @@ export class CutListService {
 
       // Chạy lại thuật toán 1 lần cho cả dự án. Lỗi (VD thanh dài hơn cây khả dụng) thì cả transaction bị hủy
       const { plans, list } = await this.buildPreview(projectId, tx)
+      await this.persistPlans(tx, projectId, plans)
 
       // Số cây có thể đổi sau khi trừ méo (VD 5 -> 6 cây): ghi lại các cột tổng hợp theo số cây mới
       for (const item of dto.items) {
@@ -989,7 +965,7 @@ export class CutListService {
   private async adjustTrimBeforeConfirm(projectId: string, ruleId: string, dto: AdjustTrimDto, userId: string) {
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
-      if (current?.status !== ProjectStatus.QUOTED) {
+      if (current?.status !== ProjectStatus.MANUFACTURING) {
         throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại')
       }
 
@@ -1048,6 +1024,7 @@ export class CutListService {
 
       // Chạy lại thuật toán với số méo từng cây. Lỗi (VD thanh dài hơn cây khả dụng) thì cả transaction bị hủy, không lưu gì
       const { plans, list } = await this.buildPreview(projectId, tx)
+      await this.persistPlans(tx, projectId, plans)
       const plan = plans.find((p) => p.ruleId === ruleId)
       const meta = list.find((l) => l.ruleId === ruleId)
       if (!plan || !meta) {
@@ -1179,8 +1156,8 @@ export class CutListService {
         select: { id: true, code: true, status: true, assignedFabricatorId: true },
       })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.status !== ProjectStatus.QUOTED) {
-        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái MANUFACTURING')
       }
 
       const { plans } = await this.buildPlans(tx, projectId)
@@ -1293,8 +1270,8 @@ export class CutListService {
     const result = await this.prisma.$transaction(async (tx) => {
       const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true } })
       if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.status !== ProjectStatus.QUOTED) {
-        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái QUOTED')
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái MANUFACTURING')
       }
 
       const { plans } = await this.buildPlans(tx, projectId)
@@ -1647,6 +1624,7 @@ export class CutListService {
       select: { id: true },
     })
     if (!task) throw new BadRequestException('Bạn cần bắt đầu task cắt nhôm trước khi cập nhật tiến độ cắt.')
+    await this.assertAluminumQcPassed(tx, projectId)
     return project
   }
 
@@ -1661,6 +1639,27 @@ export class CutListService {
       throw new BadRequestException('Chỉ QC thanh cắt khi dự án ở PRODUCTION_CONFIRMED')
     }
     return project
+  }
+
+  private async assertAluminumQcPassed(db: Db, projectId: string) {
+    const plans = await db.cutListPlan.findMany({
+      where: { projectId },
+      select: { ruleId: true, profileCode: true, totalStockBars: true },
+    })
+    const trimRows = await this.loadTrimRows(db, projectId)
+    const notReady: string[] = []
+    for (const plan of plans) {
+      const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
+      if (bars.some((b) => !isBarInspected(b) || b.qcStatus !== QcItemStatus.PASSED)) {
+        notReady.push(plan.profileCode)
+      }
+    }
+    if (notReady.length > 0) {
+      throw new BadRequestException(
+        `Chưa kiểm tra / QC chưa duyệt đạt cây nhôm: ${notReady.slice(0, MAX_LABELS_IN_MESSAGE).join(', ')}` +
+          (notReady.length > MAX_LABELS_IN_MESSAGE ? '...' : ''),
+      )
+    }
   }
 
   /** Số dòng thanh chưa cắt hoặc chưa được QC duyệt đạt */
