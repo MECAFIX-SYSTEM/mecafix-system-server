@@ -9,6 +9,7 @@ import {
   Matches,
   MaxLength,
   IsDateString,
+  IsUUID,
 } from 'class-validator'
 import { Type } from 'class-transformer'
 import { AssignmentDurationDto } from './assignment-duration.dto'
@@ -98,6 +99,16 @@ export class AssignSurveyorDto extends AssignmentDurationDto {
   @IsString()
   @IsNotEmpty({ message: 'surveyorId không được để trống' })
   surveyorId: string
+
+  @ApiPropertyOptional({
+    example: 'e5db1081-c751-4d53-9aeb-fc4709f06f32',
+    nullable: true,
+    description:
+      'Đổi tay QC đi cùng thợ đo (role QC_INSPECTOR). Bỏ trống = giữ nguyên QC hiện tại; gửi null = bỏ QC đi cùng.',
+  })
+  @IsOptional()
+  @IsUUID('4', { message: 'surveyQcId phải là UUID hợp lệ' })
+  surveyQcId?: string | null
 
   @ApiPropertyOptional({
     example: 'Anh Nam Villa Ecopark',

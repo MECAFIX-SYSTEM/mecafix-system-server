@@ -4,9 +4,14 @@ import { ProjectsController } from './projects.controller'
 import { QcModule } from '../qc/qc.module'
 import { NotificationsModule } from '../notifications/notifications.module'
 import { WorkTaskDeadlineMonitor } from './work-task-deadline-monitor.service'
+import { SurveyAssignmentModule } from '../survey-assignment/surveyassignment.module'
 
 @Module({
-  imports: [forwardRef(() => QcModule), forwardRef(() => NotificationsModule)],
+  imports: [
+    forwardRef(() => QcModule),
+    forwardRef(() => NotificationsModule),
+    forwardRef(() => SurveyAssignmentModule),
+  ],
   controllers: [ProjectsController],
   providers: [ProjectsService, WorkTaskDeadlineMonitor],
   exports: [ProjectsService],
