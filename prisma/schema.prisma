@@ -22,8 +22,7 @@ enum ProjectStatus {
   PENDING // 0 khi dự án mới khởi tạo chưa có ngày bàn giao và ngày đo
   SURVEYING // 1. Khảo sát đo đạc hiện trường
   QUOTED // 2. Đã bóc tách & sinh báo giá
-  PRODUCTION_CONFIRMED // 3. Đã nhận cọc & chốt đơn
-  MANUFACTURING // 4. Đang gia công cắt nhôm, ráp khung
+  MANUFACTURING // 3 đã chốt cọc bằng chứng và ngày bàn giao tiến hành kiểm tra nhôm cắt nhôm , kiểm tra kính , lắp khung
   READY_TO_SHIP // 5. Đã pass QC xưởng, sẵn sàng chở đi
   INSTALLING // 6. Đang lắp đặt tại công trình
   QC_PASSED // 7. Đã pass nghiệm thu kỹ thuật hiện trường (toàn bộ cửa đạt QC lắp đặt)
@@ -150,10 +149,10 @@ model User {
   createdAt    DateTime @default(now())
 
   // Relations
-  assignedProjects     Project[]  @relation("AssignedProjects")
-  fabricationProjects  Project[]  @relation("AssignedFabricatorProjects")
-  installationProjects Project[]  @relation("AssignedInstallerProjects")
-  assignedTasks        Task[]     @relation("UserTasks")
+  assignedProjects     Project[]        @relation("AssignedProjects")
+  fabricationProjects  Project[]        @relation("AssignedFabricatorProjects")
+  installationProjects Project[]        @relation("AssignedInstallerProjects")
+  assignedTasks        Task[]           @relation("UserTasks")
   qcInspections        QcTicket[]       @relation("UserQcTickets")
   auditLogs            AuditLog[]       @relation("UserAuditLogs")
   expenses             ProjectExpense[] @relation("UserExpenses")
@@ -666,4 +665,3 @@ model ProjectExpense {
   @@index([createdById])
   @@index([payer])
 }
-

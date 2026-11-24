@@ -692,7 +692,7 @@ export class CutListService {
       throw new BadRequestException('Dự án còn đang khảo sát (SURVEYING), chưa có sơ đồ cắt')
     }
 
-    if (role !== UserRole.SHOP_OWNER && status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+    if (role !== UserRole.SHOP_OWNER && status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED')
     }
 
@@ -1674,7 +1674,7 @@ export class CutListService {
     if (project.assignedFabricatorId !== userId) {
       throw new ForbiddenException('Bạn không được phân công cắt nhôm cho dự án này')
     }
-    if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+    if (project.status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Chỉ cập nhật trạng thái cắt khi dự án ở PRODUCTION_CONFIRMED.')
     }
     const task = await tx.task.findFirst({
@@ -1697,7 +1697,7 @@ export class CutListService {
       select: { id: true, code: true, status: true, assignedFabricatorId: true },
     })
     if (!project) throw new NotFoundException('Không tìm thấy dự án')
-    if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
+    if (project.status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Chỉ QC thanh cắt khi dự án ở PRODUCTION_CONFIRMED')
     }
     return project

@@ -18,6 +18,8 @@ import type { CustomDeductions } from './door-calculation.engine'
 import { DoorType, Prisma, ProjectStatus, SurveyQcStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
+import { getStartGate } from '../door-assignments/door-task.constants'
+import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import {
   calculateDoorPriceBreakdown,
   calculateDoorAreaM2,
@@ -1541,6 +1543,34 @@ export class DoorsService {
       throw new ForbiddenException('Bạn không được phân công khảo sát công trình này')
     }
 
+    // Task khảo sát mới nhất (của thợ đo đang gọi, hoặc mới nhất của dự án nếu là chủ xưởng)
+    const surveyTask = await this.prisma.task.findFirst({
+      where: {
+        projectId,
+        taskType: TaskType.SURVEY,
+        ...(userRole === UserRole.SURVEYOR && { assignedToId: surveyorId }),
+      },
+      orderBy: { assignedAt: 'desc' },
+      select: { id: true, status: true, plannedStartAt: true, dueAt: true },
+    })
+
+    const gate = surveyTask
+      ? getStartGate({
+          status: surveyTask.status,
+          plannedStartAt: surveyTask.plannedStartAt ?? project.surveyScheduledAt,
+        })
+      : getStartGate({ status: TaskStatus.IN_PROGRESS, plannedStartAt: null })
+
+    // Thợ đo: chưa tới NGÀY hẹn đo thì chưa nhận được task, chặn luôn
+    if (userRole === UserRole.SURVEYOR && gate.isBeforeStartDay) {
+      const when = surveyTask?.plannedStartAt ?? project.surveyScheduledAt
+      throw new ForbiddenException(
+        `Chưa tới ngày hẹn đo${when ? ` (${fmtVn(when)})` : ''}, bạn chưa nhận được công trình này.`,
+      )
+    }
+    // Đúng ngày nhưng chưa tới giờ: xem được công trình, cửa bị ẩn tới giờ hẹn
+    const hideDoors = userRole === UserRole.SURVEYOR && !gate.canStartNow
+
     return {
       projectInfo: {
         id: project.id,
@@ -1551,8 +1581,10 @@ export class DoorsService {
         clientAddress: project.clientAddress,
         aluminumColor: project.aluminumColor,
         expectedDeliveryAt: project.expectedDeliveryAt,
+        surveyScheduledAt: project.surveyScheduledAt,
         status: project.status,
-        canMeasure: project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED,
+        canMeasure: project.status === ProjectStatus.SURVEYING && surveyTask?.status === TaskStatus.IN_PROGRESS,
+        surveyTask: surveyTask ? { ...surveyTask, ...gate } : null,
         systemSuggestion: project.system,
         systemSelectionScope: 'PER_DOOR',
         system: project.system,
@@ -1567,7 +1599,7 @@ export class DoorsService {
         unmeasuredDoors: project.doors.filter((door) => !isSurveyDoorMeasured(door)).length,
         allDoorsMeasured: project.doors.length > 0 && project.doors.every(isSurveyDoorMeasured),
       },
-      doorsToMeasure: project.doors.map((door) => ({
+      doorsToMeasure: (hideDoors ? [] : project.doors).map((door) => ({
         doorId: door.id,
         code: door.code,
         doorType: door.doorType,
