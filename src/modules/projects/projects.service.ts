@@ -25,6 +25,7 @@ import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
 import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
 import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
 import { getAssignmentDurationMinutes } from './assignment-duration.util'
+import { CutListService, LONG_TX_OPTIONS } from '../doorCutItem/cutlist.service'
 import {
   AluminumSystem,
   DiscountType,
@@ -148,6 +149,9 @@ export class ProjectsService {
     @Optional()
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
+    @Optional()
+    @Inject(forwardRef(() => CutListService))
+    private readonly cutListService?: CutListService,
   ) {}
 
   private async getFabricatorStageProgress(
@@ -4997,13 +5001,8 @@ export class ProjectsService {
       throw new BadRequestException('Chưa thể chốt sản xuất: bắt buộc có ít nhất một ảnh xác nhận khách chốt làm.')
     }
 
-    // 4. Phải đã chuẩn bị sơ đồ cắt (có danh sách thanh) để xưởng vào cắt ngay
-    const cutItemCount = await this.prisma.doorCutItem.count({ where: { projectId: id } })
-    if (cutItemCount === 0) {
-      throw new BadRequestException(
-        'Chưa thể chốt sản xuất: chưa chuẩn bị sơ đồ cắt (POST /projects/{id}/cut-list/prepare-production).',
-      )
-    }
+    // 4. Thợ cắt đã kiểm + QC đã duyệt đạt mọi cây (kiểm trước khi upload ảnh để không sinh ảnh mồ côi)
+    await this.cutListService.assertReadyAndBuild(this.prisma, id)
 
     const uploadedEvidenceKeys: string[] = []
     for (const file of files) {
@@ -5043,9 +5042,7 @@ export class ProjectsService {
             customerConfirmationPendingDepositPaid: null,
           },
         })
-        if (updated.count !== 1) {
-          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi chốt sản xuất.')
-        }
+        await this.cutListService.saveProductionCutList(tx, id, shopOwnerId)
 
         const confirmedProject = await tx.project.findUniqueOrThrow({ where: { id } })
         await tx.auditLog.create({
@@ -5068,7 +5065,7 @@ export class ProjectsService {
         })
         return confirmedProject
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...LONG_TX_OPTIONS },
     )
   }
 

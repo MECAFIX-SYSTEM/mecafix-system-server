@@ -201,50 +201,6 @@ const PLAN_NOT_FOUND = 'Loại cây này chưa có sơ đồ cắt'
 export class CutListController {
   constructor(private readonly cutListService: CutListService) {}
 
-  @Post('prepare-production')
-  @Roles(UserRole.SHOP_OWNER)
-  @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Chuẩn bị sơ đồ cắt sau khi kiểm tra cây nhôm',
-    description:
-      'Tối ưu và lưu sơ đồ cắt khi project đang QUOTED, nhưng không chuyển trạng thái. Chỉ POST /projects/{id}/confirm-production sau khi có tiền cọc và ảnh xác nhận khách hàng mới chuyển project sang PRODUCTION_CONFIRMED.',
-  })
-  @ApiParam({ name: 'projectId', description: 'ID dự án (UUID)' })
-  @ApiResponse({
-    status: 201,
-    description: 'Đã lưu sơ đồ cắt; project vẫn ở QUOTED.',
-    schema: successSchema(CutListPlanListEnvelopeDto, { success: true, data: SAMPLE_LIST }),
-  })
-  @ApiResponse({
-    status: 400,
-    description: '...',
-    schema: errorSchema(
-      400,
-      'Chỉ chuẩn bị sơ đồ cắt khi dự án đang ở trạng thái QUOTED',
-      `${BASE_PATH}/prepare-production`,
-    ),
-  })
-  @ApiForbiddenResponse({
-    description: 'Tài khoản không phải SHOP_OWNER',
-    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/prepare-production`),
-  })
-  @ApiResponse({
-    status: 404,
-    description: PROJECT_NOT_FOUND,
-    schema: errorSchema(404, PROJECT_NOT_FOUND, `${BASE_PATH}/prepare-production`),
-  })
-  @ApiResponse({
-    status: 409,
-    description: '...',
-    schema: errorSchema(
-      409,
-      'Trạng thái dự án vừa thay đổi, hãy tải lại và thử lại',
-      `${BASE_PATH}/prepare-production`,
-    ),
-  })
-  prepareProduction(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
-    return this.cutListService.prepareProductionCutList(projectId, user.id)
-  }
-
   @Get()
   @Roles(UserRole.SHOP_OWNER, UserRole.WORKSHOP_FABRICATOR, UserRole.QC_INSPECTOR)
   @ApiOperation({
@@ -290,7 +246,7 @@ export class CutListController {
       example: {
         success: true,
         data: {
-          project: { id: SAMPLE_PROJECT_ID, code: 'PRJ-2026-001', status: 'PRODUCTION_CONFIRMED' },
+          project: { id: SAMPLE_PROJECT_ID, code: 'PRJ-2026-001', status: 'MANUFACTURING' },
           summary: {
             totalLines: 24,
             cutLines: 10,
@@ -378,7 +334,7 @@ export class CutListController {
       },
     },
   })
-  @ApiResponse({ status: 400, description: 'Dự án không ở PRODUCTION_CONFIRMED hoặc itemId không thuộc dự án' })
+  @ApiResponse({ status: 400, description: 'Dự án không ở MANUFACTURING hoặc itemId không thuộc dự án' })
   @ApiForbiddenResponse({ description: 'Thợ cắt không được giao dự án này' })
   bulkMarkCut(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -415,7 +371,7 @@ export class CutListController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Dự án không ở PRODUCTION_CONFIRMED, itemId không thuộc dự án hoặc có thanh chưa cắt',
+    description: 'Dự án không ở MANUFACTURING, itemId không thuộc dự án hoặc có thanh chưa cắt',
   })
   bulkQcPass(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -434,7 +390,7 @@ export class CutListController {
   })
   @ApiBody({ type: MarkCutItemCompleteDto, examples: { completed: { value: { isCut: true } } } })
   @ApiResponse({ status: 200, description: 'Đã đánh dấu thanh/dòng thanh cắt xong' })
-  @ApiResponse({ status: 400, description: 'Project không ở PRODUCTION_CONFIRMED hoặc isCut không phải true' })
+  @ApiResponse({ status: 400, description: 'Project không ở MANUFACTURING hoặc isCut không phải true' })
   @ApiResponse({ status: 403, description: 'Thợ cắt không được phân công project' })
   @ApiResponse({ status: 404, description: 'Không tìm thấy project hoặc item' })
   async markCutItemComplete(
@@ -488,7 +444,7 @@ export class CutListController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Dự án không ở PRODUCTION_CONFIRMED, thanh chưa cắt, thiếu lý do/ảnh hoặc ảnh không thuộc project',
+    description: 'Dự án không ở MANUFACTURING, thanh chưa cắt, thiếu lý do/ảnh hoặc ảnh không thuộc project',
   })
   @ApiResponse({ status: 404, description: 'Không tìm thấy dự án hoặc thanh' })
   @ApiResponse({ status: 409, description: 'Thanh vừa bị thay đổi' })
@@ -748,7 +704,7 @@ export class CutListController {
     description: '...',
     schema: errorSchema(
       400,
-      'Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở PRODUCTION_CONFIRMED',
+      'Thợ cắt / QC chỉ xem được sơ đồ cắt chi tiết khi dự án ở MANUFACTURING',
       `${BASE_PATH}/${SAMPLE_RULE_ID}`,
     ),
   })

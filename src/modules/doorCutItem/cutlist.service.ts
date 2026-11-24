@@ -71,7 +71,7 @@ import {
 type Db = Prisma.TransactionClient
 
 /** Quy hoạch động có thể chạy lâu với dự án lớn, mặc định 5s là không đủ */
-const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
+export const LONG_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 }
 
 /** Số mã thanh tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
@@ -489,101 +489,61 @@ export class CutListService {
     return built.plans
   }
 
-  /** Chuẩn bị sơ đồ cắt sau khi kiểm tra cây nhôm; việc này không xác nhận khách chốt đơn. */
-  async prepareProductionCutList(projectId: string, userId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id: projectId },
-        select: { status: true, assignedFabricatorId: true },
-      })
-      if (!project) throw new NotFoundException('Không tìm thấy dự án')
-      if (project.status !== ProjectStatus.QUOTED) {
-        throw new BadRequestException('Chỉ chốt sản xuất được khi dự án đang ở trạng thái QUOTED')
+  /** Kiểm tra mọi cây đã được thợ cắt kiểm + QC đạt. Trả về kết quả tính sơ đồ để dùng lại */
+  async assertReadyAndBuild(db: Db, projectId: string) {
+    const project = await db.project.findUnique({
+      where: { id: projectId },
+      select: { assignedFabricatorId: true },
+    })
+    if (!project?.assignedFabricatorId) {
+      throw new BadRequestException('Phải giao thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
+    }
+
+    const built = await this.buildPlans(db, projectId)
+    const trimRows = await this.loadTrimRows(db, projectId)
+    const sorted = [...built.plans].sort((a, b) => a.profileCode.localeCompare(b.profileCode))
+
+    const notInspected: string[] = []
+    const notQcPassed: string[] = []
+    for (const plan of sorted) {
+      const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
+      const missing = bars.filter((b) => !isBarInspected(b)).map((b) => b.barIndex)
+      if (missing.length > 0) {
+        notInspected.push(`${plan.profileCode} (cây ${missing.join(', ')})`)
+        continue
       }
-      if (!project.assignedFabricatorId) {
-        throw new BadRequestException('Phải giao thợ cắt và thợ cắt kiểm tra cây nhôm trước khi chốt sản xuất')
-      }
-
-      // Tính sơ đồ 1 lần (đã trừ méo từng cây), rồi kiểm tra MỌI CÂY của MỌI loại đã kiểm tra + QC đạt.
-      // LƯŨ Ý (lỗi 2): số cây (totalStockBars) có thể thay đổi sau khi thợ cắt nhập méo (VD 5 → 6 cây).
-      // Cây mới sinh ra sẽ chưa có dữ liệu kiểm tra → readBars trả emptyBar → bị bắt ở notInspected.
-      // QC phải duyệt lại cây mới này trước khi chốt sản xuất được.
-      const built = await this.buildPlans(tx, projectId)
-      const trimRows = await this.loadTrimRows(tx, projectId)
-      const sortedPlans = [...built.plans].sort((a, b) => a.profileCode.localeCompare(b.profileCode))
-
-      const notInspected: string[] = []
-      const notQcPassed: string[] = []
-      for (const plan of sortedPlans) {
-        const bars = readBars(trimRows.get(plan.ruleId), plan.totalStockBars)
-        const missing = bars.filter((b) => !isBarInspected(b)).map((b) => b.barIndex)
-        if (missing.length > 0) {
-          notInspected.push(`${plan.profileCode} (cây ${missing.join(', ')})`)
-          continue
-        }
-        // Thợ cắt kiểm lại sau lần QC thì trạng thái QC của cây đó đã về PENDING
-        const notPassed = bars.filter((b) => b.qcStatus !== QcItemStatus.PASSED).map((b) => b.barIndex)
-        if (notPassed.length > 0) notQcPassed.push(`${plan.profileCode} (cây ${notPassed.join(', ')})`)
-      }
-      if (notInspected.length > 0) {
-        throw new BadRequestException(
-          `Thợ cắt chưa kiểm tra xong cây nhôm: còn ${notInspected.length} loại cây chưa kiểm tra đủ (${notInspected
-            .slice(0, MAX_LABELS_IN_MESSAGE)
-            .join('; ')}${notInspected.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
-        )
-      }
-      if (notQcPassed.length > 0) {
-        throw new BadRequestException(
-          `QC chưa duyệt đạt việc kiểm tra cây nhôm: còn ${notQcPassed.length} loại cây (${notQcPassed
-            .slice(0, MAX_LABELS_IN_MESSAGE)
-            .join('; ')}${notQcPassed.length > MAX_LABELS_IN_MESSAGE ? '...' : ''})`,
-        )
-      }
-
-      await this.savePlans(tx, projectId, built)
-      const plans = built.plans
-
-      // LUU Y: barIndex trong cuttingPatterns khi cac cay co meo giong nhau (sortByFill=true)
-      // la thu tu cat, khong phai cay vat ly. De lay meo dung tung cay vat ly, doc tu barStates.
-      const trimmedBars = plans
-        .map((p) => ({
-          profileCode: p.profileCode,
-          bars: (built.barStates.get(p.ruleId) ?? [])
-            .filter((b) => b.trimMm > 0)
-            .map((b) => ({ barIndex: b.barIndex, trimMm: b.trimMm })),
-        }))
-        .filter((p) => p.bars.length > 0)
-
-      await tx.auditLog.create({
-        data: {
-          userId,
-          action: 'PREPARE_PRODUCTION_CUT_LIST',
-          targetEntity: 'Project',
-          targetId: projectId,
-          metaData: {
-            profileTypes: plans.length,
-            totalStockBars: plans.reduce((sum, p) => sum + p.totalStockBars, 0),
-            fabricatorInspected: true,
-            trimmedBars,
-            cutSettings: plans.map((p) => ({
-              profileCode: p.profileCode,
-              kerfMm: Number(p.kerfMm),
-              pieceAllowanceMm: Number(p.pieceAllowanceMm),
-            })),
-          },
-        },
-      })
-
-      const rows = await tx.cutListPlan.findMany({ where: { projectId }, select: SUMMARY_SELECT })
-      const saved = await this.enrich(tx, rows)
-      return this.withInspection(
-        tx,
-        projectId,
-        saved.map((r) => ({ ...r, isPreview: false })),
+      const notPassed = bars.filter((b) => b.qcStatus !== QcItemStatus.PASSED).map((b) => b.barIndex)
+      if (notPassed.length > 0) notQcPassed.push(`${plan.profileCode} (cây ${notPassed.join(', ')})`)
+    }
+    if (notInspected.length > 0) {
+      throw new BadRequestException(
+        `Thợ cắt chưa kiểm tra xong cây nhôm: ${notInspected.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')}`,
       )
-    }, LONG_TX_OPTIONS)
+    }
+    if (notQcPassed.length > 0) {
+      throw new BadRequestException(
+        `QC chưa duyệt đạt cây nhôm: ${notQcPassed.slice(0, MAX_LABELS_IN_MESSAGE).join('; ')}`,
+      )
+    }
+    return built
+  }
 
-    return result
+  /** Gọi trong transaction của confirmProduction: ghi DoorCutItem + CutListPlan */
+  async saveProductionCutList(tx: Db, projectId: string, userId: string) {
+    const built = await this.assertReadyAndBuild(tx, projectId)
+    await this.savePlans(tx, projectId, built)
+    await tx.auditLog.create({
+      data: {
+        userId,
+        action: 'GENERATE_PRODUCTION_CUT_LIST',
+        targetEntity: 'Project',
+        targetId: projectId,
+        metaData: {
+          profileTypes: built.plans.length,
+          totalStockBars: built.plans.reduce((s, p) => s + p.totalStockBars, 0),
+        },
+      },
+    })
   }
 
   // ===========================================================================
