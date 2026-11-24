@@ -121,7 +121,10 @@ export class AutoAssignmentConfigService {
     })
 
     return {
-      message: 'Đã lưu cấu hình. Chỉ áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất từ bây giờ.',
+      message:
+        'Đã lưu cấu hình. Áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất. ' +
+        'Thời gian khóa ca đo mới cũng được áp dụng ngay khi kiểm tra trùng lịch, kể cả với các ca đo tự động chưa bắt đầu; ' +
+        'ca đã bắt đầu và ca giao tay có thời hạn riêng giữ nguyên.',
       ...(await this.view()),
     }
   }
