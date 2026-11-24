@@ -68,6 +68,7 @@ import {
   taskStart,
 } from '../door-assignments/door-assignment-schedule.util'
 import { NotificationsService } from '../notifications/notifications.service'
+import { SurveyAssignmentService } from '../survey-assignment/surveyassignment.service'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
 import { randomUUID } from 'node:crypto'
 import {
@@ -85,6 +86,13 @@ import {
  * Cũng là các trạng thái mà thợ cắt được tính là "đang bận" với dự án đó.
  */
 const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.PRODUCTION_CONFIRMED]
+
+/** Các trạng thái cho phép chủ xưởng giao tay thợ đo */
+const SURVEY_ASSIGNABLE_STATUSES: ProjectStatus[] = [
+  ProjectStatus.PENDING,
+  ProjectStatus.SURVEYING,
+  ProjectStatus.QUOTED,
+]
 
 /** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
@@ -111,12 +119,26 @@ type FabricatorStageProgress = FabricatorWorkProgress & {
   projectStatus: ProjectStatus
 }
 
+type AutoAssignResult = Awaited<ReturnType<SurveyAssignmentService['autoAssign']>>
+
+type SurveyAutoAssignOutcome =
+  | {
+      project: AutoAssignResult['project']
+      surveyAssignment: Omit<AutoAssignResult, 'project'> & { success: true }
+    }
+  | {
+      project: null
+      surveyAssignment: { success: false; error: string }
+    }
+
 @Injectable()
 export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => QcEvidenceStorageService))
     private readonly evidenceStorage: QcEvidenceStorageService,
+    @Inject(forwardRef(() => SurveyAssignmentService))
+    private readonly surveyAssignment: SurveyAssignmentService,
     @Optional()
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
@@ -537,8 +559,26 @@ export class ProjectsService {
     return project
   }
 
+  /** Chạy phân công tự động thợ đo; lỗi không làm hỏng thao tác chính mà được trả về trong response */
+  private async runSurveyAutoAssign(projectId: string, userId: string): Promise<SurveyAutoAssignOutcome> {
+    try {
+      const { project, ...summary } = await this.surveyAssignment.autoAssign(projectId, userId)
+      return { project, surveyAssignment: { success: true, ...summary } }
+    } catch (error) {
+      return {
+        project: null,
+        surveyAssignment: {
+          success: false,
+          error: error instanceof Error ? error.message : 'Không thể tự động phân công thợ đo.',
+        },
+      }
+    }
+  }
+
   /**
    * [Luồng 1 - Bước 1] Khởi tạo hồ sơ công trình
+   * - Không có surveyScheduledAt: giữ PENDING, chưa phân công.
+   * - Có surveyScheduledAt: tự động phân công thợ đo + QC rồi chuyển SURVEYING.
    */
   async create(dto: CreateProjectDto, userId: string) {
     if (dto.code) {
@@ -550,13 +590,21 @@ export class ProjectsService {
       }
     }
 
+    const surveyAt = dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : null
+    const installAt = dto.installScheduledAt ? new Date(dto.installScheduledAt) : null
+    const deliveryAt = dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : null
+
     // Thứ tự mốc: ngày tạo <= hẹn đo < hẹn thi công < bàn giao
     assertScheduleChain({
       createdAt: new Date(),
-      surveyScheduledAt: dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : null,
-      installScheduledAt: dto.installScheduledAt ? new Date(dto.installScheduledAt) : null,
-      expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : null,
+      surveyScheduledAt: surveyAt,
+      installScheduledAt: installAt,
+      expectedDeliveryAt: deliveryAt,
     })
+    // Chặn cứng: bàn giao phải sau giờ hẹn đo + thời gian khóa ca đo
+    if (surveyAt && deliveryAt) {
+      await this.surveyAssignment.assertDeliveryAfterSurvey(surveyAt, deliveryAt)
+    }
 
     const project = await this.prisma.project.create({
       data: {
@@ -567,10 +615,11 @@ export class ProjectsService {
         clientAddress: dto.clientAddress,
         ...(dto.system !== undefined && { system: dto.system }),
         ...(dto.aluminumColor !== undefined && { aluminumColor: dto.aluminumColor.trim() || null }),
-        ...(dto.surveyScheduledAt !== undefined && { surveyScheduledAt: new Date(dto.surveyScheduledAt) }),
-        ...(dto.installScheduledAt !== undefined && { installScheduledAt: new Date(dto.installScheduledAt) }),
-        ...(dto.expectedDeliveryAt !== undefined && { expectedDeliveryAt: new Date(dto.expectedDeliveryAt) }),
-        status: ProjectStatus.SURVEYING,
+        ...(surveyAt && { surveyScheduledAt: surveyAt }),
+        ...(installAt && { installScheduledAt: installAt }),
+        ...(deliveryAt && { expectedDeliveryAt: deliveryAt }),
+        // Luôn tạo ở PENDING; autoAssign sẽ chuyển sang SURVEYING khi có ngày hẹn đo
+        status: ProjectStatus.PENDING,
       },
     })
 
@@ -590,7 +639,12 @@ export class ProjectsService {
       },
     })
 
-    return project
+    if (!project.surveyScheduledAt) {
+      return { ...project, surveyAssignment: null }
+    }
+
+    const result = await this.runSurveyAutoAssign(project.id, userId)
+    return { ...(result.project ?? project), surveyAssignment: result.surveyAssignment }
   }
 
   /**
@@ -1294,7 +1348,7 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    if (project.status !== ProjectStatus.SURVEYING && project.status !== ProjectStatus.QUOTED) {
+    if (!SURVEY_ASSIGNABLE_STATUSES.includes(project.status)) {
       throw new BadRequestException('Công trình đã duyệt sản xuất, không thể thay đổi thông tin phân công!')
     }
 
@@ -1318,6 +1372,16 @@ export class ProjectsService {
 
     if (!surveyor) {
       throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị vô hiệu hóa')
+    }
+
+    if (dto.surveyQcId) {
+      const qc = await this.prisma.user.findFirst({
+        where: { id: dto.surveyQcId, role: UserRole.QC_INSPECTOR, isActive: true },
+        select: { id: true },
+      })
+      if (!qc) {
+        throw new BadRequestException('QC không tồn tại, không hoạt động hoặc không có role QC_INSPECTOR.')
+      }
     }
 
     // Project-level system is only a legacy/default hint; each actual Door has its own system.
@@ -1389,10 +1453,7 @@ export class ProjectsService {
           where: { id },
           select: { id: true, status: true },
         })
-        if (
-          !currentProject ||
-          (currentProject.status !== ProjectStatus.SURVEYING && currentProject.status !== ProjectStatus.QUOTED)
-        ) {
+        if (!currentProject || !SURVEY_ASSIGNABLE_STATUSES.includes(currentProject.status)) {
           throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi phân công.')
         }
 
@@ -1410,6 +1471,9 @@ export class ProjectsService {
           where: { id },
           data: {
             assignedToId: surveyor.id,
+            surveyorConflict: false,
+            ...(dto.surveyQcId !== undefined && { surveyQcId: dto.surveyQcId }),
+            ...(currentProject.status === ProjectStatus.PENDING && { status: ProjectStatus.SURVEYING }),
             ...(dto.clientName !== undefined && { clientName: dto.clientName }),
             ...(dto.clientPhone !== undefined && { clientPhone: dto.clientPhone }),
             ...(dto.clientAddress !== undefined && { clientAddress: dto.clientAddress }),
@@ -4744,6 +4808,12 @@ export class ProjectsService {
         expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
       }
       assertScheduleChain(nextSchedule)
+      if (nextSchedule.surveyScheduledAt && nextSchedule.expectedDeliveryAt) {
+        await this.surveyAssignment.assertDeliveryAfterSurvey(
+          nextSchedule.surveyScheduledAt,
+          nextSchedule.expectedDeliveryAt,
+        )
+      }
       await this.assertScheduleKeepsDoorTasks(id, nextSchedule)
     }
 
@@ -4775,7 +4845,13 @@ export class ProjectsService {
       },
     })
 
-    return updated
+    const shouldReassignSurvey =
+      dto.surveyScheduledAt !== undefined &&
+      (project.status === ProjectStatus.PENDING || project.status === ProjectStatus.SURVEYING)
+    if (!shouldReassignSurvey) return updated
+
+    const result = await this.runSurveyAutoAssign(id, userId)
+    return { ...(result.project ?? updated), surveyAssignment: result.surveyAssignment }
   }
 
   async updateSurveyorProjectDetails(id: string, dto: UpdateSurveyorProjectDetailsDto, surveyorId: string) {
