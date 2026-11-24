@@ -40,7 +40,6 @@ describe('ProjectsService customer quote', () => {
       discountValue: 0,
       discountAmount: 0,
       totalQuoted: 1_500_000,
-      totalProjectPrice: 1_500_000,
       depositPaid: 500_000,
       pendingDepositPaid: null,
       remainingAmount: 1_000_000,
