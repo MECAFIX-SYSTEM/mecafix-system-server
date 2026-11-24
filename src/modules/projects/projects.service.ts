@@ -1,31 +1,15 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 import {
-  Injectable,
-  NotFoundException,
-  ConflictException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
-  forwardRef,
+  Injectable,
+  NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common'
-import { PrismaService } from '../../database/prisma.service'
-import { CreateProjectDto } from './dto/create-project.dto'
-import { UpdateProjectDto } from './dto/update-project.dto'
-import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
-import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
-import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
-import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
-import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
-import { ApplyProjectDiscountDto } from './dto/apply-project-discount.dto'
-import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
-import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
-import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
-import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
-import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
-import { getAssignmentDurationMinutes } from './assignment-duration.util'
-import { CutListService, LONG_TX_OPTIONS } from '../doorCutItem/cutlist.service'
 import {
   AluminumSystem,
   DiscountType,
@@ -42,22 +26,16 @@ import {
   UserRole,
 } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/client'
-import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
-import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
-import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
-import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
-import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
-import { CompleteHandoverDto } from './dto/complete-handover.dto'
-import { CreateProjectExpenseDto } from './dto/create-project-expense.dto'
-import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
-import { CancelProjectDto } from './dto/cancel-project.dto'
-import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
-import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
-import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
-import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
-import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
-import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
-import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
+import { randomUUID } from 'node:crypto'
+import { PrismaService } from '../../database/prisma.service'
+import {
+  ProjectSchedule,
+  assertScheduleChain,
+  fmtVn,
+  getKindWindow,
+  rangesOverlap,
+  taskStart,
+} from '../door-assignments/door-assignment-schedule.util'
 import {
   ACTIVE_TASK_STATUSES,
   CLEANING_PROJECT_STATUSES,
@@ -68,33 +46,54 @@ import {
   getStartGate,
   isTaskLateStart,
 } from '../door-assignments/door-task.constants'
+import { CutListService, LONG_TX_OPTIONS } from '../doorCutItem/cutlist.service'
 import {
-  ProjectSchedule,
-  assertScheduleChain,
-  fmtVn,
-  getKindWindow,
-  rangesOverlap,
-  taskStart,
-} from '../door-assignments/door-assignment-schedule.util'
-import { NotificationsService } from '../notifications/notifications.service'
-import { SurveyAssignmentService } from '../survey-assignment/surveyassignment.service'
-import { buildCutItems } from '../doorCutItem/cut-item-builder'
-import { randomUUID } from 'node:crypto'
-import {
+  DEFAULT_UNIT_PRICE_XINGFA_65,
   calculateDoorAreaM2,
   calculateDoorPriceBreakdown,
   calculateProjectAreaM2,
   calculateProjectQuoted,
-  DEFAULT_UNIT_PRICE_XINGFA_65,
   isSurveyDoorMeasured,
 } from '../doors/door-measurement.utils'
+import { NotificationsService } from '../notifications/notifications.service'
+import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
+import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
+import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
+import { SurveyAssignmentService } from '../survey-assignment/surveyassignment.service'
+import { getAssignmentDurationMinutes } from './assignment-duration.util'
+import { ApplyProjectDiscountDto } from './dto/apply-project-discount.dto'
+import { AssignFabricatorDto } from './dto/assign-fabricator.dto'
+import { AssignSurveyorDto } from './dto/assign-surveyor.dto'
+import { CancelProjectDto } from './dto/cancel-project.dto'
+import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { ConfirmDepositDto } from './dto/confirm-deposit.dto'
+import { CreateProjectExpenseDto } from './dto/create-project-expense.dto'
+import { CreateProjectDto } from './dto/create-project.dto'
+import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
+import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
+import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
+import { QcOverviewTab, QueryQcOverviewDto } from './dto/query-qc-overview.dto'
+import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
+import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
+import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
+import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
+import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
+import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
+import { SubmitWorkshopQcDto } from './dto/submit-workshop-qc.dto'
+import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
+import { UpdateProjectTotalPriceDto } from './dto/update-project-total-price.dto'
+import { UpdateProjectUnitPriceDto } from './dto/update-project-unit-price.dto'
+import { UpdateProjectDto } from './dto/update-project.dto'
+import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
+import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
+import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 
 /**
  * Giao thợ cắt được từ QUOTED (thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây
  * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
  * Cũng là các trạng thái mà thợ cắt được tính là "đang bận" với dự án đó.
  */
-const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.MANUFACTURING]
+const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.MANUFACTURING]
 
 /** Các trạng thái cho phép chủ xưởng giao tay thợ đo */
 const SURVEY_ASSIGNABLE_STATUSES: ProjectStatus[] = [
@@ -161,7 +160,10 @@ export class ProjectsService {
     if (uniqueProjects.length === 0) return new Map()
 
     const projectIds = uniqueProjects.map((project) => project.id)
-    const [trims, cutItems, requiredProfilesByProject] = await Promise.all([
+    const manufacturingIds = uniqueProjects
+      .filter((project) => project.status === ProjectStatus.MANUFACTURING)
+      .map((project) => project.id)
+    const [trims, cutItems, plans] = await Promise.all([
       this.prisma.projectProfileTrim.findMany({
         where: { projectId: { in: projectIds } },
         select: {
@@ -177,14 +179,10 @@ export class ProjectsService {
         where: { projectId: { in: projectIds } },
         select: { projectId: true, isCut: true, qcStatus: true },
       }),
-      Promise.all(
-        uniqueProjects
-          .filter((project) => project.status === ProjectStatus.QUOTED)
-          .map(async (project) => {
-            const items = await buildCutItems(this.prisma, project.id)
-            return [project.id, new Set(items.map((item) => item.ruleId))] as const
-          }),
-      ),
+      this.prisma.cutListPlan.findMany({
+        where: { projectId: { in: manufacturingIds } },
+        select: { projectId: true, ruleId: true },
+      }),
     ])
 
     const trimsByProject = new Map<string, typeof trims>()
@@ -199,7 +197,12 @@ export class ProjectsService {
       current.push(item)
       cutItemsByProject.set(item.projectId, current)
     }
-    const requiredProfiles = new Map(requiredProfilesByProject)
+    const requiredProfiles = new Map<string, Set<string>>()
+    for (const p of plans) {
+      const set = requiredProfiles.get(p.projectId) ?? new Set<string>()
+      set.add(p.ruleId)
+      requiredProfiles.set(p.projectId, set)
+    }
 
     return new Map(
       uniqueProjects.map((project) => {
@@ -5001,9 +5004,6 @@ export class ProjectsService {
       throw new BadRequestException('Chưa thể chốt sản xuất: bắt buộc có ít nhất một ảnh xác nhận khách chốt làm.')
     }
 
-    // 4. Thợ cắt đã kiểm + QC đã duyệt đạt mọi cây (kiểm trước khi upload ảnh để không sinh ảnh mồ côi)
-    await this.cutListService.assertReadyAndBuild(this.prisma, id)
-
     const uploadedEvidenceKeys: string[] = []
     for (const file of files) {
       const uploaded = await this.evidenceStorage.upload(
@@ -5042,6 +5042,10 @@ export class ProjectsService {
             customerConfirmationPendingDepositPaid: null,
           },
         })
+        if (updated.count !== 1) {
+          throw new ConflictException('Trạng thái project vừa thay đổi, hãy tải lại và thử lại')
+        }
+
         await this.cutListService.saveProductionCutList(tx, id, shopOwnerId)
 
         const confirmedProject = await tx.project.findUniqueOrThrow({ where: { id } })
