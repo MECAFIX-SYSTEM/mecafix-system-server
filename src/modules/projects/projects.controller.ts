@@ -44,6 +44,9 @@ import { SubmitSurveyQcDto } from './dto/submit-survey-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { CreateProjectExpenseDto } from './dto/create-project-expense.dto'
+import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
+import { CancelProjectDto } from './dto/cancel-project.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
@@ -849,21 +852,145 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   }
 
   @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Get(':id/handover-settlement')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Bảng tính đối soát thu tiền cuối trước khi chốt bàn giao',
+    description:
+      'Tính tổng tiền phải thu cuối = Tổng báo giá - Tiền cọc + Phát sinh khách trả. Nếu người gọi là SHOP_OWNER sẽ hiển thị thêm chi phí vật tư, nhân công, chi phí phát sinh xưởng chịu và lợi nhuận ước tính (QC sẽ bị ẩn thông tin chi phí và lợi nhuận).',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Bảng tính đối soát thu tiền cuối' })
+  async getHandoverSettlement(@Param('id') id: string, @CurrentUser() user: User) {
+    return this.projectsService.getHandoverSettlement(id, user.role)
+  }
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
   @Post(':id/complete-handover')
   @Roles(UserRole.SHOP_OWNER)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage() }))
+  @ApiConsumes('multipart/form-data', 'application/json')
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xác nhận hoàn tất nghiệm thu bàn giao công trình (HANDED_OVER)',
     description: `
 Chủ xưởng bấm hoàn tất bàn giao sau khi toàn bộ cửa đã được QC nghiệm thu vệ sinh đạt chuẩn (100% bộ cửa có \`handoverQcStatus = PASSED\`).
-Công trình chính thức chuyển trạng thái sang \`HANDED_OVER\`.
+Công trình chính thức chuyển trạng thái sang \`HANDED_OVER\`, tự động tính toán lợi nhuận gộp thực tế (actualGrossProfit) và lưu ảnh chứng từ thanh toán cuối (nếu có).
 Hệ thống bắn thông báo hoàn tất đến Chủ xưởng, QC và toàn bộ đội thợ thi công.
     `,
   })
   @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
   @ApiBody({ type: CompleteHandoverDto, required: false })
   @ApiResponse({ status: 200, description: 'Công trình hoàn tất bàn giao thành công' })
-  async completeHandover(@Param('id') id: string, @Body() dto: CompleteHandoverDto, @CurrentUser() user: User) {
-    return this.projectsService.completeHandover(id, user.id, dto)
+  async completeHandover(
+    @Param('id') id: string,
+    @Body() dto: CompleteHandoverDto,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.projectsService.completeHandover(id, user.id, dto, file)
+  }
+
+  // =========================================================================
+  // QUẢN LÝ CHI PHÍ PHÁT SINH (PROJECT EXPENSES)
+  // =========================================================================
+
+  @ApiTags('Quản lý chi phí phát sinh')
+  @Post(':id/expenses')
+  @Roles(UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER, UserRole.WORKSHOP_FABRICATOR)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage() }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / THỢ] Thêm một khoản chi phí phát sinh (kèm ảnh hóa đơn/chứng từ)',
+    description:
+      'Chỉ được nhập khi công trình đang ở giai đoạn sản xuất hoặc lắp đặt. Thợ gửi chi phí sẽ mặc định người chịu là WORKSHOP (xưởng chịu); chỉ SHOP_OWNER mới có quyền gán CLIENT (khách trả). Validate amount > 0.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 201, description: 'Thêm khoản chi phí thành công' })
+  async createExpense(
+    @Param('id') id: string,
+    @Body() dto: CreateProjectExpenseDto,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.projectsService.createExpense(id, dto, user.id, user.role, file)
+  }
+
+  @ApiTags('Quản lý chi phí phát sinh')
+  @Get(':id/expenses')
+  @Roles(UserRole.SHOP_OWNER, UserRole.ON_SITE_INSTALLER, UserRole.WORKSHOP_FABRICATOR, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / THỢ / QC] Xem danh sách và bảng tổng kết chi phí phát sinh của công trình',
+    description:
+      'Trả về tổng chi phí phát sinh (totalExpenses), chi phí khách chịu (clientPayTotal), chi phí xưởng chịu (workshopPayTotal) và danh sách chi tiết các khoản kèm URL xem ảnh hóa đơn.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Danh sách và tổng kết chi phí phát sinh' })
+  async findExpenses(@Param('id') id: string) {
+    return this.projectsService.findExpenses(id)
+  }
+
+  @ApiTags('Quản lý chi phí phát sinh')
+  @Patch(':id/expenses/:expenseId')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Chỉnh sửa khoản chi phí phát sinh (nội dung, số tiền, bên chịu chi phí)',
+    description: 'Chỉ SHOP_OWNER được chỉnh sửa. Không thể chỉnh sửa khi dự án đã HANDED_OVER hoặc đã CANCELLED.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiParam({ name: 'expenseId', description: 'ID khoản chi phí (UUID)' })
+  @ApiResponse({ status: 200, description: 'Cập nhật khoản chi phí thành công' })
+  async updateExpense(
+    @Param('id') id: string,
+    @Param('expenseId') expenseId: string,
+    @Body() dto: UpdateProjectExpenseDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.projectsService.updateExpense(id, expenseId, dto, user.id)
+  }
+
+  @ApiTags('Quản lý chi phí phát sinh')
+  @Delete(':id/expenses/:expenseId')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xóa khoản chi phí phát sinh',
+    description: 'Chỉ SHOP_OWNER được xóa. Không thể xóa khi dự án đã HANDED_OVER hoặc đã CANCELLED.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiParam({ name: 'expenseId', description: 'ID khoản chi phí (UUID)' })
+  @ApiResponse({ status: 200, description: 'Xóa khoản chi phí thành công' })
+  async deleteExpense(@Param('id') id: string, @Param('expenseId') expenseId: string, @CurrentUser() user: User) {
+    return this.projectsService.deleteExpense(id, expenseId, user.id)
+  }
+
+  // =========================================================================
+  // HỦY ĐƠN HÀNG CÓ CỌC (CANCEL PROJECT)
+  // =========================================================================
+
+  @ApiTags('Hủy đơn & Xử lý cọc')
+  @Post(':id/cancel')
+  @Roles(UserRole.SHOP_OWNER)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage() }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Hủy đơn hàng và lưu chứng từ hoàn trả cọc (CANCELLED)',
+    description: `
+Chuyển trạng thái công trình sang \`CANCELLED\`.
+- Điều kiện số tiền hoàn cọc: 0 <= refundAmount <= depositPaid (nếu đã nhận cọc).
+- Nếu refundAmount > 0: Bắt buộc đính kèm ảnh chứng từ hoàn cọc (biên lai chuyển khoản).
+- Nếu refundAmount = 0 (khách mất cọc): Không bắt buộc đính kèm ảnh chuyển khoản.
+- Tự động đóng tất cả các task thi công đang dở của thợ (TODO, IN_PROGRESS, REWORK -> DONE) để tránh tồn đọng hoặc báo trễ hạn.
+- Dự án CANCELLED sẽ tự động bị loại khỏi thống kê doanh thu và báo cáo chiết khấu.
+    `,
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Hủy đơn hàng thành công' })
+  async cancelProject(
+    @Param('id') id: string,
+    @Body() dto: CancelProjectDto,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.projectsService.cancelProject(id, dto, user.id, file)
   }
 
   @Patch(':id/unit-price')

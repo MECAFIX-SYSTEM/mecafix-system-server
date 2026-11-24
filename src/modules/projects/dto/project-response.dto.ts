@@ -185,6 +185,26 @@ export class ProjectResponseDto {
   remainingAmount?: number
 
   @ApiPropertyOptional({
+    example: 'Khách đổi thiết kế không làm nữa',
+    nullable: true,
+    description: 'Lý do hủy đơn hàng',
+  })
+  cancelReason?: string | null
+
+  @ApiPropertyOptional({
+    example: '2026-11-24T10:00:00.000Z',
+    nullable: true,
+    description: 'Thời điểm hủy đơn hàng',
+  })
+  cancelledAt?: Date | null
+
+  @ApiPropertyOptional({
+    example: 2000000,
+    description: 'Số tiền xưởng đã hoàn cọc lại cho khách (VNĐ)',
+  })
+  refundAmount?: number
+
+  @ApiPropertyOptional({
     example: 'Đã kiểm tra kích thước lọt lòng',
     description: 'Ghi chú kỹ thuật khi phê duyệt sản xuất',
   })

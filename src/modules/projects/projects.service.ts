@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
+
 import {
   Injectable,
   NotFoundException,
@@ -27,6 +29,7 @@ import {
   AluminumSystem,
   DiscountType,
   DoorType,
+  ExpenseType,
   GlassOrderStatus,
   Prisma,
   ProjectStatus,
@@ -44,6 +47,9 @@ import { SubmitGlassQcDto } from './dto/submit-glass-qc.dto'
 import { SubmitSiteQcDto } from './dto/submit-site-qc.dto'
 import { SubmitHandoverQcDto } from './dto/submit-handover-qc.dto'
 import { CompleteHandoverDto } from './dto/complete-handover.dto'
+import { CreateProjectExpenseDto } from './dto/create-project-expense.dto'
+import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
+import { CancelProjectDto } from './dto/cancel-project.dto'
 import { QueryQcOverviewDto, QcOverviewTab } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
@@ -137,8 +143,9 @@ export class ProjectsService {
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => QcEvidenceStorageService))
     private readonly evidenceStorage: QcEvidenceStorageService,
+    @Optional()
     @Inject(forwardRef(() => SurveyAssignmentService))
-    private readonly surveyAssignment: SurveyAssignmentService,
+    private readonly surveyAssignment?: SurveyAssignmentService,
     @Optional()
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
@@ -561,6 +568,15 @@ export class ProjectsService {
 
   /** Chạy phân công tự động thợ đo; lỗi không làm hỏng thao tác chính mà được trả về trong response */
   private async runSurveyAutoAssign(projectId: string, userId: string): Promise<SurveyAutoAssignOutcome> {
+    if (!this.surveyAssignment) {
+      return {
+        project: null,
+        surveyAssignment: {
+          success: false,
+          error: 'Chức năng tự động phân công chưa sẵn sàng.',
+        },
+      }
+    }
     try {
       const { project, ...summary } = await this.surveyAssignment.autoAssign(projectId, userId)
       return { project, surveyAssignment: { success: true, ...summary } }
@@ -602,7 +618,7 @@ export class ProjectsService {
       expectedDeliveryAt: deliveryAt,
     })
     // Chặn cứng: bàn giao phải sau giờ hẹn đo + thời gian khóa ca đo
-    if (surveyAt && deliveryAt) {
+    if (surveyAt && deliveryAt && this.surveyAssignment) {
       await this.surveyAssignment.assertDeliveryAfterSurvey(surveyAt, deliveryAt)
     }
 
@@ -2289,6 +2305,7 @@ export class ProjectsService {
 
     const where: Prisma.ProjectWhereInput = {
       discountAmount: { gt: 0 },
+      status: { not: ProjectStatus.CANCELLED },
     }
 
     if (query.discountType) {
@@ -2394,6 +2411,7 @@ export class ProjectsService {
   async getDiscountStatistics(query: DiscountStatisticsQueryDto) {
     const where: Prisma.ProjectWhereInput = {
       discountAmount: { gt: 0 },
+      status: { not: ProjectStatus.CANCELLED },
     }
 
     if (query.startDate || query.endDate) {
@@ -3561,17 +3579,422 @@ export class ProjectsService {
   }
 
   /**
+   * [CHI PHÍ PHÁT SINH] Thêm một khoản chi phí phát sinh cho công trình
+   * - Thợ chỉ được tạo với payer = 'WORKSHOP'. Chỉ SHOP_OWNER mới được chọn payer = 'CLIENT'.
+   * - Chỉ được tạo khi công trình đang ở giai đoạn sản xuất hoặc lắp đặt.
+   * - Chặn khi đã bàn giao (HANDED_OVER) hoặc đã hủy (CANCELLED).
+   */
+  async createExpense(
+    projectId: string,
+    dto: CreateProjectExpenseDto,
+    userId: string,
+    userRole: UserRole,
+    file?: QcEvidenceFile,
+  ) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, code: true, status: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    if (project.status === ProjectStatus.HANDED_OVER || project.status === ProjectStatus.CANCELLED) {
+      throw new BadRequestException('Công trình đã kết thúc hoặc đã hủy, không thể thêm chi phí phát sinh.')
+    }
+
+    const allowedStatuses: ProjectStatus[] = [
+      ProjectStatus.MANUFACTURING,
+      ProjectStatus.READY_TO_SHIP,
+      ProjectStatus.INSTALLING,
+      ProjectStatus.QC_PASSED,
+      ProjectStatus.HANDING_OVER,
+    ]
+    if (!allowedStatuses.includes(project.status)) {
+      throw new BadRequestException(
+        `Chỉ được nhập chi phí phát sinh khi công trình ở giai đoạn sản xuất hoặc lắp đặt (hiện tại: ${project.status}).`,
+      )
+    }
+
+    // Phân quyền: Thợ không được tự ý gán CLIENT
+    let payer = dto.payer ?? 'WORKSHOP'
+    if (userRole !== UserRole.SHOP_OWNER) {
+      payer = 'WORKSHOP'
+    } else if (!['CLIENT', 'WORKSHOP'].includes(payer)) {
+      payer = 'WORKSHOP'
+    }
+
+    let evidenceKey: string | null = null
+    if (file) {
+      const uploaded = await this.evidenceStorage.upload(projectId, QcEvidenceCategory.EXPENSE, file, userId)
+      evidenceKey = uploaded.key
+    }
+
+    const expense = await this.prisma.projectExpense.create({
+      data: {
+        projectId,
+        title: dto.title.trim(),
+        amount: new Decimal(dto.amount),
+        type: dto.type ?? ExpenseType.INCIDENTAL,
+        payer,
+        evidenceKey,
+        createdById: userId,
+      },
+      include: {
+        createdBy: { select: { id: true, fullName: true, role: true } },
+      },
+    })
+
+    const evidenceUrl = expense.evidenceKey
+      ? await this.evidenceStorage.createDownloadUrl(projectId, expense.evidenceKey)
+      : null
+
+    return {
+      id: expense.id,
+      projectId: expense.projectId,
+      title: expense.title,
+      amount: Number(expense.amount),
+      type: expense.type,
+      payer: expense.payer,
+      evidenceKey: expense.evidenceKey,
+      evidenceUrl,
+      createdBy: expense.createdBy,
+      createdAt: expense.createdAt,
+      updatedAt: expense.updatedAt,
+    }
+  }
+
+  /**
+   * [CHI PHÍ PHÁT SINH] Lấy danh sách chi phí phát sinh kèm tổng kết dòng tiền
+   */
+  async findExpenses(projectId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    const expenses = await this.prisma.projectExpense.findMany({
+      where: { projectId },
+      include: {
+        createdBy: { select: { id: true, fullName: true, role: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    let totalExpenses = 0
+    let clientPayTotal = 0
+    let workshopPayTotal = 0
+
+    const items = await Promise.all(
+      expenses.map(async (e) => {
+        const amt = Number(e.amount)
+        totalExpenses += amt
+        if (e.payer === 'CLIENT') {
+          clientPayTotal += amt
+        } else {
+          workshopPayTotal += amt
+        }
+        const evidenceUrl = e.evidenceKey
+          ? await this.evidenceStorage.createDownloadUrl(projectId, e.evidenceKey)
+          : null
+        return {
+          id: e.id,
+          projectId: e.projectId,
+          title: e.title,
+          amount: amt,
+          type: e.type,
+          payer: e.payer,
+          evidenceKey: e.evidenceKey,
+          evidenceUrl,
+          createdBy: e.createdBy,
+          createdAt: e.createdAt,
+          updatedAt: e.updatedAt,
+        }
+      }),
+    )
+
+    return {
+      summary: {
+        totalExpenses,
+        clientPayTotal,
+        workshopPayTotal,
+      },
+      items,
+    }
+  }
+
+  /**
+   * [CHI PHÍ PHÁT SINH] Chủ xưởng chỉnh sửa chi phí (đặc biệt đổi người chịu tiền WORKSHOP <-> CLIENT)
+   */
+  async updateExpense(projectId: string, expenseId: string, dto: UpdateProjectExpenseDto, shopOwnerId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, status: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status === ProjectStatus.HANDED_OVER || project.status === ProjectStatus.CANCELLED) {
+      throw new BadRequestException('Công trình đã kết thúc hoặc đã hủy, không thể chỉnh sửa chi phí phát sinh.')
+    }
+
+    const expense = await this.prisma.projectExpense.findUnique({
+      where: { id: expenseId },
+    })
+    if (!expense || expense.projectId !== projectId) {
+      throw new NotFoundException('Không tìm thấy khoản chi phí phát sinh')
+    }
+
+    const updated = await this.prisma.projectExpense.update({
+      where: { id: expenseId },
+      data: {
+        ...(dto.title && { title: dto.title.trim() }),
+        ...(dto.amount && { amount: new Decimal(dto.amount) }),
+        ...(dto.type && { type: dto.type }),
+        ...(dto.payer && { payer: dto.payer }),
+      },
+      include: {
+        createdBy: { select: { id: true, fullName: true, role: true } },
+      },
+    })
+
+    const evidenceUrl = updated.evidenceKey
+      ? await this.evidenceStorage.createDownloadUrl(projectId, updated.evidenceKey)
+      : null
+
+    return {
+      id: updated.id,
+      projectId: updated.projectId,
+      title: updated.title,
+      amount: Number(updated.amount),
+      type: updated.type,
+      payer: updated.payer,
+      evidenceKey: updated.evidenceKey,
+      evidenceUrl,
+      createdBy: updated.createdBy,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    }
+  }
+
+  /**
+   * [CHI PHÍ PHÁT SINH] Xóa một khoản chi phí phát sinh
+   */
+  async deleteExpense(projectId: string, expenseId: string, shopOwnerId: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, status: true },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status === ProjectStatus.HANDED_OVER || project.status === ProjectStatus.CANCELLED) {
+      throw new BadRequestException('Công trình đã kết thúc hoặc đã hủy, không thể xóa chi phí phát sinh.')
+    }
+
+    const expense = await this.prisma.projectExpense.findUnique({
+      where: { id: expenseId },
+    })
+    if (!expense || expense.projectId !== projectId) {
+      throw new NotFoundException('Không tìm thấy khoản chi phí phát sinh')
+    }
+
+    await this.prisma.projectExpense.delete({ where: { id: expenseId } })
+    return { message: 'Đã xóa khoản chi phí phát sinh thành công' }
+  }
+
+  /**
+   * [BÀN GIAO] Bảng tính đối soát thu tiền cuối trước khi bấm bàn giao
+   * - Bảo mật: Chỉ trả materialCost, laborCost, estimatedProfit cho SHOP_OWNER
+   */
+  async getHandoverSettlement(projectId: string, userRole: UserRole) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        totalQuoted: true,
+        depositPaid: true,
+        materialCost: true,
+        laborCost: true,
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    const expenses = await this.prisma.projectExpense.findMany({
+      where: { projectId },
+      select: { amount: true, payer: true },
+    })
+    let clientExtraExpenses = 0
+    let workshopExpenses = 0
+    for (const e of expenses) {
+      const amt = Number(e.amount)
+      if (e.payer === 'CLIENT') {
+        clientExtraExpenses += amt
+      } else {
+        workshopExpenses += amt
+      }
+    }
+    const totalQuoted = Number(project.totalQuoted)
+    const depositPaid = Number(project.depositPaid)
+    const finalReceivableAmount = Math.max(0, totalQuoted - depositPaid + clientExtraExpenses)
+
+    const isShopOwner = userRole === UserRole.SHOP_OWNER
+    const materialCost = isShopOwner ? Number(project.materialCost) : undefined
+    const laborCost = isShopOwner ? Number(project.laborCost) : undefined
+    const workshopExp = isShopOwner ? workshopExpenses : undefined
+    const estimatedProfit = isShopOwner
+      ? totalQuoted +
+        clientExtraExpenses -
+        (Number(project.materialCost) + Number(project.laborCost) + workshopExpenses)
+      : undefined
+
+    return {
+      projectId: project.id,
+      projectCode: project.code,
+      projectName: project.name,
+      status: project.status,
+      totalQuoted,
+      depositPaid,
+      clientExtraExpenses,
+      finalReceivableAmount,
+      ...(isShopOwner && {
+        materialCost,
+        laborCost,
+        workshopExpenses: workshopExp,
+        estimatedProfit,
+      }),
+    }
+  }
+
+  /**
+   * [HỦY ĐƠN] Hủy đơn hàng và lưu chứng từ hoàn trả cọc
+   * - 0 <= refundAmount <= depositPaid (nếu depositPaid > 0)
+   * - Bắt buộc bill nếu refundAmount > 0; nếu mất cọc (refundAmount = 0) thì không cần bill
+   * - Đóng sạch các task đang dở của thợ
+   * - Chuyển sang CANCELLED và loại khỏi doanh thu
+   */
+  async cancelProject(id: string, dto: CancelProjectDto, shopOwnerId: string, file?: QcEvidenceFile) {
+    const project = await this.prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        depositPaid: true,
+        customerConfirmationPendingDepositPaid: true,
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status === ProjectStatus.HANDED_OVER) {
+      throw new BadRequestException('Công trình đã hoàn tất bàn giao, không thể hủy đơn.')
+    }
+    if (project.status === ProjectStatus.CANCELLED) {
+      throw new BadRequestException('Công trình đã được hủy trước đó rồi.')
+    }
+
+    const depositPaid = Number(project.depositPaid) || 0
+    const pendingDeposit =
+      project.customerConfirmationPendingDepositPaid != null
+        ? Number(project.customerConfirmationPendingDepositPaid)
+        : 0
+    const refundAmount = dto.refundAmount ?? 0
+
+    if (depositPaid > 0) {
+      if (refundAmount < 0 || refundAmount > depositPaid) {
+        throw new BadRequestException(
+          `Số tiền hoàn cọc (${refundAmount.toLocaleString('vi-VN')} đ) phải nằm trong khoảng từ 0 đ đến số tiền cọc đã nhận (${depositPaid.toLocaleString('vi-VN')} đ).`,
+        )
+      }
+      if (refundAmount > 0 && !file) {
+        throw new BadRequestException(
+          'Bắt buộc phải đính kèm ảnh chứng từ (biên lai/ảnh chuyển khoản) khi hoàn lại tiền cọc cho khách.',
+        )
+      }
+    } else {
+      if (refundAmount > 0) {
+        throw new BadRequestException(
+          'Dự án chưa từng duyệt nhận tiền cọc chính thức vào sổ quỹ, số tiền hoàn cọc phải bằng 0.',
+        )
+      }
+    }
+
+    let refundEvidenceKey: string | null = null
+    if (file && refundAmount > 0) {
+      const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.CANCEL, file, shopOwnerId)
+      refundEvidenceKey = uploaded.key
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const p = await tx.project.update({
+        where: { id },
+        data: {
+          status: ProjectStatus.CANCELLED,
+          customerConfirmationPendingDepositPaid: null,
+          cancelReason: dto.cancelReason.trim(),
+          cancelledAt: new Date(),
+          cancelledById: shopOwnerId,
+          refundAmount: new Decimal(refundAmount),
+          refundEvidenceKey,
+        },
+      })
+
+      // Đóng toàn bộ các task đang dở của thợ để không bị treo việc hay trễ hạn
+      await tx.task.updateMany({
+        where: {
+          projectId: id,
+          status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+        },
+        data: {
+          status: TaskStatus.DONE,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: shopOwnerId,
+          action: 'CANCEL_PROJECT',
+          targetEntity: 'Project',
+          targetId: id,
+          metaData: {
+            projectCode: project.code,
+            cancelReason: dto.cancelReason,
+            refundAmount,
+            depositPaid,
+            hadPendingDeposit: pendingDeposit > 0,
+          },
+        },
+      })
+
+      return p
+    })
+
+    return {
+      message: `Đã hủy đơn hàng ${project.code} thành công. Trạng thái công trình chuyển sang CANCELLED.`,
+      project: {
+        id: updated.id,
+        code: updated.code,
+        status: updated.status,
+        cancelReason: updated.cancelReason,
+        refundAmount: Number(updated.refundAmount),
+        cancelledAt: updated.cancelledAt,
+      },
+    }
+  }
+
+  /**
    * [Luồng 5] Chủ xưởng (SHOP_OWNER) xác nhận hoàn tất nghiệm thu bàn giao công trình
    * - Điều kiện: 100% các bộ cửa của công trình phải có handoverQcStatus === PASSED.
    * - Trạng thái công trình chuyển sang HANDED_OVER.
    */
-  async completeHandover(id: string, shopOwnerId: string, dto?: CompleteHandoverDto) {
+  async completeHandover(id: string, shopOwnerId: string, dto?: CompleteHandoverDto, file?: QcEvidenceFile) {
     const project = await this.prisma.project.findUnique({
       where: { id },
       select: {
         id: true,
         code: true,
         status: true,
+        totalQuoted: true,
+        materialCost: true,
+        laborCost: true,
         assignedInstallers: { select: { id: true, fullName: true, phone: true } },
       },
     })
@@ -3620,11 +4043,40 @@ export class ProjectsService {
       )
     }
 
+    let finalPaymentEvidenceKey: string | null = null
+    if (file) {
+      const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.FINAL_HANDOVER, file, shopOwnerId)
+      finalPaymentEvidenceKey = uploaded.key
+    }
+
+    const expenses = await this.prisma.projectExpense.findMany({
+      where: { projectId: id },
+      select: { amount: true, payer: true },
+    })
+    let clientExtra = 0
+    let workshopExp = 0
+    for (const e of expenses) {
+      if (e.payer === 'CLIENT') clientExtra += Number(e.amount)
+      else workshopExp += Number(e.amount)
+    }
+
+    const totalRevenue = Number(project.totalQuoted) + clientExtra
+    const materialCost = Number(project.materialCost)
+    const laborCost = Number(project.laborCost)
+    const actualGrossProfit = totalRevenue - (materialCost + laborCost + workshopExp)
+
     const updatedProject = await this.prisma.$transaction(async (tx) => {
       const proj = await tx.project.update({
         where: { id },
         data: {
           status: ProjectStatus.HANDED_OVER,
+          siteExpenses: new Decimal(workshopExp),
+          actualGrossProfit: new Decimal(actualGrossProfit),
+          ...(finalPaymentEvidenceKey && {
+            finalPaymentEvidenceKey,
+            finalPaymentReceivedAt: new Date(),
+            finalPaymentReceivedById: shopOwnerId,
+          }),
         },
       })
 
@@ -3638,6 +4090,9 @@ export class ProjectsService {
             projectCode: project.code,
             note: dto?.note ?? null,
             totalDoors,
+            totalRevenue,
+            actualGrossProfit,
+            finalPaymentEvidenceKey,
           },
         },
       })
@@ -3659,6 +4114,7 @@ export class ProjectsService {
         id: updatedProject.id,
         code: updatedProject.code,
         status: updatedProject.status,
+        actualGrossProfit,
       },
     }
   }
@@ -4693,10 +5149,11 @@ export class ProjectsService {
       [ProjectStatus.PRODUCTION_CONFIRMED]: [ProjectStatus.MANUFACTURING],
       [ProjectStatus.MANUFACTURING]: [ProjectStatus.READY_TO_SHIP],
       [ProjectStatus.READY_TO_SHIP]: [ProjectStatus.INSTALLING],
-      [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED],
-      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDING_OVER],
+      [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED, ProjectStatus.HANDED_OVER],
+      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDING_OVER, ProjectStatus.HANDED_OVER],
       [ProjectStatus.HANDING_OVER]: [ProjectStatus.HANDED_OVER],
       [ProjectStatus.HANDED_OVER]: [],
+      [ProjectStatus.CANCELLED]: [],
     }
 
     const allowedStatuses = VALID_TRANSITIONS[project.status] || []
@@ -4808,7 +5265,7 @@ export class ProjectsService {
         expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
       }
       assertScheduleChain(nextSchedule)
-      if (nextSchedule.surveyScheduledAt && nextSchedule.expectedDeliveryAt) {
+      if (nextSchedule.surveyScheduledAt && nextSchedule.expectedDeliveryAt && this.surveyAssignment) {
         await this.surveyAssignment.assertDeliveryAfterSurvey(
           nextSchedule.surveyScheduledAt,
           nextSchedule.expectedDeliveryAt,
@@ -4933,6 +5390,18 @@ export class ProjectsService {
 
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const depositPaid = Number(project.depositPaid) || 0
+    const pendingDeposit =
+      project.customerConfirmationPendingDepositPaid != null
+        ? Number(project.customerConfirmationPendingDepositPaid)
+        : 0
+    if (depositPaid > 0 || pendingDeposit > 0) {
+      const depositDisplay = (depositPaid > 0 ? depositPaid : pendingDeposit).toLocaleString('vi-VN')
+      throw new BadRequestException(
+        `Công trình đã phát sinh giao dịch tiền cọc (${depositDisplay} đ). Không được phép xóa trực tiếp. Vui lòng sử dụng tính năng Hủy đơn & Hoàn cọc (POST /api/v1/projects/${id}/cancel) để lưu vết chứng từ kế toán.`,
+      )
     }
 
     if (project.status !== ProjectStatus.SURVEYING) {
