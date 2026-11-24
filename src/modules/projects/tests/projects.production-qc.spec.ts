@@ -56,6 +56,13 @@ describe('ProjectsService production QC flow', () => {
     user: {
       findMany: mockAsync(),
     },
+    projectExpense: {
+      findMany: mockAsync(),
+      create: mockAsync(),
+      findUnique: mockAsync(),
+      update: mockAsync(),
+      delete: mockAsync(),
+    },
   }
 
   const prisma = {
@@ -103,6 +110,7 @@ describe('ProjectsService production QC flow', () => {
     })
     tx.task.findMany.mockResolvedValue([])
     tx.user.findMany.mockResolvedValue([])
+    tx.projectExpense.findMany.mockResolvedValue([])
   })
 
   it('moves a project to MANUFACTURING only after cutting QC passes', async () => {
