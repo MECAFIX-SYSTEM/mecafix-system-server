@@ -40,6 +40,10 @@ describe('ProjectsService customer quote', () => {
       discountValue: 0,
       discountAmount: 0,
       totalQuoted: 1_500_000,
+      totalProjectPrice: 1_500_000,
+      depositPaid: 500_000,
+      pendingDepositPaid: null,
+      remainingAmount: 1_000_000,
     } as Awaited<ReturnType<ProjectsService['findOne']>>)
 
     await expect(service.getCustomerQuote('project-1')).resolves.toEqual(
@@ -48,6 +52,9 @@ describe('ProjectsService customer quote', () => {
         customer: { name: 'Customer', phone: '0900000000', address: 'Address' },
         doors: [expect.objectContaining({ code: 'D1', totalDoorPrice: 1_500_000 })],
         totalQuoted: 1_500_000,
+        depositPaid: 500_000,
+        pendingDepositPaid: null,
+        remainingAmount: 1_000_000,
       }),
     )
   })
