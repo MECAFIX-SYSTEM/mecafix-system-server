@@ -19,6 +19,7 @@ enum UserRole {
 }
 
 enum ProjectStatus {
+  PENDING // 0 khi dự án mới khởi tạo chưa có ngày bàn giao và ngày đo
   SURVEYING // 1. Khảo sát đo đạc hiện trường
   QUOTED // 2. Đã bóc tách & sinh báo giá
   PRODUCTION_CONFIRMED // 3. Đã nhận cọc & chốt đơn
@@ -208,7 +209,7 @@ model Project {
   clientAddress      String        @db.Text
   aluminumColor      String?
   expectedDeliveryAt DateTime?
-  status             ProjectStatus @default(SURVEYING)
+  status             ProjectStatus @default(PENDING)
 
   // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
   assignedToId         String?
@@ -216,6 +217,8 @@ model Project {
   assignedFabricatorId String?
   assignedFabricator   User?   @relation("AssignedFabricatorProjects", fields: [assignedFabricatorId], references: [id])
   assignedInstallers   User[]  @relation("AssignedInstallerProjects")
+  surveyQcId           String? // QC đi cùng thợ đo
+  surveyorConflict     Boolean @default(false) // true = "Chưa có người đo (Trùng lịch)"
   system               String  @default("XINGFA_65")
   customSystemName     String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
   glassType            String  @default("TEMPERED_8MM")

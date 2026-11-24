@@ -16,10 +16,10 @@ import { AluminumProfilesModule } from './modules/aluminum-profiles/aluminum-pro
 import { QcModule } from './modules/qc/qc.module'
 import { DoorAssignmentsModule } from './modules/door-assignments/door-assignments.module'
 import { PricingCatalogModule } from './modules/pricing-catalog/pricing-catalog.module'
+import { SurveyAssignmentModule } from './modules/survey-assignment/surveyassignment.module'
 
 @Module({
   imports: [
-    AutoAssignmentConfigModule,
     // 1. Quản lý biến môi trường toàn cục (.env)
     ConfigModule.forRoot({
       isGlobal: true,
@@ -51,6 +51,7 @@ import { PricingCatalogModule } from './modules/pricing-catalog/pricing-catalog.
     DoorAssignmentsModule,
     PricingCatalogModule,
     AutoAssignmentConfigModule,
+    SurveyAssignmentModule,
   ],
 })
 export class AppModule {}

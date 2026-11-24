@@ -1,0 +1,509 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+  forwardRef,
+} from '@nestjs/common'
+import { Prisma, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { PrismaService } from '../../database/prisma.service'
+import { ACTIVE_TASK_STATUSES } from '../door-assignments/door-task.constants'
+import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
+import { NotificationsService } from '../notifications/notifications.service'
+import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
+import {
+  checkWorkingHours,
+  isSurveyConflict,
+  qcAvailableForSurvey,
+  requiredWorkshopQc,
+} from '../system-config/auto-assignment.calculator'
+import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
+import { PreviewSurveySlotDto } from './dto/preview-survey-slot.dto'
+
+type Db = Prisma.TransactionClient | PrismaService
+
+const MINUTE_MS = 60_000
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+/** Quét các ca đo của thợ trong N ngày tới để gợi ý mốc giờ trống */
+const SUGGEST_LOOKAHEAD_DAYS = 14
+const MAX_SUGGEST_ITERATIONS = 20
+/** Sai lệch đồng hồ cho phép khi so "giờ đo không được ở quá khứ" */
+const START_TOLERANCE_MS = 60_000
+
+const isSerializationFailure = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034'
+
+const countBy = (ids: (string | null)[]) => {
+  const map = new Map<string, number>()
+  for (const id of ids) if (id) map.set(id, (map.get(id) ?? 0) + 1)
+  return map
+}
+
+/** Khoảng thời gian một thợ đang bị giữ lịch (ms) */
+interface Interval {
+  start: number
+  end: number
+}
+
+/** Ca [t, t + lock) có chồng với khoảng đang giữ không (chạm biên là hợp lệ) */
+const slotOverlaps = (t: number, lockMs: number, iv: Interval) => t < iv.end && iv.start < t + lockMs
+
+/**
+ * Tìm thợ rảnh tại giờ requestedAt, dựa trên KHOẢNG giữ lịch (start -> max(dueAt, start + lock)).
+ * Nhờ vậy việc giao tay có thời hạn dài (vd 24h) cũng chặn được ca đo trong khoảng đó.
+ * Nếu tất cả đều kín: gợi ý mốc trống gần nhất (lặp tới khi thật sự có thợ rảnh).
+ */
+function findFreeSurveyors(requestedAt: Date, intervals: Map<string, Interval[]>, lockMs: number) {
+  const freeAt = (t: number) =>
+    [...intervals.entries()].filter(([, list]) => !list.some((iv) => slotOverlaps(t, lockMs, iv))).map(([id]) => id)
+
+  const available = freeAt(requestedAt.getTime())
+  if (available.length > 0 || intervals.size === 0) {
+    return { availableSurveyorIds: available, suggestedAt: null as Date | null }
+  }
+
+  let t = requestedAt.getTime()
+  for (let i = 0; i < MAX_SUGGEST_ITERATIONS; i++) {
+    // Mỗi thợ: mốc kết thúc muộn nhất trong các khoảng đang chặn giờ t. Lấy mốc sớm nhất giữa các thợ.
+    const candidates: number[] = []
+    for (const list of intervals.values()) {
+      const blocking = list.filter((iv) => slotOverlaps(t, lockMs, iv))
+      if (blocking.length > 0) candidates.push(Math.max(...blocking.map((iv) => iv.end)))
+    }
+    if (candidates.length === 0) break
+    t = Math.min(...candidates)
+    if (freeAt(t).length > 0) return { availableSurveyorIds: [], suggestedAt: new Date(t) }
+  }
+  return { availableSurveyorIds: [], suggestedAt: null as Date | null }
+}
+
+export interface PlanOptions {
+  /** Bỏ qua ca đo của chính dự án này khi quét trùng lịch */
+  excludeProjectId?: string
+  /** Ưu tiên giữ thợ này nếu họ vẫn rảnh ở khung giờ mới */
+  preferSurveyorId?: string | null
+  /** Ưu tiên giữ QC này nếu họ vẫn được phép đi cùng */
+  preferQcId?: string | null
+  expectedDeliveryAt?: Date | null
+  installScheduledAt?: Date | null
+}
+
+export interface SurveySlotPlan {
+  surveyAt: Date
+  lockMinutes: number
+  surveyor: { id: string; fullName: string } | null
+  qc: { id: string; fullName: string } | null
+  /** true = "Chưa có người đo (Trùng lịch)" */
+  surveyorConflict: boolean
+  /** Mốc giờ trống gần nhất khi tất cả thợ đều kín lịch */
+  suggestedAt: Date | null
+  /** true = không điều được QC đi cùng (giữ QC ở xưởng hoặc hết QC rảnh) */
+  qcHeldAtWorkshop: boolean
+  availableSurveyors: { id: string; fullName: string; activeTasks: number }[]
+  warnings: string[]
+}
+
+@Injectable()
+export class SurveyAssignmentService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: AutoAssignmentConfigService,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notificationsService?: NotificationsService,
+  ) {}
+
+  // ---------------------------------------------------------------------------
+  // Kiểm tra ngày bàn giao (chặn cứng) + cảnh báo định mức (mềm)
+  // ---------------------------------------------------------------------------
+  private assertDelivery(surveyAt: Date, deliveryAt: Date, cfg: AutoAssignmentConfigValues) {
+    const minDelivery = new Date(surveyAt.getTime() + cfg.surveySlotLockMinutes * MINUTE_MS)
+    if (deliveryAt.getTime() <= minDelivery.getTime()) {
+      throw new BadRequestException(
+        `Ngày giờ bàn giao dự kiến (${fmtVn(deliveryAt)}) phải sau giờ hẹn đo cộng ${cfg.surveySlotLockMinutes} phút (${fmtVn(minDelivery)}).`,
+      )
+    }
+  }
+
+  /** Dùng cho ProjectsService trước khi lưu dự án */
+  async assertDeliveryAfterSurvey(surveyAt: Date, deliveryAt: Date) {
+    this.assertDelivery(surveyAt, deliveryAt, await this.config.get())
+  }
+
+  private deliveryWarnings(surveyAt: Date, deliveryAt: Date, cfg: AutoAssignmentConfigValues): string[] {
+    const gapHours = (deliveryAt.getTime() - surveyAt.getTime()) / HOUR_MS
+    const gap = Math.round(gapHours * 10) / 10
+    const days = (h: number) => `${Math.round((h / 24) * 10) / 10} ngày`
+
+    if (gapHours < cfg.smallOrderMinHours) {
+      return [
+        `Từ lúc đo đến lúc bàn giao chỉ còn ${gap}h, thấp hơn mức tối thiểu ${cfg.smallOrderMinHours}h (${days(cfg.smallOrderMinHours)}) của đơn nhỏ. Đơn rất dễ bị ĐƠN GẤP.`,
+      ]
+    }
+    if (gapHours < cfg.mediumOrderMinHours) {
+      return [
+        `Khoảng cách ${gap}h chỉ đủ cho đơn nhỏ (tối đa ${cfg.smallOrderMaxDoors} bộ cửa). Đơn vừa cần tối thiểu ${cfg.mediumOrderMinHours}h (${days(cfg.mediumOrderMinHours)}).`,
+      ]
+    }
+    if (gapHours < cfg.largeOrderMinHours) {
+      return [
+        `Khoảng cách ${gap}h chỉ đủ cho đơn vừa (tối đa ${cfg.mediumOrderMaxDoors} bộ cửa). Đơn lớn cần tối thiểu ${cfg.largeOrderMinHours}h (${days(cfg.largeOrderMinHours)}).`,
+      ]
+    }
+    return []
+  }
+
+  // ---------------------------------------------------------------------------
+  // LẬP KẾ HOẠCH CHO 1 CA ĐO (không ghi DB)
+  // ---------------------------------------------------------------------------
+  async planSlot(db: Db, surveyAt: Date, opts: PlanOptions = {}): Promise<SurveySlotPlan> {
+    const cfg = await this.config.get()
+    const lockMs = cfg.surveySlotLockMinutes * MINUTE_MS
+    const warnings: string[] = []
+
+    if (surveyAt.getTime() < Date.now() - START_TOLERANCE_MS) {
+      warnings.push(`Giờ hẹn đo ${fmtVn(surveyAt)} đã ở quá khứ.`)
+    }
+    if (opts.expectedDeliveryAt) {
+      this.assertDelivery(surveyAt, opts.expectedDeliveryAt, cfg)
+      warnings.push(...this.deliveryWarnings(surveyAt, opts.expectedDeliveryAt, cfg))
+    }
+    if (opts.installScheduledAt) {
+      const surveyEnd = new Date(surveyAt.getTime() + lockMs)
+      if (surveyEnd.getTime() > opts.installScheduledAt.getTime()) {
+        warnings.push(
+          `Ca đo kết thúc lúc ${fmtVn(surveyEnd)}, muộn hơn ngày hẹn thi công ${fmtVn(opts.installScheduledAt)}.`,
+        )
+      }
+    }
+    const workingHours = checkWorkingHours(surveyAt, cfg)
+    if (workingHours.warning) warnings.push(workingHours.warning)
+
+    // ---- Thợ đo ----
+    const surveyors = await db.user.findMany({
+      where: { role: UserRole.SURVEYOR, isActive: true },
+      select: { id: true, fullName: true },
+    })
+    const surveyorIds = surveyors.map((s) => s.id)
+
+    // Lấy mọi task khảo sát đang giữ lịch: bắt đầu quanh giờ đo, HOẶC bắt đầu sớm hơn nhưng kéo dài qua giờ đo
+    const horizon = new Date(surveyAt.getTime() + SUGGEST_LOOKAHEAD_DAYS * DAY_MS)
+    const busyTasks = await db.task.findMany({
+      where: {
+        taskType: TaskType.SURVEY,
+        assignedToId: { in: surveyorIds },
+        status: { in: ACTIVE_TASK_STATUSES },
+        plannedStartAt: { not: null, lte: horizon },
+        OR: [{ plannedStartAt: { gte: new Date(surveyAt.getTime() - lockMs) } }, { dueAt: { gt: surveyAt } }],
+        ...(opts.excludeProjectId && { projectId: { not: opts.excludeProjectId } }),
+      },
+      select: { assignedToId: true, plannedStartAt: true, dueAt: true },
+    })
+    const intervals = new Map<string, Interval[]>(surveyorIds.map((id) => [id, []]))
+    for (const t of busyTasks) {
+      if (!t.plannedStartAt) continue
+      const start = t.plannedStartAt.getTime()
+      const end = Math.max(t.dueAt?.getTime() ?? 0, start + lockMs)
+      intervals.get(t.assignedToId)?.push({ start, end })
+    }
+
+    const loadRows = await db.task.findMany({
+      where: { assignedToId: { in: surveyorIds }, status: { not: TaskStatus.DONE } },
+      select: { assignedToId: true },
+    })
+    const surveyorLoad = countBy(loadRows.map((t) => t.assignedToId))
+
+    const found = findFreeSurveyors(surveyAt, intervals, lockMs)
+    const availableSet = new Set(found.availableSurveyorIds)
+    const available = surveyors
+      .filter((s) => availableSet.has(s.id))
+      .map((s) => ({ id: s.id, fullName: s.fullName, activeTasks: surveyorLoad.get(s.id) ?? 0 }))
+      .sort((a, b) => a.activeTasks - b.activeTasks || a.fullName.localeCompare(b.fullName, 'vi'))
+
+    const preferred = opts.preferSurveyorId ? available.find((s) => s.id === opts.preferSurveyorId) : undefined
+    const chosen = preferred ?? available[0] ?? null
+
+    let suggestedAt: Date | null = null
+    if (!chosen) {
+      if (surveyors.length === 0) {
+        warnings.unshift('Chưa có thợ đo nào đang hoạt động để phân công.')
+      } else {
+        suggestedAt = found.suggestedAt
+        warnings.unshift(
+          `Chưa có người đo (Trùng lịch): mọi thợ đo đều có ca trong ±${cfg.surveySlotLockMinutes} phút quanh ${fmtVn(surveyAt)}.` +
+            (suggestedAt ? ` Gợi ý giờ trống gần nhất: ${fmtVn(suggestedAt)}.` : ''),
+        )
+      }
+    }
+
+    // ---- QC đi cùng ----
+    let qc: { id: string; fullName: string } | null = null
+    let qcHeldAtWorkshop = false
+
+    if (chosen) {
+      const qcs = await db.user.findMany({
+        where: { role: UserRole.QC_INSPECTOR, isActive: true },
+        select: { id: true, fullName: true },
+      })
+      const qcIds = qcs.map((u) => u.id)
+      const manufacturingProjects = await db.project.count({ where: { status: ProjectStatus.MANUFACTURING } })
+
+      const qcProjects = await db.project.findMany({
+        where: {
+          surveyQcId: { in: qcIds },
+          status: ProjectStatus.SURVEYING,
+          ...(opts.excludeProjectId && { id: { not: opts.excludeProjectId } }),
+        },
+        select: { surveyQcId: true, surveyScheduledAt: true },
+      })
+      const qcLoad = countBy(qcProjects.map((p) => p.surveyQcId))
+      // QC đang đi đo ở ca trùng giờ
+      const busyQcIds = new Set(
+        qcProjects
+          .filter((p) => p.surveyQcId && p.surveyScheduledAt && isSurveyConflict(p.surveyScheduledAt, surveyAt, cfg))
+          .map((p) => p.surveyQcId),
+      )
+
+      const allowedOut = qcAvailableForSurvey(qcs.length, manufacturingProjects, cfg)
+      const canSend = allowedOut - busyQcIds.size
+      const freeQcs = qcs
+        .filter((u) => !busyQcIds.has(u.id))
+        .sort((a, b) => (qcLoad.get(a.id) ?? 0) - (qcLoad.get(b.id) ?? 0) || a.fullName.localeCompare(b.fullName, 'vi'))
+
+      if (canSend > 0 && freeQcs.length > 0) {
+        // Giữ QC cũ nếu họ vẫn rảnh, tránh đổi người và gửi thông báo thừa mỗi lần "Phân công lại"
+        qc = (opts.preferQcId ? freeQcs.find((u) => u.id === opts.preferQcId) : undefined) ?? freeQcs[0]
+      } else {
+        qcHeldAtWorkshop = true
+        warnings.push(
+          qcs.length === 0
+            ? 'Chưa có QC nào đang hoạt động: thợ đo đi một mình.'
+            : `Không điều được QC đi cùng (cần giữ ${requiredWorkshopQc(manufacturingProjects, cfg)} QC ở xưởng hoặc QC đang bận): thợ đo đi một mình.`,
+        )
+      }
+    }
+
+    return {
+      surveyAt,
+      lockMinutes: cfg.surveySlotLockMinutes,
+      surveyor: chosen ? { id: chosen.id, fullName: chosen.fullName } : null,
+      qc,
+      surveyorConflict: !chosen,
+      suggestedAt,
+      qcHeldAtWorkshop,
+      availableSurveyors: available,
+      warnings,
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // API xem trước (không ghi DB)
+  // ---------------------------------------------------------------------------
+  async preview(dto: PreviewSurveySlotDto) {
+    const current = dto.projectId
+      ? await this.prisma.project.findUnique({
+          where: { id: dto.projectId },
+          select: { assignedToId: true, surveyQcId: true, installScheduledAt: true },
+        })
+      : null
+
+    return this.planSlot(this.prisma, new Date(dto.surveyAt), {
+      excludeProjectId: dto.projectId,
+      preferSurveyorId: current?.assignedToId ?? null,
+      preferQcId: current?.surveyQcId ?? null,
+      installScheduledAt: current?.installScheduledAt ?? null,
+      expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : null,
+    })
+  }
+
+  // ---------------------------------------------------------------------------
+  // TỰ ĐỘNG PHÂN CÔNG THỢ ĐO + QC CHO 1 DỰ ÁN (ghi DB)
+  // Dùng khi: tạo dự án có surveyScheduledAt, sửa surveyScheduledAt, hoặc bấm "Phân công lại tự động"
+  // ---------------------------------------------------------------------------
+  async autoAssign(projectId: string, actorId: string) {
+    let result: {
+      project: Prisma.ProjectGetPayload<{
+        include: { assignedTo: { select: { id: true; fullName: true; phone: true; role: true } } }
+      }>
+      plan: SurveySlotPlan
+      projectCode: string
+      previousSurveyorId: string | null
+      previousQcId: string | null
+    }
+
+    try {
+      result = await this.prisma.$transaction(
+        async (tx) => {
+          const project = await tx.project.findUnique({
+            where: { id: projectId },
+            select: {
+              id: true,
+              code: true,
+              status: true,
+              surveyScheduledAt: true,
+              installScheduledAt: true,
+              expectedDeliveryAt: true,
+              assignedToId: true,
+              surveyQcId: true,
+            },
+          })
+          if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+          if (project.status !== ProjectStatus.PENDING && project.status !== ProjectStatus.SURVEYING) {
+            throw new BadRequestException(
+              `Chỉ tự động phân công thợ đo khi dự án chưa chốt báo giá (PENDING / SURVEYING), hiện tại: ${project.status}.`,
+            )
+          }
+          if (!project.surveyScheduledAt) {
+            throw new BadRequestException('Dự án chưa có ngày giờ hẹn đo (surveyScheduledAt).')
+          }
+          const surveyAt = project.surveyScheduledAt
+          if (surveyAt.getTime() < Date.now() - START_TOLERANCE_MS) {
+            throw new BadRequestException(
+              `Giờ hẹn đo ${fmtVn(surveyAt)} đã ở quá khứ, hãy đổi giờ hẹn đo trước khi phân công lại.`,
+            )
+          }
+
+          // Chỉ tự xếp lại khi thợ chưa bắt đầu; nếu đã làm thì chủ xưởng đổi tay qua assign-surveyor
+          const latest = await tx.task.findFirst({
+            where: { projectId, taskType: TaskType.SURVEY },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (latest && !(latest.status === TaskStatus.TODO && latest.startedAt === null)) {
+            throw new ConflictException(
+              'Thợ đo đã bắt đầu hoặc đang làm lại khảo sát, không thể tự động xếp lại. Hãy đổi tay bằng PATCH /projects/{id}/assign-surveyor.',
+            )
+          }
+
+          const plan = await this.planSlot(tx, surveyAt, {
+            excludeProjectId: projectId,
+            preferSurveyorId: project.assignedToId,
+            preferQcId: project.surveyQcId,
+            expectedDeliveryAt: project.expectedDeliveryAt,
+            installScheduledAt: project.installScheduledAt,
+          })
+
+          const now = new Date()
+          const dueAt = new Date(surveyAt.getTime() + plan.lockMinutes * MINUTE_MS)
+
+          if (plan.surveyor) {
+            if (latest) {
+              const updated = await tx.task.updateMany({
+                where: { id: latest.id, status: TaskStatus.TODO, startedAt: null },
+                data: {
+                  assignedToId: plan.surveyor.id,
+                  assignedAt: now,
+                  plannedStartAt: surveyAt,
+                  dueAt,
+                  overdueNotifiedAt: null,
+                  startOverdueNotifiedAt: null,
+                },
+              })
+              if (updated.count !== 1) throw new ConflictException('Task khảo sát vừa thay đổi, hãy tải lại.')
+            } else {
+              await tx.task.create({
+                data: {
+                  projectId,
+                  assignedToId: plan.surveyor.id,
+                  taskType: TaskType.SURVEY,
+                  status: TaskStatus.TODO,
+                  assignedAt: now,
+                  plannedStartAt: surveyAt,
+                  dueAt,
+                },
+              })
+            }
+          } else if (latest) {
+            // Hết thợ rảnh ở giờ mới: bỏ task cũ chưa làm để không giữ lịch ảo
+            await tx.task.delete({ where: { id: latest.id } })
+          }
+
+          const updatedProject = await tx.project.update({
+            where: { id: projectId },
+            data: {
+              status: ProjectStatus.SURVEYING,
+              assignedToId: plan.surveyor?.id ?? null,
+              surveyQcId: plan.qc?.id ?? null,
+              surveyorConflict: plan.surveyorConflict,
+            },
+            include: { assignedTo: { select: { id: true, fullName: true, phone: true, role: true } } },
+          })
+
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              action: 'AUTO_ASSIGN_SURVEYOR',
+              targetEntity: 'Project',
+              targetId: projectId,
+              metaData: {
+                projectCode: project.code,
+                surveyAt: surveyAt.toISOString(),
+                lockMinutes: plan.lockMinutes,
+                previousSurveyorId: project.assignedToId,
+                previousQcId: project.surveyQcId,
+                surveyorId: plan.surveyor?.id ?? null,
+                surveyorName: plan.surveyor?.fullName ?? null,
+                qcId: plan.qc?.id ?? null,
+                qcName: plan.qc?.fullName ?? null,
+                surveyorConflict: plan.surveyorConflict,
+                suggestedAt: plan.suggestedAt?.toISOString() ?? null,
+                warnings: plan.warnings,
+              },
+            },
+          })
+
+          return {
+            project: updatedProject,
+            plan,
+            projectCode: project.code,
+            previousSurveyorId: project.assignedToId,
+            previousQcId: project.surveyQcId,
+          }
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+    } catch (error) {
+      if (isSerializationFailure(error)) {
+        throw new ConflictException('Lịch thợ đo vừa thay đổi, hãy thử lại.')
+      }
+      throw error
+    }
+
+    const { plan } = result
+    if (plan.surveyor && plan.surveyor.id !== result.previousSurveyorId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: plan.surveyor.id,
+          role: UserRole.SURVEYOR,
+          projectCode: result.projectCode,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+    if (plan.qc && plan.qc.id !== result.previousQcId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: plan.qc.id,
+          role: UserRole.QC_INSPECTOR,
+          projectCode: result.projectCode,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: plan.surveyorConflict
+        ? 'Chưa có người đo (Trùng lịch): dự án đã chuyển SURVEYING, cần chỉnh giờ hoặc giao tay.'
+        : `Đã tự động phân công thợ đo ${plan.surveyor?.fullName}${plan.qc ? ` cùng QC ${plan.qc.fullName}` : ' (đi một mình)'}.`,
+      project: result.project,
+      surveyor: plan.surveyor,
+      qc: plan.qc,
+      surveyorConflict: plan.surveyorConflict,
+      suggestedAt: plan.suggestedAt,
+      warnings: plan.warnings,
+    }
+  }
+}
