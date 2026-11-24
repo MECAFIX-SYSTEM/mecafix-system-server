@@ -7,5 +7,6 @@ import { DoorAssignmentsService } from './door-assignments.service'
   imports: [forwardRef(() => NotificationsModule)],
   controllers: [DoorAssignmentsController],
   providers: [DoorAssignmentsService],
+  exports: [DoorAssignmentsService],
 })
 export class DoorAssignmentsModule {}
