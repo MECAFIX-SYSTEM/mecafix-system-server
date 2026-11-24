@@ -227,6 +227,9 @@ model Project {
   customConfig               Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
   productionQcId             String? // QC phụ trách xuyên suốt sản xuất (ưu tiên QC đã đi đo)
   productionAssignmentReport Json? // kết quả lần tự phân công gần nhất (FE hiện "chưa đủ người")
+  installQcId                String? // QC nghiệm thu hiện trường
+  installAssignmentReport    Json? // kết quả lần tự phân công thi công gần nhất
+  installScheduleWarnedLevel Int     @default(0) // 0 chưa nhắc, 1 nhắc xưởng xong sớm, 2 vàng, 3 đỏ
 
   // Dòng tiền báo giá (Luồng 1)
   totalAreaM2                             Decimal       @default(0) @db.Decimal(16, 8)
