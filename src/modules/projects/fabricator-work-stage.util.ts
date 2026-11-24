@@ -20,20 +20,12 @@ export function getFabricatorWorkStage(
   if (taskStatus === TaskStatus.REWORK) return FabricatorWorkStage.REWORK
   if (taskStatus === TaskStatus.TODO) return FabricatorWorkStage.NOT_STARTED
 
-  if (projectStatus === ProjectStatus.QUOTED) {
-    if (progress.materialQcRejectedProfileTypes > 0) {
-      return FabricatorWorkStage.REWORKING_MATERIAL_INSPECTION
-    }
-    if (progress.totalProfileTypes > 0 && progress.inspectedProfileTypes === progress.totalProfileTypes) {
-      if (progress.materialQcPassedProfileTypes === progress.totalProfileTypes) {
-        return FabricatorWorkStage.WAITING_PRODUCTION_CONFIRMATION
-      }
-      return FabricatorWorkStage.WAITING_MATERIAL_QC
-    }
-    return FabricatorWorkStage.INSPECTING_ALUMINUM
-  }
-
   if (projectStatus === ProjectStatus.MANUFACTURING) {
+    const total = progress.totalProfileTypes
+    if (progress.materialQcRejectedProfileTypes > 0) return FabricatorWorkStage.REWORKING_MATERIAL_INSPECTION
+    if (total > 0 && progress.inspectedProfileTypes < total) return FabricatorWorkStage.INSPECTING_ALUMINUM
+    if (total > 0 && progress.materialQcPassedProfileTypes < total) return FabricatorWorkStage.WAITING_MATERIAL_QC
+
     if (progress.totalCutItems === 0) return FabricatorWorkStage.CUTTING_ALUMINUM
     if (progress.cutItemsCompleted < progress.totalCutItems) return FabricatorWorkStage.CUTTING_ALUMINUM
     if (progress.cutItemsQcPassed < progress.totalCutItems) return FabricatorWorkStage.WAITING_CUTTING_QC
