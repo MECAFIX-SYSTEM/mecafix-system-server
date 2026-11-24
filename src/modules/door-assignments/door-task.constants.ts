@@ -28,15 +28,9 @@ export const CLEANING_PROJECT_STATUSES: ProjectStatus[] = [
  * Muốn xếp lịch cả khi mới QUOTED thì thêm ProjectStatus.QUOTED vào các mảng bên dưới.
  */
 export const DOOR_TASK_PLANNING_STATUSES: Record<AssignKind, ProjectStatus[]> = {
-  FRAME: [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.MANUFACTURING],
-  SITE: [
-    ProjectStatus.PRODUCTION_CONFIRMED,
-    ProjectStatus.MANUFACTURING,
-    ProjectStatus.READY_TO_SHIP,
-    ProjectStatus.INSTALLING,
-  ],
+  FRAME: [ProjectStatus.MANUFACTURING],
+  SITE: [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING],
   CLEANING: [
-    ProjectStatus.PRODUCTION_CONFIRMED,
     ProjectStatus.MANUFACTURING,
     ProjectStatus.READY_TO_SHIP,
     ProjectStatus.INSTALLING,
@@ -72,3 +66,35 @@ export const isTaskLateStart = (
   t.startedAt === null &&
   t.status === TaskStatus.TODO &&
   t.plannedStartAt.getTime() < now.getTime()
+
+/** Sai lệch đồng hồ cho phép khi so "giờ bắt đầu" */
+export const START_TOLERANCE_MS = 60_000
+
+const VN_OFFSET_MS = 7 * 3_600_000 // Asia/Ho_Chi_Minh không có DST
+const DAY_MS = 86_400_000
+
+/** 00:00 (giờ VN) của ngày chứa thời điểm d */
+export const startOfVnDay = (d: Date) =>
+  new Date(Math.floor((d.getTime() + VN_OFFSET_MS) / DAY_MS) * DAY_MS - VN_OFFSET_MS)
+
+/**
+ * Cổng bắt đầu của task TODO:
+ *  - isBeforeStartDay: chưa tới NGÀY hẹn (theo giờ VN) -> không được thấy / không được nhận
+ *  - canStartNow: đã tới GIỜ hẹn (trừ sai lệch đồng hồ) -> được bấm bắt đầu
+ */
+export function getStartGate(
+  t: { status: TaskStatus; plannedStartAt: Date | null },
+  now = new Date(),
+): { canStartNow: boolean; startsInSeconds: number; isBeforeStartDay: boolean; startDayOpensAt: Date | null } {
+  if (t.status !== TaskStatus.TODO || !t.plannedStartAt) {
+    return { canStartNow: true, startsInSeconds: 0, isBeforeStartDay: false, startDayOpensAt: null }
+  }
+  const startDayOpensAt = startOfVnDay(t.plannedStartAt)
+  const diffMs = t.plannedStartAt.getTime() - START_TOLERANCE_MS - now.getTime()
+  return {
+    canStartNow: diffMs <= 0,
+    startsInSeconds: Math.max(0, Math.ceil(diffMs / 1000)),
+    isBeforeStartDay: now.getTime() < startDayOpensAt.getTime(),
+    startDayOpensAt,
+  }
+}

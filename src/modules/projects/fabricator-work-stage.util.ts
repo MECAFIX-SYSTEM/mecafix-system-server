@@ -33,7 +33,7 @@ export function getFabricatorWorkStage(
     return FabricatorWorkStage.INSPECTING_ALUMINUM
   }
 
-  if (projectStatus === ProjectStatus.PRODUCTION_CONFIRMED) {
+  if (projectStatus === ProjectStatus.MANUFACTURING) {
     if (progress.totalCutItems === 0) return FabricatorWorkStage.CUTTING_ALUMINUM
     if (progress.cutItemsCompleted < progress.totalCutItems) return FabricatorWorkStage.CUTTING_ALUMINUM
     if (progress.cutItemsQcPassed < progress.totalCutItems) return FabricatorWorkStage.WAITING_CUTTING_QC

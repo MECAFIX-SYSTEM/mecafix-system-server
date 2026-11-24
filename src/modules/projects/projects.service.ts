@@ -62,7 +62,9 @@ import {
   CLEANING_PROJECT_STATUSES,
   DOOR_TASK_TYPES,
   DOOR_TASK_WORK_NAME,
+  START_TOLERANCE_MS,
   TASK_TYPE_TO_KIND,
+  getStartGate,
   isTaskLateStart,
 } from '../door-assignments/door-task.constants'
 import {
@@ -91,7 +93,7 @@ import {
  * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
  * Cũng là các trạng thái mà thợ cắt được tính là "đang bận" với dự án đó.
  */
-const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.PRODUCTION_CONFIRMED]
+const FABRICATOR_ASSIGNABLE_STATUSES: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.MANUFACTURING]
 
 /** Các trạng thái cho phép chủ xưởng giao tay thợ đo */
 const SURVEY_ASSIGNABLE_STATUSES: ProjectStatus[] = [
@@ -102,9 +104,6 @@ const SURVEY_ASSIGNABLE_STATUSES: ProjectStatus[] = [
 
 /** Số mã thanh / bộ cửa tối đa hiện trong thông báo lỗi */
 const MAX_LABELS_IN_MESSAGE = 10
-
-/** Sai lệch đồng hồ cho phép khi so "giờ bắt đầu không được ở quá khứ" */
-const START_TOLERANCE_MS = 60_000
 
 /** 1 dòng trong hàng chờ QC theo thợ (bộ cửa thợ đã báo xong, chờ QC) */
 export interface QcWorkerQueueRow {
@@ -528,11 +527,7 @@ export class ProjectsService {
     ]
 
     if (workshopCategories.includes(category)) {
-      const allowedStatuses: ProjectStatus[] = [
-        ProjectStatus.QUOTED,
-        ProjectStatus.PRODUCTION_CONFIRMED,
-        ProjectStatus.MANUFACTURING,
-      ]
+      const allowedStatuses: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.MANUFACTURING]
       if (!allowedStatuses.includes(project.status)) {
         throw new BadRequestException(
           `Chỉ được upload ảnh QC ${category} khi project ở trạng thái ${allowedStatuses.join(', ')}.`,
@@ -800,7 +795,7 @@ export class ProjectsService {
           ? { assignedFabricatorId: userId }
           : { tasks: { some: myDoorTaskFilter } }
 
-    const projects = await this.prisma.project.findMany({
+    const allProjects = await this.prisma.project.findMany({
       where: assignmentFilter,
       include: {
         tasks: {
@@ -888,6 +883,20 @@ export class ProjectsService {
       },
       orderBy: { updatedAt: 'desc' },
     })
+
+    // Thợ đo: chưa tới NGÀY hẹn đo thì chưa nhận được task -> không hiện công trình
+    const projects =
+      userRole === UserRole.SURVEYOR
+        ? allProjects.filter((project) => {
+            const surveyTask = project.tasks.find((t) => t.taskType === TaskType.SURVEY)
+            if (!surveyTask) return true
+            return !getStartGate({
+              status: surveyTask.status,
+              plannedStartAt: surveyTask.plannedStartAt ?? project.surveyScheduledAt,
+            }).isBeforeStartDay
+          })
+        : allProjects
+
     const fabricatorProgress =
       userRole === UserRole.WORKSHOP_FABRICATOR
         ? await this.getFabricatorStageProgress(projects)
@@ -895,6 +904,20 @@ export class ProjectsService {
 
     return projects.map((project) => {
       const now = new Date()
+      // Task khảo sát mới nhất (project.tasks đã sắp assignedAt giảm dần)
+      const latestSurveyTask =
+        userRole === UserRole.SURVEYOR ? project.tasks.find((t) => t.taskType === TaskType.SURVEY) : undefined
+      const surveyGate = latestSurveyTask
+        ? getStartGate(
+            {
+              status: latestSurveyTask.status,
+              plannedStartAt: latestSurveyTask.plannedStartAt ?? project.surveyScheduledAt,
+            },
+            now,
+          )
+        : null
+      const hideDoors = !!surveyGate && !surveyGate.canStartNow
+
       const doors = project.doors.map((door) => {
         const isMeasured = isSurveyDoorMeasured(door)
         const priceBreakdown = calculateDoorPriceBreakdown(
@@ -917,9 +940,11 @@ export class ProjectsService {
 
       return {
         ...project,
-        doors,
+        doors: hideDoors ? [] : doors,
+        surveyGate,
         tasks: project.tasks.map((task) => ({
           ...task,
+          ...getStartGate(task, now),
           ...(task.taskType === TaskType.CUT_ALUMINUM &&
             (() => {
               const progress = fabricatorProgress.get(project.id)
@@ -956,7 +981,10 @@ export class ProjectsService {
           totalDoors: doors.length,
           measuredDoors,
           unmeasuredDoors: doors.length - measuredDoors,
-          canContinueSurvey: userRole === UserRole.SURVEYOR && project.status === ProjectStatus.SURVEYING,
+          canContinueSurvey:
+            userRole === UserRole.SURVEYOR &&
+            project.status === ProjectStatus.SURVEYING &&
+            latestSurveyTask?.status === TaskStatus.IN_PROGRESS,
           readyForTechnicalApproval:
             userRole === UserRole.SURVEYOR &&
             doors.length > 0 &&
@@ -1043,7 +1071,7 @@ export class ProjectsService {
         startedAt: true,
         plannedStartAt: true,
         progressImages: true,
-        project: { select: { id: true, status: true } },
+        project: { select: { id: true, status: true, surveyScheduledAt: true } },
       },
     })
     if (!task) throw new NotFoundException('Không tìm thấy task')
@@ -1058,12 +1086,25 @@ export class ProjectsService {
       throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
     }
 
-    if (
-      task.status === TaskStatus.TODO &&
-      task.plannedStartAt &&
-      Date.now() < task.plannedStartAt.getTime() - START_TOLERANCE_MS
-    ) {
-      throw new BadRequestException(`Chưa đến giờ bắt đầu dự kiến (${fmtVn(task.plannedStartAt)}).`)
+    // Task khảo sát cũ chưa có plannedStartAt thì lấy theo ngày hẹn đo của dự án
+    const gateTask = {
+      status: task.status,
+      plannedStartAt:
+        task.plannedStartAt ?? (task.taskType === TaskType.SURVEY ? task.project.surveyScheduledAt : null),
+    }
+    const gate = getStartGate(gateTask)
+    if (gate.isBeforeStartDay && gateTask.plannedStartAt) {
+      throw new BadRequestException(
+        `Chưa tới ngày hẹn (${fmtVn(gateTask.plannedStartAt)}), bạn chưa nhận được task này.`,
+      )
+    }
+    if (!gate.canStartNow && gateTask.plannedStartAt) {
+      throw new BadRequestException(
+        `Chưa đến giờ hẹn (${fmtVn(gateTask.plannedStartAt)}), bạn chỉ bắt đầu được khi tới giờ.`,
+      )
+    }
+    if (task.taskType === TaskType.SURVEY && task.project.status !== ProjectStatus.SURVEYING) {
+      throw new BadRequestException('Chỉ bắt đầu khảo sát khi dự án đang ở SURVEYING.')
     }
     if (task.taskType === TaskType.SURVEY && !file) {
       throw new BadRequestException('Thợ đo phải gửi ảnh hiện trường khi bắt đầu task khảo sát.')
@@ -1683,9 +1724,7 @@ export class ProjectsService {
         }
 
         if (!FABRICATOR_ASSIGNABLE_STATUSES.includes(project.status)) {
-          throw new BadRequestException(
-            'Chỉ được giao thợ cắt khi dự án ở trạng thái QUOTED hoặc PRODUCTION_CONFIRMED.',
-          )
+          throw new BadRequestException('Chỉ được giao thợ cắt khi dự án ở trạng thái MANUFACTURING.')
         }
 
         const [doorCount, unapprovedDoorCount] = await Promise.all([
@@ -2597,8 +2636,21 @@ export class ProjectsService {
       if (!project) {
         throw new NotFoundException('Không tìm thấy hồ sơ công trình')
       }
-      if (project.status !== ProjectStatus.PRODUCTION_CONFIRMED) {
-        throw new BadRequestException('Chỉ kiểm tra công đoạn cắt khi project ở trạng thái PRODUCTION_CONFIRMED.')
+      if (project.status !== ProjectStatus.MANUFACTURING) {
+        throw new BadRequestException('Chỉ kiểm tra công đoạn cắt khi project ở trạng thái MANUFACTURING.')
+      }
+
+      // Task cắt còn mở = công đoạn cắt chưa được chốt. Đã chốt rồi thì không chốt lại.
+      const cuttingTask = await tx.task.findFirst({
+        where: {
+          projectId: id,
+          taskType: TaskType.CUT_ALUMINUM,
+          status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+        },
+        orderBy: { assignedAt: 'desc' },
+      })
+      if (!cuttingTask) {
+        throw new BadRequestException('Công đoạn cắt nhôm của project đã được QC chốt trước đó.')
       }
 
       // Chỉ cho đạt khi MỌI thanh nhôm đã cắt xong và được QC duyệt đạt từng thanh
@@ -2616,49 +2668,27 @@ export class ProjectsService {
         },
       })
 
-      const cuttingTask = await tx.task.findFirst({
-        where: {
-          projectId: id,
-          taskType: TaskType.CUT_ALUMINUM,
-          status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
-        },
-        orderBy: { assignedAt: 'desc' },
-      })
-      if (cuttingTask) {
-        if (dto.isPassed) {
-          const completedAt = new Date()
-          await tx.task.update({
-            where: { id: cuttingTask.id },
-            data: {
-              status: TaskStatus.DONE,
-              completedAt,
-              durationSeconds: cuttingTask.startedAt
-                ? Math.max(0, Math.floor((completedAt.getTime() - cuttingTask.startedAt.getTime()) / 1000))
-                : cuttingTask.durationSeconds,
-            },
-          })
-        } else {
-          await tx.task.update({
-            where: { id: cuttingTask.id },
-            data: {
-              status: TaskStatus.REWORK,
-              reworkCount: { increment: 1 },
-              reworkReason: dto.failReason ?? null,
-            },
-          })
-        }
-      }
-
-      let projectStatus: ProjectStatus = project.status
       if (dto.isPassed) {
-        const transition = await tx.project.updateMany({
-          where: { id, status: ProjectStatus.PRODUCTION_CONFIRMED },
-          data: { status: ProjectStatus.MANUFACTURING },
+        const completedAt = new Date()
+        await tx.task.update({
+          where: { id: cuttingTask.id },
+          data: {
+            status: TaskStatus.DONE,
+            completedAt,
+            durationSeconds: cuttingTask.startedAt
+              ? Math.max(0, Math.floor((completedAt.getTime() - cuttingTask.startedAt.getTime()) / 1000))
+              : cuttingTask.durationSeconds,
+          },
         })
-        if (transition.count !== 1) {
-          throw new BadRequestException('Trạng thái project đã thay đổi; hãy tải lại và gửi kết quả QC lần nữa.')
-        }
-        projectStatus = ProjectStatus.MANUFACTURING
+      } else {
+        await tx.task.update({
+          where: { id: cuttingTask.id },
+          data: {
+            status: TaskStatus.REWORK,
+            reworkCount: { increment: 1 },
+            reworkReason: dto.failReason ?? null,
+          },
+        })
       }
 
       await tx.auditLog.create({
@@ -2667,16 +2697,16 @@ export class ProjectsService {
           action: dto.isPassed ? 'QC_CUTTING_PASSED' : 'QC_CUTTING_REJECTED',
           targetEntity: 'QcTicket',
           targetId: ticket.id,
-          metaData: { projectId: id, projectCode: project.code, projectStatus },
+          metaData: { projectId: id, projectCode: project.code, projectStatus: project.status },
         },
       })
 
       return {
         message: dto.isPassed
-          ? 'QC phần cắt đạt; project đã chuyển sang MANUFACTURING.'
-          : 'QC phần cắt chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, project vẫn ở PRODUCTION_CONFIRMED.',
+          ? 'QC phần cắt đạt; đã chốt công đoạn cắt nhôm, thợ lắp có thể ráp khung.'
+          : 'QC phần cắt chưa đạt; đã ghi nhận lỗi và ảnh minh chứng, thợ cắt cần làm lại.',
         qcTicket: ticket,
-        projectStatus,
+        projectStatus: project.status,
         projectCode: project.code,
       }
     })
@@ -4151,11 +4181,10 @@ export class ProjectsService {
       if (!project) {
         throw new NotFoundException('Không tìm thấy hồ sơ công trình')
       }
-      const glassQcAllowedStatuses: ProjectStatus[] = [
-        ProjectStatus.QUOTED,
-        ProjectStatus.PRODUCTION_CONFIRMED,
-        ProjectStatus.MANUFACTURING,
-      ]
+      const glassQcAllowedStatuses: ProjectStatus[] = [ProjectStatus.QUOTED, ProjectStatus.MANUFACTURING]
+      if (!glassQcAllowedStatuses.includes(project.status)) {
+        throw new BadRequestException('Chỉ được QC kính khi project đang ở trạng thái QUOTED hoặc MANUFACTURING.')
+      }
       if (!glassQcAllowedStatuses.includes(project.status)) {
         throw new BadRequestException(
           'Chỉ được QC kính khi project đang ở trạng thái QUOTED, PRODUCTION_CONFIRMED hoặc MANUFACTURING.',
@@ -4936,17 +4965,44 @@ export class ProjectsService {
         code: true,
         status: true,
         totalQuoted: true,
+        expectedDeliveryAt: true,
         customerConfirmationPendingEvidenceKeys: true,
         customerConfirmationPendingDepositPaid: true,
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     if (project.status !== ProjectStatus.QUOTED) {
-      throw new BadRequestException('Chỉ xác nhận chốt làm khi project đang ở trạng thái QUOTED.')
+      throw new BadRequestException('Chỉ chốt sản xuất khi project đang ở trạng thái QUOTED.')
     }
+
+    // 1. Phải có ngày bàn giao
+    if (!project.expectedDeliveryAt) {
+      throw new BadRequestException(
+        'Chưa thể chốt sản xuất: project chưa có ngày bàn giao (expectedDeliveryAt). Hãy nhập ngày bàn giao trước.',
+      )
+    }
+
+    // 2. Phải có tiền cọc
     const depositPaid = dto.depositPaid ?? Number(project.customerConfirmationPendingDepositPaid)
     if (!Number.isFinite(depositPaid) || depositPaid <= 0) {
-      throw new BadRequestException('Cần có số tiền cọc hợp lệ do QC đã nhập hoặc chủ xưởng xác nhận.')
+      throw new BadRequestException('Chưa thể chốt sản xuất: phải có số tiền cọc lớn hơn 0.')
+    }
+
+    // 3. Phải có bằng chứng khách xác nhận làm (kiểm tra trước khi upload để không sinh ảnh mồ côi)
+    const pendingValue: unknown = project.customerConfirmationPendingEvidenceKeys
+    const pendingEvidenceKeys = Array.isArray(pendingValue)
+      ? pendingValue.filter((key): key is string => typeof key === 'string')
+      : []
+    if (new Set([...pendingEvidenceKeys, ...providedEvidenceKeys]).size + files.length === 0) {
+      throw new BadRequestException('Chưa thể chốt sản xuất: bắt buộc có ít nhất một ảnh xác nhận khách chốt làm.')
+    }
+
+    // 4. Phải đã chuẩn bị sơ đồ cắt (có danh sách thanh) để xưởng vào cắt ngay
+    const cutItemCount = await this.prisma.doorCutItem.count({ where: { projectId: id } })
+    if (cutItemCount === 0) {
+      throw new BadRequestException(
+        'Chưa thể chốt sản xuất: chưa chuẩn bị sơ đồ cắt (POST /projects/{id}/cut-list/prepare-production).',
+      )
     }
 
     const uploadedEvidenceKeys: string[] = []
@@ -4959,14 +5015,7 @@ export class ProjectsService {
       )
       uploadedEvidenceKeys.push(uploaded.key)
     }
-    const pendingValue: unknown = project.customerConfirmationPendingEvidenceKeys
-    const pendingEvidenceKeys = Array.isArray(pendingValue)
-      ? pendingValue.filter((key): key is string => typeof key === 'string')
-      : []
     const evidenceKeys = [...new Set([...pendingEvidenceKeys, ...providedEvidenceKeys, ...uploadedEvidenceKeys])]
-    if (evidenceKeys.length === 0) {
-      throw new BadRequestException('Bắt buộc gửi ít nhất một ảnh xác nhận khách chốt làm.')
-    }
 
     await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, evidenceKeys)
 
@@ -4979,13 +5028,13 @@ export class ProjectsService {
           }),
         ])
         if (doorCount === 0 || unapprovedDoorCount > 0) {
-          throw new BadRequestException('Chưa thể chốt làm: cần có cửa và toàn bộ số đo phải được QC duyệt đạt.')
+          throw new BadRequestException('Chưa thể chốt sản xuất: cần có cửa và toàn bộ số đo phải được QC duyệt đạt.')
         }
 
         const updated = await tx.project.updateMany({
-          where: { id, status: ProjectStatus.QUOTED },
+          where: { id, status: ProjectStatus.QUOTED, expectedDeliveryAt: { not: null } },
           data: {
-            status: ProjectStatus.PRODUCTION_CONFIRMED,
+            status: ProjectStatus.MANUFACTURING,
             depositPaid: new Decimal(depositPaid),
             productionConfirmedAt: new Date(),
             productionConfirmedById: shopOwnerId,
@@ -4995,7 +5044,7 @@ export class ProjectsService {
           },
         })
         if (updated.count !== 1) {
-          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi xác nhận chốt làm.')
+          throw new ConflictException('Trạng thái project vừa thay đổi; hãy tải lại trước khi chốt sản xuất.')
         }
 
         const confirmedProject = await tx.project.findUniqueOrThrow({ where: { id } })
@@ -5008,9 +5057,10 @@ export class ProjectsService {
             metaData: {
               projectCode: project.code,
               previousStatus: ProjectStatus.QUOTED,
-              status: ProjectStatus.PRODUCTION_CONFIRMED,
+              status: ProjectStatus.MANUFACTURING,
               depositPaid,
               totalQuoted: Number(project.totalQuoted),
+              expectedDeliveryAt: project.expectedDeliveryAt?.toISOString() ?? null,
               evidenceKeys,
               pendingEvidenceKeys,
             },
@@ -5146,7 +5196,6 @@ export class ProjectsService {
     const VALID_TRANSITIONS: Partial<Record<ProjectStatus, ProjectStatus[]>> = {
       [ProjectStatus.SURVEYING]: [],
       [ProjectStatus.QUOTED]: [],
-      [ProjectStatus.PRODUCTION_CONFIRMED]: [ProjectStatus.MANUFACTURING],
       [ProjectStatus.MANUFACTURING]: [ProjectStatus.READY_TO_SHIP],
       [ProjectStatus.READY_TO_SHIP]: [ProjectStatus.INSTALLING],
       [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED, ProjectStatus.HANDED_OVER],
@@ -5461,13 +5510,9 @@ export class ProjectsService {
         phone: true,
         role: true,
         fabricationProjects: {
-          where: { status: { in: FABRICATOR_ASSIGNABLE_STATUSES } },
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            status: true,
-            clientName: true,
+          where: {
+            status: { in: FABRICATOR_ASSIGNABLE_STATUSES },
+            tasks: { some: { taskType: TaskType.CUT_ALUMINUM, status: { not: TaskStatus.DONE } } },
           },
           orderBy: { updatedAt: 'desc' },
         },
@@ -5535,7 +5580,7 @@ export class ProjectsService {
     const search = query?.search?.trim()
 
     // 1. Xác định tập trạng thái cần truy vấn
-    const UPCOMING_STATUSES: ProjectStatus[] = [ProjectStatus.PRODUCTION_CONFIRMED, ProjectStatus.READY_TO_SHIP]
+    const UPCOMING_STATUSES: ProjectStatus[] = [ProjectStatus.READY_TO_SHIP]
     const IN_PROGRESS_STATUSES: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.INSTALLING]
     const COMPLETED_STATUSES: ProjectStatus[] = [
       ProjectStatus.QC_PASSED,
@@ -5704,9 +5749,7 @@ export class ProjectsService {
 
       // Xác định công đoạn hiện tại đang cần QC chú ý
       let currentQcStage = 'Chưa bắt đầu QC'
-      if (p.status === ProjectStatus.PRODUCTION_CONFIRMED) {
-        currentQcStage = 'Sắp cắt nhôm (Chờ thợ cắt xong)'
-      } else if (p.status === ProjectStatus.MANUFACTURING) {
+      if (p.status === ProjectStatus.MANUFACTURING) {
         if (!isCuttingFullyPassed) {
           currentQcStage = 'Đang kiểm tra QC cắt nhôm'
         } else if (!isFrameFullyPassed) {
