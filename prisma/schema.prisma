@@ -243,6 +243,10 @@ model Project {
   isQuoteApproved                         Boolean       @default(false)
   surveyScheduledAt                       DateTime?
   installScheduledAt                      DateTime?
+  hasFixedInstallTime                     Boolean       @default(false) // có giờ lắp đặt đặc thù, bỏ qua tỷ lệ 60/40
+  autoAssignmentConfigSnapshot            Json? // ảnh chụp cấu hình lúc xác nhận sản xuất (không hồi tố)
+  isUrgent                                Boolean       @default(false) // cờ ĐƠN GẤP
+  manufacturingDeadline                   DateTime? // hạn chót của xưởng
 
   // Quyết toán tài chính & Lợi nhuận (Luồng 5)
   materialCost      Decimal @default(0) @db.Decimal(12, 2)
@@ -594,4 +598,32 @@ model Task {
   @@index([assignedToId])
   @@index([status])
   @@index([doorId, taskType, status])
+}
+
+/// Cấu hình luồng phân công tự động. CHỈ CÓ 1 DÒNG (id = "default")
+model AutoAssignmentConfig {
+  id String @id @default("default")
+
+  // 1. Tỷ lệ chia quỹ thời gian (tổng luôn = 100)
+  manufacturingPercent Int @default(60)
+  installationPercent  Int @default(40)
+
+  // 2. Định mức quy mô đơn hàng
+  smallOrderMaxDoors  Int @default(4)
+  mediumOrderMaxDoors Int @default(10)
+  smallOrderMinHours  Int @default(48)
+  mediumOrderMinHours Int @default(96)
+  largeOrderMinHours  Int @default(144)
+
+  // 3. Đo đạc, nhân sự, cảnh báo
+  surveySlotLockMinutes Int @default(180)
+  minQcOnWorkshop       Int @default(1)
+  nearDeadlinePercent   Int @default(25)
+
+  // 4. Khung giờ hành chính (HH:mm)
+  workDayStart String @default("08:00")
+  workDayEnd   String @default("17:30")
+
+  updatedAt   DateTime @updatedAt
+  updatedById String?
 }

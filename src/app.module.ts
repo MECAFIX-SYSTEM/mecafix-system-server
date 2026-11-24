@@ -1,3 +1,4 @@
+import { AutoAssignmentConfigModule } from './modules/system-config/autoassignmentconfig.module'
 /* eslint-disable @typescript-eslint/require-await */
 import { Module } from '@nestjs/common'
 import { ConfigModule, ConfigService } from '@nestjs/config'
@@ -18,6 +19,7 @@ import { PricingCatalogModule } from './modules/pricing-catalog/pricing-catalog.
 
 @Module({
   imports: [
+    AutoAssignmentConfigModule,
     // 1. Quản lý biến môi trường toàn cục (.env)
     ConfigModule.forRoot({
       isGlobal: true,
@@ -48,6 +50,7 @@ import { PricingCatalogModule } from './modules/pricing-catalog/pricing-catalog.
     QcModule,
     DoorAssignmentsModule,
     PricingCatalogModule,
+    AutoAssignmentConfigModule,
   ],
 })
 export class AppModule {}
