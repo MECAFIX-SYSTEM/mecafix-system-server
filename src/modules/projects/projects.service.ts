@@ -87,7 +87,7 @@ import { UpdateProjectDto } from './dto/update-project.dto'
 import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-details.dto'
 import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
 import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
-
+import { ProductionAssignmentService } from '../productionAssignment/productionassignment.service'
 /**
  * Giao thợ cắt được từ QUOTED (thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây
  * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
@@ -151,6 +151,8 @@ export class ProjectsService {
     @Optional()
     @Inject(forwardRef(() => CutListService))
     private readonly cutListService?: CutListService,
+    @Inject(forwardRef(() => ProductionAssignmentService))
+    private readonly productionAssignment?: ProductionAssignmentService,
   ) {}
 
   private async getFabricatorStageProgress(
@@ -4973,6 +4975,10 @@ export class ProjectsService {
         status: true,
         totalQuoted: true,
         expectedDeliveryAt: true,
+        createdAt: true,
+        surveyScheduledAt: true,
+        installScheduledAt: true,
+        hasFixedInstallTime: true,
         customerConfirmationPendingEvidenceKeys: true,
         customerConfirmationPendingDepositPaid: true,
       },
@@ -5018,7 +5024,20 @@ export class ProjectsService {
 
     await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUSTOMER_CONFIRMATION, evidenceKeys)
 
-    return this.prisma.$transaction(
+    // Tính hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình (lỗi ngày giờ sẽ báo 400 tại đây, trước khi ghi DB)
+    const confirmedAt = new Date()
+    const doorCountForScale = await this.prisma.door.count({ where: { projectId: id } })
+    const auto = await this.productionAssignment.buildConfirmationData({
+      confirmedAt,
+      handoverAt: project.expectedDeliveryAt,
+      hasFixedInstallTime: project.hasFixedInstallTime,
+      installScheduledAt: project.installScheduledAt,
+      surveyScheduledAt: project.surveyScheduledAt,
+      createdAt: project.createdAt,
+      doorCount: doorCountForScale,
+    })
+
+    const confirmed = await this.prisma.$transaction(
       async (tx) => {
         const [doorCount, unapprovedDoorCount] = await Promise.all([
           tx.door.count({ where: { projectId: id } }),
@@ -5035,11 +5054,12 @@ export class ProjectsService {
           data: {
             status: ProjectStatus.MANUFACTURING,
             depositPaid: new Decimal(depositPaid),
-            productionConfirmedAt: new Date(),
+            productionConfirmedAt: confirmedAt,
             productionConfirmedById: shopOwnerId,
             customerConfirmationEvidenceKeys: evidenceKeys,
             customerConfirmationPendingEvidenceKeys: [],
             customerConfirmationPendingDepositPaid: null,
+            ...auto.projectData,
           },
         })
         if (updated.count !== 1) {
@@ -5071,6 +5091,10 @@ export class ProjectsService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...LONG_TX_OPTIONS },
     )
+
+    // Sau khi chốt xong mới tự giao thợ cắt + QC + thợ lắp khung (lỗi không làm hỏng việc chốt)
+    const productionAssignment = await this.productionAssignment.runSafely(id, shopOwnerId)
+    return { ...confirmed, urgent: auto.evaluation, productionAssignment }
   }
 
   async getCustomerConfirmation(id: string) {

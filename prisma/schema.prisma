@@ -213,18 +213,20 @@ model Project {
   status             ProjectStatus @default(PENDING)
 
   // --- BỔ SUNG CÁC TRƯỜNG PHÂN CÔNG & CẤU HÌNH KỸ THUẬT TẠI ĐÂY ---
-  assignedToId         String?
-  assignedTo           User?   @relation("AssignedProjects", fields: [assignedToId], references: [id])
-  assignedFabricatorId String?
-  assignedFabricator   User?   @relation("AssignedFabricatorProjects", fields: [assignedFabricatorId], references: [id])
-  assignedInstallers   User[]  @relation("AssignedInstallerProjects")
-  surveyQcId           String? // QC đi cùng thợ đo
-  surveyorConflict     Boolean @default(false) // true = "Chưa có người đo (Trùng lịch)"
-  system               String  @default("XINGFA_65")
-  customSystemName     String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
-  glassType            String  @default("TEMPERED_8MM")
-  unitPricePerM2       Decimal @default(2500000) @db.Decimal(12, 2)
-  customConfig         Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
+  assignedToId               String?
+  assignedTo                 User?   @relation("AssignedProjects", fields: [assignedToId], references: [id])
+  assignedFabricatorId       String?
+  assignedFabricator         User?   @relation("AssignedFabricatorProjects", fields: [assignedFabricatorId], references: [id])
+  assignedInstallers         User[]  @relation("AssignedInstallerProjects")
+  surveyQcId                 String? // QC đi cùng thợ đo
+  surveyorConflict           Boolean @default(false) // true = "Chưa có người đo (Trùng lịch)"
+  system                     String  @default("XINGFA_65")
+  customSystemName           String? // Tên loại nhôm nếu là OTHER_SYSTEM (VD: "Xingfa 100")
+  glassType                  String  @default("TEMPERED_8MM")
+  unitPricePerM2             Decimal @default(2500000) @db.Decimal(12, 2)
+  customConfig               Json? // Lưu công thức hèm cửa đi, cửa sổ, ô fix khi làm OTHER_SYSTEM
+  productionQcId             String? // QC phụ trách xuyên suốt sản xuất (ưu tiên QC đã đi đo)
+  productionAssignmentReport Json? // kết quả lần tự phân công gần nhất (FE hiện "chưa đủ người")
 
   // Dòng tiền báo giá (Luồng 1)
   totalAreaM2                             Decimal       @default(0) @db.Decimal(16, 8)
