@@ -68,7 +68,7 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
       tx.project.findUnique.mockResolvedValue({
         id: 'proj-1',
         code: 'PRJ-001',
-        status: ProjectStatus.INSTALLING,
+        status: ProjectStatus.QC_PASSED,
       })
       tx.projectExpense.create.mockImplementation((args: any) =>
         Promise.resolve({
@@ -95,7 +95,7 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
       tx.project.findUnique.mockResolvedValue({
         id: 'proj-1',
         code: 'PRJ-001',
-        status: ProjectStatus.INSTALLING,
+        status: ProjectStatus.QC_PASSED,
       })
       tx.projectExpense.create.mockImplementation((args: any) =>
         Promise.resolve({
@@ -233,11 +233,11 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
       expect(result.estimatedProfit).toBe(4300000)
     })
 
-    it('completeHandover allows transitioning directly from INSTALLING to HANDED_OVER when all doors passed', async () => {
+    it('completeHandover transitions from QC_PASSED to HANDED_OVER when all doors passed', async () => {
       tx.project.findUnique.mockResolvedValue({
         id: 'proj-1',
         code: 'PRJ-001',
-        status: ProjectStatus.INSTALLING,
+        status: ProjectStatus.QC_PASSED,
         totalQuoted: new Decimal(10000000),
         materialCost: new Decimal(4000000),
         laborCost: new Decimal(2000000),

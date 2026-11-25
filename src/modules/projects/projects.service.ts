@@ -4129,6 +4129,85 @@ export class ProjectsService {
   }
 
   /**
+   * [QC] Chuyển project từ INSTALLING → QC_PASSED khi tất cả cửa đã đạt
+   * cả QC lắp đặt (siteQcStatus = PASSED) và QC vệ sinh bàn giao (handoverQcStatus = PASSED).
+   * Chỉ QC_INSPECTOR (hoặc SHOP_OWNER) mới được gọi API này.
+   */
+  async markProjectQcPassed(id: string, inspectorId: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, code: true, status: true },
+        })
+        if (!project) {
+          throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+        }
+        if (project.status !== ProjectStatus.INSTALLING) {
+          throw new BadRequestException(
+            `Chỉ được chuyển sang QC_PASSED khi dự án đang ở trạng thái INSTALLING (hiện tại: ${project.status}).`,
+          )
+        }
+
+        const totalDoors = await tx.door.count({ where: { projectId: id } })
+        if (totalDoors === 0) {
+          throw new BadRequestException('Dự án chưa có bộ cửa nào.')
+        }
+
+        // Kiểm tra cửa chưa đạt QC lắp đặt
+        const siteNotPassed = await tx.door.count({
+          where: { projectId: id, siteQcStatus: { not: QcItemStatus.PASSED } },
+        })
+        if (siteNotPassed > 0) {
+          throw new BadRequestException(
+            `Còn ${siteNotPassed}/${totalDoors} bộ cửa chưa đạt nghiệm thu lắp đặt (siteQcStatus).`,
+          )
+        }
+
+        // Kiểm tra cửa chưa đạt QC vệ sinh bàn giao
+        const handoverNotPassed = await tx.door.count({
+          where: { projectId: id, handoverQcStatus: { not: QcItemStatus.PASSED } },
+        })
+        if (handoverNotPassed > 0) {
+          throw new BadRequestException(
+            `Còn ${handoverNotPassed}/${totalDoors} bộ cửa chưa đạt nghiệm thu vệ sinh bàn giao (handoverQcStatus).`,
+          )
+        }
+
+        // Optimistic concurrency: chỉ cập nhật nếu status vẫn là INSTALLING
+        const updated = await tx.project.updateMany({
+          where: { id, status: ProjectStatus.INSTALLING },
+          data: { status: ProjectStatus.QC_PASSED },
+        })
+        if (updated.count !== 1) {
+          throw new ConflictException('Trạng thái dự án vừa thay đổi, hãy tải lại trang và thử lại.')
+        }
+
+        await tx.auditLog.create({
+          data: {
+            userId: inspectorId,
+            action: 'PROJECT_QC_PASSED',
+            targetEntity: 'Project',
+            targetId: id,
+            metaData: {
+              projectCode: project.code,
+              totalDoors,
+              previousStatus: ProjectStatus.INSTALLING,
+            },
+          },
+        })
+
+        return {
+          message: `Dự án ${project.code} đã đạt nghiệm thu toàn bộ. Trạng thái chuyển sang QC_PASSED.`,
+          project: { id, code: project.code, status: ProjectStatus.QC_PASSED },
+          totalDoors,
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    )
+  }
+
+  /**
    * [Luồng 5] Chủ xưởng (SHOP_OWNER) xác nhận hoàn tất nghiệm thu bàn giao công trình
    * - Điều kiện: 100% các bộ cửa của công trình phải có handoverQcStatus === PASSED.
    * - Trạng thái công trình chuyển sang HANDED_OVER.
