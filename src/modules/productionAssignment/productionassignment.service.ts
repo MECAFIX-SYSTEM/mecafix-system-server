@@ -113,11 +113,10 @@ export class ProductionAssignmentService {
     const evaluation = evaluateOrder({ confirmedAt, handoverAt, fixedInstallAt, doorCount: input.doorCount }, snapshot)
 
     // Không có giờ lắp cố định: mốc thi công = hạn chót xưởng (theo tỷ lệ cấu hình) để các mốc khớp nhau
-    const nextInstallAt = fixedInstallAt ?? evaluation.manufacturingDeadline
     assertScheduleChain({
       createdAt: input.createdAt,
       surveyScheduledAt: input.surveyScheduledAt,
-      installScheduledAt: nextInstallAt,
+      installScheduledAt: fixedInstallAt,
       expectedDeliveryAt: handoverAt,
     })
 
@@ -125,7 +124,6 @@ export class ProductionAssignmentService {
       projectData: {
         manufacturingDeadline: evaluation.manufacturingDeadline,
         isUrgent: evaluation.isUrgent,
-        installScheduledAt: nextInstallAt,
         autoAssignmentConfigSnapshot: snapshot as unknown as Prisma.InputJsonValue,
       },
       evaluation: {

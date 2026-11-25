@@ -166,13 +166,13 @@ export class InstallationAssignmentService {
       where: {
         status: { in: SCHEDULE_EDITABLE },
         hasFixedInstallTime: false,
-        installScheduledAt: { not: null },
+        manufacturingDeadline: { not: null },
       },
       select: {
         id: true,
         code: true,
         status: true,
-        installScheduledAt: true,
+        manufacturingDeadline: true,
         productionConfirmedAt: true,
         createdAt: true,
         autoAssignmentConfigSnapshot: true,
@@ -185,11 +185,11 @@ export class InstallationAssignmentService {
     let notified = 0
 
     for (const p of projects) {
-      if (!p.installScheduledAt) continue
+      if (!p.manufacturingDeadline) continue
       const level = computeScheduleReminderLevel({
         status: p.status,
         now,
-        installAt: p.installScheduledAt,
+        installAt: p.manufacturingDeadline,
         windowStart: p.productionConfirmedAt ?? p.createdAt,
         nearPercent: readNearPercent(p.autoAssignmentConfigSnapshot, cfg.nearDeadlinePercent),
       })
@@ -203,7 +203,7 @@ export class InstallationAssignmentService {
       if (claimed.count !== 1) continue
 
       try {
-        await this.sendReminder(p.id, p.code, level, p.installScheduledAt)
+        await this.sendReminder(p.id, p.code, level, p.manufacturingDeadline)
         notified += 1
       } catch (error) {
         await this.prisma.project.updateMany({
@@ -1097,6 +1097,7 @@ export class InstallationAssignmentService {
     const openFrom = startOfVnDay(now)
     const base: Prisma.ProjectWhereInput = {
       status: { in: APPOINTMENT_STATUSES },
+      hasFixedInstallTime: true,
       installScheduledAt: { not: null },
       OR: [{ status: ProjectStatus.INSTALLING }, { installScheduledAt: { gte: openFrom } }],
     }
