@@ -56,6 +56,7 @@ import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { ProjectStatus, User, UserRole } from '@prisma/client'
 import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
+import { JwtPayload } from '../auth/jwt.strategy'
 
 @ApiTags('Luồng 1.1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('projects')
@@ -863,6 +864,22 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   @ApiResponse({ status: 200, description: 'Bảng tính đối soát thu tiền cuối' })
   async getHandoverSettlement(@Param('id') id: string, @CurrentUser() user: User) {
     return this.projectsService.getHandoverSettlement(id, user.role)
+  }
+
+  @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
+  @Post(':id/qc-passed')
+  @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiOperation({
+    summary: '[QC] Chuyển dự án sang QC_PASSED khi tất cả cửa đạt lắp đặt và vệ sinh',
+    description:
+      'QC_INSPECTOR xác nhận toàn bộ bộ cửa đã đạt nghiệm thu lắp đặt (siteQcStatus = PASSED) và nghiệm thu vệ sinh bàn giao (handoverQcStatus = PASSED). Dự án chuyển từ INSTALLING sang QC_PASSED.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiResponse({ status: 200, description: 'Dự án đã chuyển sang QC_PASSED thành công' })
+  @ApiResponse({ status: 400, description: 'Còn cửa chưa đạt QC lắp đặt hoặc vệ sinh' })
+  markProjectQcPassed(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
+    return this.projectsService.markProjectQcPassed(id, user.sub)
   }
 
   @ApiTags('Luồng 5: Vệ sinh & Nghiệm thu bàn giao nội bộ')
