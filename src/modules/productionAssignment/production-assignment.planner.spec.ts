@@ -1,11 +1,10 @@
 import { TaskStatus } from '@prisma/client'
 import {
   buildFrameSlots,
-  pickLeastBusy,
-  getFrameDayWindow,
+  getAssignWindow,
   isStaleUnstartedTask,
+  pickLeastBusy,
   planFrameAssignments,
-  splitManufacturingWindow,
   WorkerCandidate,
 } from './production-assignment.planner'
 
@@ -15,18 +14,6 @@ const worker = (id: string, load: number, busy: [string, string][] = []): Worker
   fullName: id,
   load,
   busy: busy.map(([s, e]) => ({ start: at(s), end: at(e) })),
-})
-
-describe('splitManufacturingWindow', () => {
-  it('chia 40% cắt / 60% lắp khung, kết thúc đúng hạn chót', () => {
-    const p = splitManufacturingWindow(at('2026-12-01T00:00:00Z'), at('2026-12-11T00:00:00Z'))
-    expect(p.cuttingEnd.toISOString()).toBe('2026-12-05T00:00:00.000Z')
-    expect(p.frameEnd.toISOString()).toBe('2026-12-11T00:00:00.000Z')
-  })
-
-  it('quỹ giờ quá ngắn thì báo lỗi', () => {
-    expect(() => splitManufacturingWindow(at('2026-12-01T00:00:00Z'), at('2026-12-01T00:01:00Z'))).toThrow()
-  })
 })
 
 describe('buildFrameSlots', () => {
@@ -68,13 +55,13 @@ describe('planFrameAssignments', () => {
     { id: 'd2', code: 'D2' },
   ])
 
-  it('SINGLE: 1 thợ rảnh cả chặng nhận hết', () => {
+  it('SINGLE: 1 thợ rảnh cả khung nhận hết', () => {
     const r = planFrameAssignments([worker('a', 5), worker('b', 1)], slots)
     expect(r.mode).toBe('SINGLE')
     expect(r.assignments.every((x) => x.workerId === 'b')).toBe(true)
   })
 
-  it('SPLIT: không ai rảnh trọn chặng thì chia từng bộ', () => {
+  it('SPLIT: không ai rảnh trọn khung thì chia từng bộ', () => {
     const a = worker('a', 1, [['2026-12-05T01:00:00Z', '2026-12-05T02:00:00Z']])
     const b = worker('b', 1, [['2026-12-05T00:00:00Z', '2026-12-05T01:00:00Z']])
     const r = planFrameAssignments([a, b], slots)
@@ -89,34 +76,34 @@ describe('planFrameAssignments', () => {
   })
 })
 
-describe('getFrameDayWindow (ca hôm nay, giờ VN 08:00-17:30 = 01:00Z-10:30Z)', () => {
+describe('getAssignWindow (ca 08:00-17:30 giờ VN = 01:00Z-10:30Z)', () => {
   const far = at('2026-12-20T00:00:00Z')
 
-  it('đang trong ca: từ bây giờ đến hết ca', () => {
-    const w = getFrameDayWindow(at('2026-12-05T02:00:00Z'), at('2026-12-05T02:00:00Z'), far, '08:00', '17:30')
+  it('đang trong ca: bắt đầu ngay, kết thúc đúng hạn chót', () => {
+    const w = getAssignWindow(at('2026-12-05T02:00:00Z'), far, '08:00', '17:30')
     expect(w?.start.toISOString()).toBe('2026-12-05T02:00:00.000Z')
-    expect(w?.end.toISOString()).toBe('2026-12-05T10:30:00.000Z')
+    expect(w?.end.toISOString()).toBe(far.toISOString())
   })
 
   it('trước giờ vào ca: bắt đầu từ giờ vào ca', () => {
-    const w = getFrameDayWindow(at('2026-12-04T20:00:00Z'), at('2026-12-04T20:00:00Z'), far, '08:00', '17:30')
+    const w = getAssignWindow(at('2026-12-04T20:00:00Z'), far, '08:00', '17:30')
     expect(w?.start.toISOString()).toBe('2026-12-05T01:00:00.000Z')
   })
 
-  it('hết ca thì không còn khung giờ', () => {
-    const now = at('2026-12-05T12:00:00Z') // 19:00 VN
-    expect(getFrameDayWindow(now, now, far, '08:00', '17:30')).toBeNull()
+  it('sau giờ hết ca: bắt đầu từ giờ vào ca ngày mai', () => {
+    const w = getAssignWindow(at('2026-12-05T12:00:00Z'), far, '08:00', '17:30')
+    expect(w?.start.toISOString()).toBe('2026-12-06T01:00:00.000Z')
   })
 
-  it('chưa tới giờ lắp khung (thợ cắt xong ngày mai) thì không còn khung giờ hôm nay', () => {
-    const now = at('2026-12-05T02:00:00Z')
-    expect(getFrameDayWindow(now, at('2026-12-06T02:00:00Z'), far, '08:00', '17:30')).toBeNull()
+  it('ca kế tiếp quá sát hạn chót thì bắt đầu ngay', () => {
+    const now = at('2026-12-05T12:00:00Z')
+    const w = getAssignWindow(now, at('2026-12-05T20:00:00Z'), '08:00', '17:30')
+    expect(w?.start.toISOString()).toBe(now.toISOString())
   })
 
-  it('hạn chót sớm hơn hết ca thì lấy hạn chót', () => {
+  it('hạn chót dưới 2 phút thì trả null', () => {
     const now = at('2026-12-05T02:00:00Z')
-    const w = getFrameDayWindow(now, now, at('2026-12-05T06:00:00Z'), '08:00', '17:30')
-    expect(w?.end.toISOString()).toBe('2026-12-05T06:00:00.000Z')
+    expect(getAssignWindow(now, at('2026-12-05T02:01:00Z'), '08:00', '17:30')).toBeNull()
   })
 })
 
