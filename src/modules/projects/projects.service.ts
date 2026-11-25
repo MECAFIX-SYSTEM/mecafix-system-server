@@ -1128,6 +1128,7 @@ export class ProjectsService {
     // Task khảo sát cũ chưa có plannedStartAt thì lấy theo ngày hẹn đo của dự án
     const gateTask = {
       status: task.status,
+      taskType: task.taskType,
       plannedStartAt:
         task.taskType === TaskType.ON_SITE_INSTALLATION
           ? // Thi công: khóa theo NGÀY HẸN THI CÔNG của dự án (00:00 giờ VN), không theo giờ từng bộ cửa

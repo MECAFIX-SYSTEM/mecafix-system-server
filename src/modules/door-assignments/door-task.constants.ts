@@ -10,6 +10,13 @@ export const DOOR_TASK_TYPES: TaskType[] = [
   TaskType.HANDOVER_CLEANING,
 ]
 
+/**
+ * Task sản xuất ở xưởng: KHÔNG có lịch hẹn với khách nên không khóa theo ngày/giờ hẹn.
+ * Thợ được giao là thấy và bấm bắt đầu ngay (miễn trạng thái dự án cho phép, kiểm ở startWorkTask).
+ * plannedStartAt của các task này chỉ dùng để chia khung giờ và tránh xếp trùng thợ.
+ */
+export const NO_APPOINTMENT_TASK_TYPES: TaskType[] = [TaskType.CUT_ALUMINUM, TaskType.FRAME_ASSEMBLY]
+
 /** Task còn "chiếm lịch" của thợ (dùng để kiểm tra trùng giờ) */
 export const ACTIVE_TASK_STATUSES: TaskStatus[] = [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK]
 
@@ -48,11 +55,16 @@ export const isTaskOverdue = (
   now = new Date(),
 ) => t.dueAt !== null && t.dueAt.getTime() < now.getTime() && t.completedAt === null && t.status !== TaskStatus.DONE
 
-/** Đã tới giờ bắt đầu dự kiến mà thợ vẫn chưa bấm bắt đầu */
+/**
+ * Đã tới giờ bắt đầu dự kiến mà thợ vẫn chưa bấm bắt đầu.
+ * Việc sản xuất (cắt nhôm, lắp khung) không có lịch hẹn khách nên KHÔNG BAO GIỜ "trễ giờ bắt đầu"
+ * (truyền taskType để được miễn, giống getStartGate).
+ */
 export const isTaskLateStart = (
-  t: { plannedStartAt: Date | null; startedAt: Date | null; status: TaskStatus },
+  t: { plannedStartAt: Date | null; startedAt: Date | null; status: TaskStatus; taskType?: TaskType },
   now = new Date(),
 ) =>
+  !(t.taskType && NO_APPOINTMENT_TASK_TYPES.includes(t.taskType)) &&
   t.plannedStartAt !== null &&
   t.startedAt === null &&
   t.status === TaskStatus.TODO &&
@@ -72,12 +84,15 @@ export const startOfVnDay = (d: Date) =>
  * Cổng bắt đầu của task TODO:
  *  - isBeforeStartDay: chưa tới NGÀY hẹn (theo giờ VN) -> không được thấy / không được nhận
  *  - canStartNow: đã tới GIỜ hẹn (trừ sai lệch đồng hồ) -> được bấm bắt đầu
+ *
+ * Task sản xuất (cắt nhôm, lắp khung) không có hẹn khách nên LUÔN mở: truyền taskType để được miễn cổng.
  */
 export function getStartGate(
-  t: { status: TaskStatus; plannedStartAt: Date | null },
+  t: { status: TaskStatus; plannedStartAt: Date | null; taskType?: TaskType },
   now = new Date(),
 ): { canStartNow: boolean; startsInSeconds: number; isBeforeStartDay: boolean; startDayOpensAt: Date | null } {
-  if (t.status !== TaskStatus.TODO || !t.plannedStartAt) {
+  const noAppointment = !!t.taskType && NO_APPOINTMENT_TASK_TYPES.includes(t.taskType)
+  if (noAppointment || t.status !== TaskStatus.TODO || !t.plannedStartAt) {
     return { canStartNow: true, startsInSeconds: 0, isBeforeStartDay: false, startDayOpensAt: null }
   }
   const startDayOpensAt = startOfVnDay(t.plannedStartAt)
