@@ -455,23 +455,27 @@ export class DoorAssignmentsService {
 
           // 6. Trùng giờ trong chính request này (cùng một thợ)
           const conflicts: string[] = []
-          const byInstaller = new Map<string, PlanRow[]>()
-          for (const p of plans) {
-            const list = byInstaller.get(p.installerId) ?? []
-            list.push(p)
-            byInstaller.set(p.installerId, list)
-          }
-          for (const rows of byInstaller.values()) {
-            rows.sort((a, b) => a.start.getTime() - b.start.getTime())
-            let longest = rows[0]
-            for (let i = 1; i < rows.length; i++) {
-              if (rangesOverlap(rows[i].start, rows[i].end, longest.start, longest.end)) {
-                conflicts.push(
-                  `Thợ ${rows[i].installerName}: bộ ${longest.doorCode} (${fmtVn(longest.start)} - ${fmtVn(longest.end)}) ` +
-                    `trùng giờ với bộ ${rows[i].doorCode} (${fmtVn(rows[i].start)} - ${fmtVn(rows[i].end)})`,
-                )
+          // Lắp khung là việc xưởng: nhiều bộ của cùng một thợ được phép chung khung giờ.
+          // Chỉ SITE / CLEANING mới chặn trùng giờ trong cùng request.
+          if (kind !== 'FRAME') {
+            const byInstaller = new Map<string, PlanRow[]>()
+            for (const p of plans) {
+              const list = byInstaller.get(p.installerId) ?? []
+              list.push(p)
+              byInstaller.set(p.installerId, list)
+            }
+            for (const rows of byInstaller.values()) {
+              rows.sort((a, b) => a.start.getTime() - b.start.getTime())
+              let longest = rows[0]
+              for (let i = 1; i < rows.length; i++) {
+                if (rangesOverlap(rows[i].start, rows[i].end, longest.start, longest.end)) {
+                  conflicts.push(
+                    `Thợ ${rows[i].installerName}: bộ ${longest.doorCode} (${fmtVn(longest.start)} - ${fmtVn(longest.end)}) ` +
+                      `trùng giờ với bộ ${rows[i].doorCode} (${fmtVn(rows[i].start)} - ${fmtVn(rows[i].end)})`,
+                  )
+                }
+                if (rows[i].end > longest.end) longest = rows[i]
               }
-              if (rows[i].end > longest.end) longest = rows[i]
             }
           }
 
@@ -494,6 +498,8 @@ export class DoorAssignmentsService {
           for (const p of plans) {
             for (const b of busy) {
               if (b.assignedToId !== p.installerId || !b.dueAt) continue
+              // Lắp khung không xung đột với việc lắp khung khác (dự án này hay dự án khác)
+              if (kind === 'FRAME' && b.taskType === TaskType.FRAME_ASSEMBLY) continue
               const bStart = taskStart(b)
               if (rangesOverlap(p.start, p.end, bStart, b.dueAt)) {
                 conflicts.push(
