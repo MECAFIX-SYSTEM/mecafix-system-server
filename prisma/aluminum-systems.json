@@ -1,0 +1,492 @@
+[
+  {
+    "system": "PMA_55",
+    "name": "PMA 55",
+    "defaultGlassType": "TEMPERED_8MM",
+    "framePricePerM2": 1450000,
+    "calculationFormula": {
+      "unit": "mm",
+      "notes": "Công thức bóc tách chuẩn hệ PMA 55",
+      "rules": [
+        {
+          "id": "door_1p",
+          "name": "Cửa đi 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 74 = cánh ngang - 138 = Kính",
+          "heightFormula": "Phủ bì cao - 42 = cánh cao - 138 = kính",
+          "sashWidthDeduction": 74,
+          "glassWidthDeduction": 138,
+          "sashHeightDeduction": 42,
+          "glassHeightDeduction": 138
+        },
+        {
+          "id": "door_2p",
+          "name": "Cửa đi 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 84) / 2 = cánh ngang - 138 = kính",
+          "heightFormula": "Phủ bì cao - 48 = cánh cao - 138 = kính",
+          "sashWidthDeduction": 84,
+          "glassWidthDeduction": 138,
+          "sashHeightDeduction": 48,
+          "glassHeightDeduction": 138
+        },
+        {
+          "id": "window_2p",
+          "name": "Cửa sổ 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 52) / 2 = cánh ngang - 128 = kính",
+          "heightFormula": "Phủ bì cao - 46 = cánh cao - 128 = kính",
+          "sashWidthDeduction": 52,
+          "glassWidthDeduction": 128,
+          "sashHeightDeduction": 46,
+          "glassHeightDeduction": 128
+        },
+        {
+          "id": "window_1p",
+          "name": "Cửa sổ 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 46 = cánh ngang - 128 = Kính",
+          "heightFormula": "Phủ bì cao - 46 = cánh cao - 128 = kính",
+          "sashWidthDeduction": 46,
+          "glassWidthDeduction": 128,
+          "sashHeightDeduction": 46,
+          "glassHeightDeduction": 128
+        },
+        {
+          "id": "fixed_glass",
+          "name": "Kính fix",
+          "isFixedGlass": true,
+          "widthFormula": "Phủ bì ngang - 68 = kính",
+          "heightFormula": "Phủ bì cao - 68 = kính",
+          "sashWidthDeduction": 0,
+          "glassWidthDeduction": 68,
+          "sashHeightDeduction": 0,
+          "glassHeightDeduction": 68
+        }
+      ],
+      "systemCode": "PMA_55",
+      "systemName": "PMA 55",
+      "fixedWindow": {
+        "glassWidthDeduction": 68,
+        "glassHeightDeduction": 68
+      },
+      "casementDoor": {
+        "doublePanel": {
+          "glassDeduction": 138,
+          "widthDeduction": 84,
+          "heightDeduction": 48
+        },
+        "singlePanel": {
+          "glassDeduction": 138,
+          "widthDeduction": 74,
+          "heightDeduction": 42
+        }
+      },
+      "casementWindow": {
+        "doublePanel": {
+          "glassDeduction": 128,
+          "widthDeduction": 52,
+          "heightDeduction": 46
+        },
+        "singlePanel": {
+          "glassDeduction": 128,
+          "widthDeduction": 46,
+          "heightDeduction": 46
+        }
+      }
+    },
+    "isActive": true
+  },
+  {
+    "system": "VIET_PHAP_4500",
+    "name": "Việt Pháp 4500",
+    "defaultGlassType": "TEMPERED_8MM",
+    "framePricePerM2": 1350000,
+    "calculationFormula": {
+      "unit": "mm",
+      "notes": "Công thức bóc tách chuẩn hệ Việt Pháp 4500",
+      "rules": [
+        {
+          "id": "door_1p",
+          "name": "Cửa đi 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 68 = cánh ngang - 125 = Kính",
+          "heightFormula": "Phủ bì cao - 38 = cánh cao - 125 = kính",
+          "sashWidthDeduction": 68,
+          "glassWidthDeduction": 125,
+          "sashHeightDeduction": 38,
+          "glassHeightDeduction": 125
+        },
+        {
+          "id": "door_2p",
+          "name": "Cửa đi 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 76) / 2 = cánh ngang - 125 = kính",
+          "heightFormula": "Phủ bì cao - 42 = cánh cao - 125 = kính",
+          "sashWidthDeduction": 76,
+          "glassWidthDeduction": 125,
+          "sashHeightDeduction": 42,
+          "glassHeightDeduction": 125
+        },
+        {
+          "id": "window_2p",
+          "name": "Cửa sổ 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 48) / 2 = cánh ngang - 120 = kính",
+          "heightFormula": "Phủ bì cao - 42 = cánh cao - 120 = kính",
+          "sashWidthDeduction": 48,
+          "glassWidthDeduction": 120,
+          "sashHeightDeduction": 42,
+          "glassHeightDeduction": 120
+        },
+        {
+          "id": "window_1p",
+          "name": "Cửa sổ 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 42 = cánh ngang - 120 = Kính",
+          "heightFormula": "Phủ bì cao - 42 = cánh cao - 120 = kính",
+          "sashWidthDeduction": 42,
+          "glassWidthDeduction": 120,
+          "sashHeightDeduction": 42,
+          "glassHeightDeduction": 120
+        },
+        {
+          "id": "fixed_glass",
+          "name": "Kính fix",
+          "isFixedGlass": true,
+          "widthFormula": "Phủ bì ngang - 64 = kính",
+          "heightFormula": "Phủ bì cao - 64 = kính",
+          "sashWidthDeduction": 0,
+          "glassWidthDeduction": 64,
+          "sashHeightDeduction": 0,
+          "glassHeightDeduction": 64
+        }
+      ],
+      "systemCode": "VIET_PHAP_4500",
+      "systemName": "Việt Pháp 4500",
+      "fixedWindow": {
+        "glassWidthDeduction": 64,
+        "glassHeightDeduction": 64
+      },
+      "casementDoor": {
+        "doublePanel": {
+          "glassDeduction": 125,
+          "widthDeduction": 76,
+          "heightDeduction": 42
+        },
+        "singlePanel": {
+          "glassDeduction": 125,
+          "widthDeduction": 68,
+          "heightDeduction": 38
+        }
+      },
+      "casementWindow": {
+        "doublePanel": {
+          "glassDeduction": 120,
+          "widthDeduction": 48,
+          "heightDeduction": 42
+        },
+        "singlePanel": {
+          "glassDeduction": 120,
+          "widthDeduction": 42,
+          "heightDeduction": 42
+        }
+      }
+    },
+    "isActive": true
+  },
+  {
+    "system": "XINGFA_44",
+    "name": "Xingfa 44",
+    "defaultGlassType": "INSULATED_DOUBLE",
+    "framePricePerM2": 1850000,
+    "calculationFormula": {
+      "unit": "mm",
+      "notes": "Công thức bóc tách chuẩn hệ Xingfa 44",
+      "rules": [
+        {
+          "id": "door_1p",
+          "name": "Cửa đi 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 80 = cánh ngang - 145 = Kính",
+          "heightFormula": "Phủ bì cao - 45 = cánh cao - 145 = kính",
+          "sashWidthDeduction": 80,
+          "glassWidthDeduction": 145,
+          "sashHeightDeduction": 45,
+          "glassHeightDeduction": 145
+        },
+        {
+          "id": "door_2p",
+          "name": "Cửa đi 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 86) / 2 = cánh ngang - 145 = kính",
+          "heightFormula": "Phủ bì cao - 50 = cánh cao - 145 = kính",
+          "sashWidthDeduction": 86,
+          "glassWidthDeduction": 145,
+          "sashHeightDeduction": 50,
+          "glassHeightDeduction": 145
+        },
+        {
+          "id": "window_2p",
+          "name": "Cửa sổ 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 54) / 2 = cánh ngang - 130 = kính",
+          "heightFormula": "Phủ bì cao - 48 = cánh cao - 130 = kính",
+          "sashWidthDeduction": 54,
+          "glassWidthDeduction": 130,
+          "sashHeightDeduction": 48,
+          "glassHeightDeduction": 130
+        },
+        {
+          "id": "window_1p",
+          "name": "Cửa sổ 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 48 = cánh ngang - 130 = Kính",
+          "heightFormula": "Phủ bì cao - 48 = cánh cao - 130 = kính",
+          "sashWidthDeduction": 48,
+          "glassWidthDeduction": 130,
+          "sashHeightDeduction": 48,
+          "glassHeightDeduction": 130
+        },
+        {
+          "id": "fixed_glass",
+          "name": "Kính fix",
+          "isFixedGlass": true,
+          "widthFormula": "Phủ bì ngang - 72 = kính",
+          "heightFormula": "Phủ bì cao - 72 = kính",
+          "sashWidthDeduction": 0,
+          "glassWidthDeduction": 72,
+          "sashHeightDeduction": 0,
+          "glassHeightDeduction": 72
+        }
+      ],
+      "systemCode": "XINGFA_44",
+      "systemName": "Xingfa 44",
+      "fixedWindow": {
+        "glassWidthDeduction": 72,
+        "glassHeightDeduction": 72
+      },
+      "casementDoor": {
+        "doublePanel": {
+          "glassDeduction": 145,
+          "widthDeduction": 86,
+          "heightDeduction": 50
+        },
+        "singlePanel": {
+          "glassDeduction": 145,
+          "widthDeduction": 80,
+          "heightDeduction": 45
+        }
+      },
+      "casementWindow": {
+        "doublePanel": {
+          "glassDeduction": 130,
+          "widthDeduction": 54,
+          "heightDeduction": 48
+        },
+        "singlePanel": {
+          "glassDeduction": 130,
+          "widthDeduction": 48,
+          "heightDeduction": 48
+        }
+      }
+    },
+    "isActive": true
+  },
+  {
+    "system": "XINGFA_55",
+    "name": "Xingfa 55",
+    "defaultGlassType": "TEMPERED_8MM",
+    "framePricePerM2": 1550000,
+    "calculationFormula": {
+      "unit": "mm",
+      "notes": "Công thức bóc tách chuẩn hệ Xingfa 55",
+      "rules": [
+        {
+          "id": "door_1p",
+          "name": "Cửa đi 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 72 = cánh ngang - 135 = Kính",
+          "heightFormula": "Phủ bì cao - 40 = cánh cao - 135 = kính",
+          "sashWidthDeduction": 72,
+          "glassWidthDeduction": 135,
+          "sashHeightDeduction": 40,
+          "glassHeightDeduction": 135
+        },
+        {
+          "id": "door_2p",
+          "name": "Cửa đi 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 80) / 2 = cánh ngang - 135 = kính",
+          "heightFormula": "Phủ bì cao - 45 = cánh cao - 135 = kính",
+          "sashWidthDeduction": 80,
+          "glassWidthDeduction": 135,
+          "sashHeightDeduction": 45,
+          "glassHeightDeduction": 135
+        },
+        {
+          "id": "window_2p",
+          "name": "Cửa sổ 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 50) / 2 = cánh ngang - 125 = kính",
+          "heightFormula": "Phủ bì cao - 44 = cánh cao - 125 = kính",
+          "sashWidthDeduction": 50,
+          "glassWidthDeduction": 125,
+          "sashHeightDeduction": 44,
+          "glassHeightDeduction": 125
+        },
+        {
+          "id": "window_1p",
+          "name": "Cửa sổ 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 44 = cánh ngang - 125 = Kính",
+          "heightFormula": "Phủ bì cao - 44 = cánh cao - 125 = kính",
+          "sashWidthDeduction": 44,
+          "glassWidthDeduction": 125,
+          "sashHeightDeduction": 44,
+          "glassHeightDeduction": 125
+        },
+        {
+          "id": "fixed_glass",
+          "name": "Kính fix",
+          "isFixedGlass": true,
+          "widthFormula": "Phủ bì ngang - 66 = kính",
+          "heightFormula": "Phủ bì cao - 66 = kính",
+          "sashWidthDeduction": 0,
+          "glassWidthDeduction": 66,
+          "sashHeightDeduction": 0,
+          "glassHeightDeduction": 66
+        }
+      ],
+      "systemCode": "XINGFA_55",
+      "systemName": "Xingfa 55",
+      "fixedWindow": {
+        "glassWidthDeduction": 66,
+        "glassHeightDeduction": 66
+      },
+      "casementDoor": {
+        "doublePanel": {
+          "glassDeduction": 135,
+          "widthDeduction": 80,
+          "heightDeduction": 45
+        },
+        "singlePanel": {
+          "glassDeduction": 135,
+          "widthDeduction": 72,
+          "heightDeduction": 40
+        }
+      },
+      "casementWindow": {
+        "doublePanel": {
+          "glassDeduction": 125,
+          "widthDeduction": 50,
+          "heightDeduction": 44
+        },
+        "singlePanel": {
+          "glassDeduction": 125,
+          "widthDeduction": 44,
+          "heightDeduction": 44
+        }
+      }
+    },
+    "isActive": true
+  },
+  {
+    "system": "XINGFA_65",
+    "name": "Xingfa 65",
+    "defaultGlassType": "TEMPERED_8MM",
+    "framePricePerM2": 1750000,
+    "calculationFormula": {
+      "unit": "mm",
+      "notes": "Công thức bóc tách chuẩn hệ Xingfa 65",
+      "rules": [
+        {
+          "id": "door_1p",
+          "name": "Cửa đi 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 80 = cánh ngang - 145 = Kính",
+          "heightFormula": "Phủ bì cao - 45 = cánh cao - 145 = kính",
+          "sashWidthDeduction": 80,
+          "glassWidthDeduction": 145,
+          "sashHeightDeduction": 45,
+          "glassHeightDeduction": 145
+        },
+        {
+          "id": "door_2p",
+          "name": "Cửa đi 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 86) / 2 = cánh ngang - 145 = kính",
+          "heightFormula": "Phủ bì cao - 50 = cánh cao - 145 = kính",
+          "sashWidthDeduction": 86,
+          "glassWidthDeduction": 145,
+          "sashHeightDeduction": 50,
+          "glassHeightDeduction": 145
+        },
+        {
+          "id": "window_2p",
+          "name": "Cửa sổ 2 cánh",
+          "isDividerTwo": true,
+          "widthFormula": "(Phủ bì ngang - 54) / 2 = cánh ngang - 130 = kính",
+          "heightFormula": "Phủ bì cao - 48 = cánh cao - 130 = kính",
+          "sashWidthDeduction": 54,
+          "glassWidthDeduction": 130,
+          "sashHeightDeduction": 48,
+          "glassHeightDeduction": 130
+        },
+        {
+          "id": "window_1p",
+          "name": "Cửa sổ 1 cánh",
+          "isDividerTwo": false,
+          "widthFormula": "Phủ bì ngang - 48 = cánh ngang - 130 = Kính",
+          "heightFormula": "Phủ bì cao - 48 = cánh cao - 130 = kính",
+          "sashWidthDeduction": 48,
+          "glassWidthDeduction": 130,
+          "sashHeightDeduction": 48,
+          "glassHeightDeduction": 130
+        },
+        {
+          "id": "fixed_glass",
+          "name": "Kính fix",
+          "isFixedGlass": true,
+          "widthFormula": "Phủ bì ngang - 72 = kính",
+          "heightFormula": "Phủ bì cao - 72 = kính",
+          "sashWidthDeduction": 0,
+          "glassWidthDeduction": 72,
+          "sashHeightDeduction": 0,
+          "glassHeightDeduction": 72
+        }
+      ],
+      "systemCode": "XINGFA_65",
+      "systemName": "Xingfa 65",
+      "fixedWindow": {
+        "glassWidthDeduction": 72,
+        "glassHeightDeduction": 72
+      },
+      "casementDoor": {
+        "doublePanel": {
+          "glassDeduction": 145,
+          "widthDeduction": 86,
+          "heightDeduction": 50
+        },
+        "singlePanel": {
+          "glassDeduction": 145,
+          "widthDeduction": 80,
+          "heightDeduction": 45
+        }
+      },
+      "casementWindow": {
+        "doublePanel": {
+          "glassDeduction": 130,
+          "widthDeduction": 54,
+          "heightDeduction": 48
+        },
+        "singlePanel": {
+          "glassDeduction": 130,
+          "widthDeduction": 48,
+          "heightDeduction": 48
+        }
+      }
+    },
+    "isActive": true
+  }
+]

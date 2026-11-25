@@ -1,0 +1,56 @@
+[
+  {
+    "glassType": "INSULATED_DOUBLE",
+    "name": "Kính hộp cách âm cách nhiệt",
+    "pricePerM2": 1800000,
+    "isActive": true
+  },
+  {
+    "glassType": "LAMINATED_10_38MM",
+    "name": "Kính dán an toàn 10.38mm",
+    "pricePerM2": 1450000,
+    "isActive": true
+  },
+  {
+    "glassType": "LAMINATED_12_76MM",
+    "name": "Kính dán an toàn 12.76mm",
+    "pricePerM2": 1600000,
+    "isActive": true
+  },
+  {
+    "glassType": "LAMINATED_8_38MM",
+    "name": "Kính dán an toàn 8.38mm",
+    "pricePerM2": 1200000,
+    "isActive": true
+  },
+  {
+    "glassType": "TEMPERED_100MM",
+    "name": "kính cường lực 100 ly",
+    "pricePerM2": 6500000,
+    "isActive": false
+  },
+  {
+    "glassType": "TEMPERED_10MM",
+    "name": "Kính cường lực 10mm",
+    "pricePerM2": 1050000,
+    "isActive": true
+  },
+  {
+    "glassType": "TEMPERED_12MM",
+    "name": "Kính cường lực 12mm",
+    "pricePerM2": 1300000,
+    "isActive": true
+  },
+  {
+    "glassType": "TEMPERED_6MM",
+    "name": "Kính cường lực 6mm",
+    "pricePerM2": 720000,
+    "isActive": true
+  },
+  {
+    "glassType": "TEMPERED_8MM",
+    "name": "Kính cường lực 8mm",
+    "pricePerM2": 880000,
+    "isActive": true
+  }
+]
