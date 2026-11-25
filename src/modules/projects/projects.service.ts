@@ -3962,9 +3962,15 @@ export class ProjectsService {
         depositPaid: true,
         materialCost: true,
         laborCost: true,
+        finalPaymentEvidenceKey: true,
+        finalPaymentReceivedAt: true,
       },
     })
     if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    const finalPaymentEvidenceUrl = project.finalPaymentEvidenceKey
+      ? await this.evidenceStorage.createDownloadUrl(projectId, project.finalPaymentEvidenceKey)
+      : null
 
     const expenses = await this.prisma.projectExpense.findMany({
       where: { projectId },
@@ -4003,6 +4009,8 @@ export class ProjectsService {
       depositPaid,
       clientExtraExpenses,
       finalReceivableAmount,
+      finalPaymentEvidenceUrl,
+      finalPaymentReceivedAt: project.finalPaymentReceivedAt,
       ...(isShopOwner && {
         materialCost,
         laborCost,
@@ -4266,11 +4274,11 @@ export class ProjectsService {
       )
     }
 
-    let finalPaymentEvidenceKey: string | null = null
-    if (file) {
-      const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.FINAL_HANDOVER, file, shopOwnerId)
-      finalPaymentEvidenceKey = uploaded.key
+    if (!file) {
+      throw new BadRequestException('Bắt buộc đính kèm ảnh chứng từ khách chuyển khoản thanh toán cuối (field file).')
     }
+    const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.FINAL_HANDOVER, file, shopOwnerId)
+    const finalPaymentEvidenceKey: string = uploaded.key
 
     const expenses = await this.prisma.projectExpense.findMany({
       where: { projectId: id },
