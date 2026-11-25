@@ -886,7 +886,7 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   @Post(':id/complete-handover')
   @Roles(UserRole.SHOP_OWNER)
   @UseInterceptors(FileInterceptor('file', { storage: memoryStorage() }))
-  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiConsumes('multipart/form-data')
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Xác nhận hoàn tất nghiệm thu bàn giao công trình (HANDED_OVER)',
     description: `
@@ -896,8 +896,18 @@ Hệ thống bắn thông báo hoàn tất đến Chủ xưởng, QC và toàn b
     `,
   })
   @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
-  @ApiBody({ type: CompleteHandoverDto, required: false })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary', description: 'Ảnh khách chuyển khoản thanh toán cuối (bắt buộc)' },
+        note: { type: 'string', description: 'Ghi chú tổng kết bàn giao (tùy chọn)' },
+      },
+    },
+  })
   @ApiResponse({ status: 200, description: 'Công trình hoàn tất bàn giao thành công' })
+  @ApiResponse({ status: 400, description: 'Thiếu ảnh chứng từ thanh toán hoặc chưa đủ điều kiện bàn giao' })
   async completeHandover(
     @Param('id') id: string,
     @Body() dto: CompleteHandoverDto,
