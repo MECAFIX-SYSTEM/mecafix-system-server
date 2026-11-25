@@ -5,7 +5,14 @@
  *   Chặng 1: kiểm tra nhôm + cắt nhôm (1 thợ cắt + 1 QC)
  *   Chặng 2: lắp khung (1 thợ lắp, người khác, ít việc nhất)
  * Chặng 2 chia đều quỹ giờ cho từng bộ cửa (đúng cách tính "tổng quỹ giờ / số bộ cửa" ở mục 5 tài liệu).
+ *
+ * Lắp khung chỉ phân công TRONG NGÀY (getFrameDayWindow): giao hết các bộ chưa xong cho ca hôm nay.
+ * Hết ca bộ nào chưa làm thì ngày làm việc sau xếp lại (isStaleUnstartedTask). Sản xuất không có lịch hẹn khách,
+ * chỉ thợ đo / thợ thi công mới xếp lịch trước cho ngày tương lai.
  */
+
+import { TaskStatus } from '@prisma/client'
+import { startOfVnDay } from '../door-assignments/door-task.constants'
 
 const MINUTE_MS = 60_000
 
@@ -143,3 +150,42 @@ export function planFrameAssignments(candidates: WorkerCandidate[], slots: Frame
   }
   return { mode: 'SPLIT', assignments, unassigned }
 }
+
+const toMinutes = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  return h * 60 + m
+}
+
+/**
+ * Khung giờ lắp khung của CA HÔM NAY (giờ VN, theo giờ hành chính cấu hình):
+ *   từ max(bây giờ, giờ bắt đầu ca, giờ bắt đầu lắp khung) đến min(giờ kết thúc ca, hạn chót).
+ * null nếu hôm nay không còn khung giờ nào (hết ca, chưa tới giờ lắp khung, hoặc dưới 2 phút).
+ */
+export function getFrameDayWindow(
+  now: Date,
+  frameStart: Date,
+  deadline: Date,
+  workDayStart: string,
+  workDayEnd: string,
+): { start: Date; end: Date } | null {
+  const dayStart = startOfVnDay(now).getTime()
+  const shiftStart = dayStart + toMinutes(workDayStart) * MINUTE_MS
+  const shiftEnd = dayStart + toMinutes(workDayEnd) * MINUTE_MS
+  const start = Math.max(now.getTime(), shiftStart, frameStart.getTime())
+  const end = Math.min(shiftEnd, deadline.getTime())
+  if (end - start < 2 * MINUTE_MS) return null
+  return { start: new Date(start), end: new Date(end) }
+}
+
+/**
+ * Việc CHƯA BẮT ĐẦU của các ngày trước (hết ca mà thợ chưa làm): coi như chưa giao,
+ * ngày làm việc mới xếp lại cho thợ rảnh. Việc đã bắt đầu / đang làm lại thì giữ nguyên với thợ đó.
+ */
+export const isStaleUnstartedTask = (
+  t: { status: TaskStatus; startedAt: Date | null; dueAt: Date | null },
+  now: Date,
+) =>
+  t.status === TaskStatus.TODO &&
+  t.startedAt === null &&
+  t.dueAt !== null &&
+  t.dueAt.getTime() < startOfVnDay(now).getTime()

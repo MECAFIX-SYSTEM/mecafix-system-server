@@ -32,6 +32,8 @@ import { ProjectsService } from '../projects/projects.service'
 import {
   WorkerCandidate,
   buildFrameSlots,
+  getFrameDayWindow,
+  isStaleUnstartedTask,
   pickLeastBusy,
   planFrameAssignments,
   splitManufacturingWindow,
@@ -239,9 +241,11 @@ export class ProductionAssignmentService {
     // ---------------- Chặng 2: thợ lắp khung theo từng bộ cửa ----------------
     const existingFrameTasks = await this.prisma.task.findMany({
       where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
-      select: { doorId: true },
+      select: { doorId: true, status: true, startedAt: true, dueAt: true },
     })
-    const hasTask = new Set(existingFrameTasks.map((t) => t.doorId))
+    // Việc lắp khung CHƯA BẮT ĐẦU của các ngày trước (hết ca mà thợ chưa làm): coi như chưa giao,
+    // xếp lại cho thợ rảnh hôm nay. Việc đã bắt đầu / đang làm lại thì giữ nguyên với thợ đó.
+    const hasTask = new Set(existingFrameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasTask.has(d.id))
 
     if (doorsToAssign.length === 0) {
@@ -249,14 +253,34 @@ export class ProductionAssignmentService {
     } else {
       // Đã có thợ cắt từ trước (chạy lại): lắp khung bắt đầu sau hạn của thợ cắt
       const frameStart = cutTask ? (cutTask.dueAt && cutTask.dueAt > now ? cutTask.dueAt : now) : plan.frameStart
-      const slots =
-        frameStart.getTime() < deadline.getTime() ? buildFrameSlots(frameStart, deadline, doorsToAssign) : null
+      // CHỈ PHÂN CÔNG TRONG NGÀY: giao hết các bộ chưa xong cho ca hôm nay (giờ hành chính), chia đều khung giờ ca.
+      // Hết ca bộ nào chưa làm thì ngày làm việc sau xếp lại (monitor bù mỗi 10 phút).
+      const shiftCfg = await this.configService.get()
+      const dayWindow =
+        frameStart.getTime() < deadline.getTime()
+          ? getFrameDayWindow(now, frameStart, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
+          : null
+      const slots = dayWindow ? buildFrameSlots(dayWindow.start, dayWindow.end, doorsToAssign) : null
 
-      if (!slots) {
+      if (frameStart.getTime() >= deadline.getTime()) {
         steps.push({
           step: 'FRAME',
           status: 'UNASSIGNED',
           message: `Quỹ giờ lắp khung (${fmtVn(frameStart)} - ${fmtVn(deadline)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
+        })
+      } else if (!dayWindow) {
+        steps.push({
+          step: 'FRAME',
+          status: 'SKIPPED',
+          message:
+            `Hôm nay không còn khung giờ lắp khung (hết ca ${shiftCfg.workDayEnd} hoặc chưa tới giờ lắp khung ${fmtVn(frameStart)}). ` +
+            'Các bộ chưa xong sẽ tự phân công vào ngày làm việc sau.',
+        })
+      } else if (!slots) {
+        steps.push({
+          step: 'FRAME',
+          status: 'UNASSIGNED',
+          message: `Quỹ giờ ca hôm nay (${fmtVn(dayWindow.start)} - ${fmtVn(dayWindow.end)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
         })
       } else {
         // loadCandidates đã tính MỌI việc đang mở (đo, thi công có lịch hẹn khách, việc khác) là giờ bận:
@@ -350,10 +374,11 @@ export class ProductionAssignmentService {
       this.prisma.task.count({ where: { projectId, taskType: TaskType.CUT_ALUMINUM } }),
       this.prisma.task.findMany({
         where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
-        select: { doorId: true },
+        select: { doorId: true, status: true, startedAt: true, dueAt: true },
       }),
     ])
-    const hasFrame = new Set(frameTasks.map((t) => t.doorId))
+    const nowForStale = new Date()
+    const hasFrame = new Set(frameTasks.filter((t) => !isStaleUnstartedTask(t, nowForStale)).map((t) => t.doorId))
     const missingFrame = project.doors.some((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasFrame.has(d.id))
     return cutTasks === 0 || missingFrame || !project.productionQcId
   }
