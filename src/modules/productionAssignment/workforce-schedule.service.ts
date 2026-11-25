@@ -3,12 +3,7 @@ import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma
 import { PrismaService } from '../../database/prisma.service'
 import { fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, DOOR_TASK_WORK_NAME, startOfVnDay } from '../door-assignments/door-task.constants'
-import {
-  buildFrameSlots,
-  getFrameDayWindow,
-  isStaleUnstartedTask,
-  splitManufacturingWindow,
-} from './production-assignment.planner'
+import { buildFrameSlots, getAssignWindow, isStaleUnstartedTask } from './production-assignment.planner'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 
 const MINUTE_MS = 60_000
@@ -325,7 +320,21 @@ export class WorkforceScheduleService {
       }
     }
 
-    const plan = splitManufacturingWindow(now, deadline)
+    const shiftCfg = await this.configService.get()
+    const win = getAssignWindow(now, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
+    if (!win) {
+      issues.push('Hạn chót đã qua hoặc còn dưới 2 phút, hệ thống không tạo được khung giờ.')
+      return {
+        ...head,
+        plan: { factoryDeadline, effectiveDeadline: deadline, usesInstallLimit },
+        cutters: [],
+        frameInstallers: [],
+        frameSlots: [],
+        qc: null,
+      }
+    }
+    const windowText = `${fmtVn(win.start)} - ${fmtVn(win.end)}`
+
     const [cutTask, frameTasks] = await Promise.all([
       this.prisma.task.findFirst({
         where: { projectId, taskType: TaskType.CUT_ALUMINUM },
@@ -341,7 +350,7 @@ export class WorkforceScheduleService {
     // ---------------- Thợ cắt ----------------
     const fabricators = await this.loadWorkers(UserRole.WORKSHOP_FABRICATOR)
     const cutters = fabricators.map((w) => {
-      const blockers = w.tasks.filter((t) => this.blocks(t, plan.cuttingStart, plan.cuttingEnd))
+      const blockers = w.tasks.filter((t) => this.blocks(t, win.start, win.end))
       return {
         id: w.id,
         fullName: w.fullName,
@@ -351,41 +360,25 @@ export class WorkforceScheduleService {
         blockers: blockers.map((t) => this.mapTask(t)),
       }
     })
-    const cutWindowText = `${fmtVn(plan.cuttingStart)} - ${fmtVn(plan.cuttingEnd)}`
     if (!cutTask) {
       if (fabricators.length === 0) {
         issues.push('Chưa có tài khoản thợ cắt (WORKSHOP_FABRICATOR) nào đang hoạt động.')
       } else if (!cutters.some((c) => c.isFree)) {
-        issues.push(
-          `Cả ${cutters.length} thợ cắt đều có việc trùng khung cắt ${cutWindowText}. Xem cutters[].blockers.`,
-        )
+        issues.push(`Cả ${cutters.length} thợ cắt đều có việc trùng khung ${windowText}. Xem cutters[].blockers.`)
       }
     }
 
     // ---------------- Thợ lắp khung ----------------
     const hasFrame = new Set(frameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasFrame.has(d.id))
-    const frameStart = cutTask ? (cutTask.dueAt && cutTask.dueAt > now ? cutTask.dueAt : now) : plan.frameStart
-    // Chỉ phân công trong ca hôm nay (giống ProductionAssignmentService.run)
-    const shiftCfg = await this.configService.get()
-    const dayWindow =
-      doorsToAssign.length > 0 && frameStart.getTime() < deadline.getTime()
-        ? getFrameDayWindow(now, frameStart, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
-        : null
-    const slots = dayWindow ? buildFrameSlots(dayWindow.start, dayWindow.end, doorsToAssign) : null
+    const slots = doorsToAssign.length > 0 ? buildFrameSlots(win.start, win.end, doorsToAssign) : null
 
     let frameInstallers: unknown[] = []
     let frameSlots: { doorCode: string; start: Date; end: Date; minutes: number; freeInstallers: string[] }[] = []
 
     if (doorsToAssign.length > 0) {
-      if (!dayWindow) {
-        issues.push(
-          'Hôm nay không còn khung giờ lắp khung (hết ca hoặc chưa tới giờ lắp khung). Không phải lỗi thiếu người, các bộ chưa xong tự phân công vào ngày làm việc sau.',
-        )
-      } else if (!slots) {
-        issues.push(
-          `Quỹ giờ ca hôm nay (${fmtVn(dayWindow.start)} - ${fmtVn(dayWindow.end)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
-        )
+      if (!slots) {
+        issues.push(`Khung giờ ${windowText} không đủ chia cho ${doorsToAssign.length} bộ cửa.`)
       } else {
         const installers = await this.loadWorkers(UserRole.ON_SITE_INSTALLER)
         if (installers.length === 0) {
@@ -396,7 +389,7 @@ export class WorkforceScheduleService {
             doorCode: s.doorCode,
             free: !w.tasks.some((t) => this.blocks(t, s.start, s.end)),
           }))
-          const blockers = w.tasks.filter((t) => this.blocks(t, frameStart, deadline))
+          const blockers = w.tasks.filter((t) => this.blocks(t, win.start, win.end))
           return {
             id: w.id,
             fullName: w.fullName,
@@ -443,8 +436,7 @@ export class WorkforceScheduleService {
         factoryDeadline,
         effectiveDeadline: deadline,
         usesInstallLimit,
-        cutting: { start: plan.cuttingStart, end: plan.cuttingEnd, text: cutWindowText },
-        frame: { start: frameStart, end: deadline, text: `${fmtVn(frameStart)} - ${fmtVn(deadline)}` },
+        window: { start: win.start, end: win.end, text: windowText },
         alreadyHasCutter: !!cutTask,
         doorsNeedingFrameWorker: doorsToAssign.map((d) => d.code),
       },

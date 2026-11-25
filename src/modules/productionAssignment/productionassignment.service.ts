@@ -7,15 +7,18 @@
  *        - buildConfirmationData()  (trước transaction): tính hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình
  *        - runSafely()              (sau transaction)  : tự giao thợ cắt + QC + thợ lắp khung
  *   2. POST /production-assignment/projects/:id/run (chủ xưởng chạy lại / dryRun)
- *   3. [MỚI] topUpAll() / topUpProject(): BÙ phần còn thiếu của sản xuất.
+ *   3. topUpAll() / topUpProject(): BÙ phần còn thiếu của sản xuất.
  *        - Monitor gọi mỗi 10 phút
  *        - Luồng thi công gọi khi chủ xưởng nhập giờ thi công HÔM NAY, hoặc khi nhường thợ cho lịch hẹn khách
+ *
+ * KHÔNG CHIA CHẶNG: thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
+ * Các bộ cửa của thợ lắp khung chia đều nối tiếp trong khung đó.
+ * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo.
  *
  * NGUYÊN TẮC: sản xuất KHÔNG có lịch hẹn với khách, nên luôn nhường thợ cho việc có lịch hẹn (đo, thi công).
  * Thợ nào đang có việc trùng giờ thì bỏ qua, thợ nào rảnh thì tự điền vào.
  *
- * [SỬA] Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công). Trước đây chỉ dùng hạn chót xưởng nên khi
- * chủ xưởng nhập giờ thi công sớm hơn, việc lắp khung bị DoorAssignments chặn vì vượt "ngày hẹn thi công".
+ * Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công).
  */
 import { BadRequestException, Inject, Injectable, NotFoundException, Optional, forwardRef } from '@nestjs/common'
 import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
@@ -32,11 +35,10 @@ import { ProjectsService } from '../projects/projects.service'
 import {
   WorkerCandidate,
   buildFrameSlots,
-  getFrameDayWindow,
+  getAssignWindow,
   isStaleUnstartedTask,
   pickLeastBusy,
   planFrameAssignments,
-  splitManufacturingWindow,
 } from './production-assignment.planner'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
@@ -110,7 +112,7 @@ export class ProductionAssignmentService {
     const snapshot = await this.configService.getSnapshot()
     const evaluation = evaluateOrder({ confirmedAt, handoverAt, fixedInstallAt, doorCount: input.doorCount }, snapshot)
 
-    // Không có giờ lắp cố định: mốc thi công = hạn chót xưởng (60%) để các khung giờ giai đoạn sau khớp nhau
+    // Không có giờ lắp cố định: mốc thi công = hạn chót xưởng (theo tỷ lệ cấu hình) để các mốc khớp nhau
     const nextInstallAt = fixedInstallAt ?? evaluation.manufacturingDeadline
     assertScheduleChain({
       createdAt: input.createdAt,
@@ -162,7 +164,7 @@ export class ProductionAssignmentService {
         code: true,
         status: true,
         manufacturingDeadline: true,
-        installScheduledAt: true, // [SỬA] cần để giới hạn hạn chót theo giờ thi công
+        installScheduledAt: true,
         surveyQcId: true,
         productionQcId: true,
         doors: { select: { id: true, code: true, frameQcStatus: true }, orderBy: { code: 'asc' } },
@@ -178,7 +180,7 @@ export class ProductionAssignmentService {
 
     const now = new Date()
     const factoryDeadline = project.manufacturingDeadline
-    // [SỬA] Việc lắp khung phải xong trước giờ thi công. Giờ thi công sớm hơn hạn chót xưởng thì lấy giờ thi công.
+    // Việc lắp khung phải xong trước giờ thi công. Giờ thi công sớm hơn hạn chót xưởng thì lấy giờ thi công.
     const usesInstallLimit =
       !!project.installScheduledAt && project.installScheduledAt.getTime() < factoryDeadline.getTime()
     const deadline = usesInstallLimit ? (project.installScheduledAt as Date) : factoryDeadline
@@ -187,46 +189,55 @@ export class ProductionAssignmentService {
         `Hạn chót ${fmtVn(deadline)}${usesInstallLimit ? ' (đã lấy theo giờ thi công)' : ''} đã qua hoặc quá sát, hãy giao tay.`,
       )
     }
-    const plan = splitManufacturingWindow(now, deadline)
+
+    const shiftCfg = await this.configService.get()
+    const win = getAssignWindow(now, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
+    if (!win) {
+      throw new BadRequestException(`Hạn chót ${fmtVn(deadline)} đã qua hoặc quá sát, hãy giao tay.`)
+    }
+    const windowText = `${fmtVn(win.start)} - ${fmtVn(win.end)}`
+    const windowMinutes = Math.min(
+      MAX_DURATION_MINUTES,
+      Math.floor((win.end.getTime() - win.start.getTime()) / MINUTE_MS),
+    )
     const steps: StepResult[] = []
 
-    // ---------------- Chặng 1a: thợ cắt (kiểm tra nhôm + cắt nhôm) ----------------
+    // ---------------- Thợ cắt ----------------
     const cutTask = await this.prisma.task.findFirst({
       where: { projectId, taskType: TaskType.CUT_ALUMINUM },
       orderBy: { assignedAt: 'desc' },
-      select: { dueAt: true },
+      select: { id: true },
     })
     if (cutTask) {
       steps.push({ step: 'CUTTER', status: 'SKIPPED', message: 'Dự án đã có thợ cắt, giữ nguyên.' })
     } else {
       const fabricators = await this.loadCandidates(UserRole.WORKSHOP_FABRICATOR)
-      const picked = pickLeastBusy(fabricators, plan.cuttingStart, plan.cuttingEnd)
-      const window = `${fmtVn(plan.cuttingStart)} - ${fmtVn(plan.cuttingEnd)}`
+      const picked = pickLeastBusy(fabricators, win.start, win.end)
       if (!picked) {
         steps.push({
           step: 'CUTTER',
           status: 'UNASSIGNED',
-          message: `Không có thợ cắt nào rảnh trong ${window}. Hãy giao tay hoặc dời lịch.`,
+          message: `Không có thợ cắt nào rảnh trong ${windowText}. Hãy giao tay hoặc dời lịch.`,
         })
       } else if (dryRun) {
         steps.push({
           step: 'CUTTER',
           status: 'PLANNED',
-          message: `Sẽ giao thợ cắt ${picked.fullName} (${window}).`,
+          message: `Sẽ giao thợ cắt ${picked.fullName} (${windowText}).`,
           detail: { fabricatorId: picked.id },
         })
       } else {
         try {
           const dto = {
             fabricatorId: picked.id,
-            durationMinutes: Math.min(plan.cuttingMinutes, MAX_DURATION_MINUTES),
-            plannedStartAt: plan.cuttingStart.toISOString(),
+            durationMinutes: windowMinutes,
+            plannedStartAt: win.start.toISOString(),
           } as AssignFabricatorDto
           await this.projectsService.assignFabricator(projectId, dto, ownerId)
           steps.push({
             step: 'CUTTER',
             status: 'ASSIGNED',
-            message: `Đã giao thợ cắt ${picked.fullName} (${window}).`,
+            message: `Đã giao thợ cắt ${picked.fullName} (${windowText}).`,
             detail: { fabricatorId: picked.id },
           })
         } catch (error) {
@@ -235,56 +246,29 @@ export class ProductionAssignmentService {
       }
     }
 
-    // ---------------- Chặng 1b: QC (giữ xuyên suốt 2 chặng) ----------------
+    // ---------------- QC ----------------
     steps.push(await this.assignQc(project, dryRun))
 
-    // ---------------- Chặng 2: thợ lắp khung theo từng bộ cửa ----------------
+    // ---------------- Thợ lắp khung ----------------
     const existingFrameTasks = await this.prisma.task.findMany({
       where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
       select: { doorId: true, status: true, startedAt: true, dueAt: true },
     })
-    // Việc lắp khung CHƯA BẮT ĐẦU của các ngày trước (hết ca mà thợ chưa làm): coi như chưa giao,
-    // xếp lại cho thợ rảnh hôm nay. Việc đã bắt đầu / đang làm lại thì giữ nguyên với thợ đó.
+    // Việc lắp khung CHƯA BẮT ĐẦU của các ngày trước: coi như chưa giao, xếp lại cho thợ rảnh.
     const hasTask = new Set(existingFrameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasTask.has(d.id))
 
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'FRAME', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ lắp khung.' })
     } else {
-      // Đã có thợ cắt từ trước (chạy lại): lắp khung bắt đầu sau hạn của thợ cắt
-      const frameStart = cutTask ? (cutTask.dueAt && cutTask.dueAt > now ? cutTask.dueAt : now) : plan.frameStart
-      // CHỈ PHÂN CÔNG TRONG NGÀY: giao hết các bộ chưa xong cho ca hôm nay (giờ hành chính), chia đều khung giờ ca.
-      // Hết ca bộ nào chưa làm thì ngày làm việc sau xếp lại (monitor bù mỗi 10 phút).
-      const shiftCfg = await this.configService.get()
-      const dayWindow =
-        frameStart.getTime() < deadline.getTime()
-          ? getFrameDayWindow(now, frameStart, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
-          : null
-      const slots = dayWindow ? buildFrameSlots(dayWindow.start, dayWindow.end, doorsToAssign) : null
-
-      if (frameStart.getTime() >= deadline.getTime()) {
+      const slots = buildFrameSlots(win.start, win.end, doorsToAssign)
+      if (!slots) {
         steps.push({
           step: 'FRAME',
           status: 'UNASSIGNED',
-          message: `Quỹ giờ lắp khung (${fmtVn(frameStart)} - ${fmtVn(deadline)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
-        })
-      } else if (!dayWindow) {
-        steps.push({
-          step: 'FRAME',
-          status: 'SKIPPED',
-          message:
-            `Hôm nay không còn khung giờ lắp khung (hết ca ${shiftCfg.workDayEnd} hoặc chưa tới giờ lắp khung ${fmtVn(frameStart)}). ` +
-            'Các bộ chưa xong sẽ tự phân công vào ngày làm việc sau.',
-        })
-      } else if (!slots) {
-        steps.push({
-          step: 'FRAME',
-          status: 'UNASSIGNED',
-          message: `Quỹ giờ ca hôm nay (${fmtVn(dayWindow.start)} - ${fmtVn(dayWindow.end)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
+          message: `Khung giờ ${windowText} không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
         })
       } else {
-        // loadCandidates đã tính MỌI việc đang mở (đo, thi công có lịch hẹn khách, việc khác) là giờ bận:
-        // thợ nào có lịch hẹn thì tự bị bỏ qua, thợ rảnh được điền vào.
         const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
         const result = planFrameAssignments(installers, slots)
         const unassignedCodes = result.unassigned.map((s) => s.doorCode)
@@ -339,10 +323,8 @@ export class ProductionAssignmentService {
       success,
       dryRun,
       plan: {
-        cuttingStart: plan.cuttingStart.toISOString(),
-        cuttingEnd: plan.cuttingEnd.toISOString(),
-        frameStart: plan.frameStart.toISOString(),
-        frameEnd: plan.frameEnd.toISOString(),
+        start: win.start.toISOString(),
+        end: win.end.toISOString(),
         manufacturingDeadline: factoryDeadline.toISOString(),
         effectiveDeadline: deadline.toISOString(),
       },
@@ -354,7 +336,7 @@ export class ProductionAssignmentService {
   }
 
   // ===========================================================================
-  // 3. [MỚI] BÙ PHẦN CÒN THIẾU CỦA SẢN XUẤT
+  // 3. BÙ PHẦN CÒN THIẾU CỦA SẢN XUẤT
   // ===========================================================================
 
   /** Dự án còn thiếu thợ cắt / QC / thợ lắp khung cho bộ cửa nào chưa? */
