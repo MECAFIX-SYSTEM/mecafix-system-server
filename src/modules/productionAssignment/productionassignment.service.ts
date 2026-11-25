@@ -34,11 +34,10 @@ import { AssignFabricatorDto } from '../projects/dto/assign-fabricator.dto'
 import { ProjectsService } from '../projects/projects.service'
 import {
   WorkerCandidate,
-  buildFrameSlots,
   getAssignWindow,
   isStaleUnstartedTask,
   pickLeastBusy,
-  planFrameAssignments,
+  planFrameAssignmentsFlat,
 } from './production-assignment.planner'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
@@ -259,59 +258,50 @@ export class ProductionAssignmentService {
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'FRAME', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ lắp khung.' })
     } else {
-      const slots = buildFrameSlots(win.start, win.end, doorsToAssign)
-      if (!slots) {
+      const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER, { ignoreFrameTasks: true })
+      const result = planFrameAssignmentsFlat(installers, doorsToAssign, win.start, win.end)
+      const unassignedCodes = result.unassigned.map((s) => s.doorCode)
+
+      if (result.assignments.length === 0) {
         steps.push({
           step: 'FRAME',
           status: 'UNASSIGNED',
-          message: `Khung giờ ${windowText} không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
+          message: `Không có thợ lắp nào rảnh trong ${windowText} cho các bộ: ${unassignedCodes.join(', ')}. Hãy giao tay hoặc dời lịch.`,
+        })
+      } else if (dryRun) {
+        steps.push({
+          step: 'FRAME',
+          status: 'PLANNED',
+          message: this.frameMessage(result.mode, result.assignments, unassignedCodes, true),
+          detail: {
+            mode: result.mode,
+            assignments: result.assignments.map((a) => ({
+              doorCode: a.doorCode,
+              workerName: a.workerName,
+              start: a.start.toISOString(),
+              end: a.end.toISOString(),
+            })),
+          },
         })
       } else {
-        const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
-        const result = planFrameAssignments(installers, slots)
-        const unassignedCodes = result.unassigned.map((s) => s.doorCode)
-
-        if (result.assignments.length === 0) {
+        try {
+          const dto = {
+            assignments: result.assignments.map((a) => ({
+              doorId: a.doorId,
+              installerId: a.workerId,
+              durationMinutes: Math.min(a.minutes, MAX_DURATION_MINUTES),
+              plannedStartAt: a.start.toISOString(),
+            })),
+          } as AssignDoorsDto
+          await this.doorAssignments.assign(projectId, 'FRAME', dto, ownerId)
           steps.push({
             step: 'FRAME',
-            status: 'UNASSIGNED',
-            message: `Không có thợ lắp nào rảnh cho các bộ: ${unassignedCodes.join(', ')}. Hãy giao tay hoặc dời lịch.`,
+            status: unassignedCodes.length > 0 ? 'UNASSIGNED' : 'ASSIGNED',
+            message: this.frameMessage(result.mode, result.assignments, unassignedCodes, false),
+            detail: { mode: result.mode, unassignedDoors: unassignedCodes },
           })
-        } else if (dryRun) {
-          steps.push({
-            step: 'FRAME',
-            status: 'PLANNED',
-            message: this.frameMessage(result.mode, result.assignments, unassignedCodes, true),
-            detail: {
-              mode: result.mode,
-              assignments: result.assignments.map((a) => ({
-                doorCode: a.doorCode,
-                workerName: a.workerName,
-                start: a.start.toISOString(),
-                end: a.end.toISOString(),
-              })),
-            },
-          })
-        } else {
-          try {
-            const dto = {
-              assignments: result.assignments.map((a) => ({
-                doorId: a.doorId,
-                installerId: a.workerId,
-                durationMinutes: a.minutes,
-                plannedStartAt: a.start.toISOString(),
-              })),
-            } as AssignDoorsDto
-            await this.doorAssignments.assign(projectId, 'FRAME', dto, ownerId)
-            steps.push({
-              step: 'FRAME',
-              status: unassignedCodes.length > 0 ? 'UNASSIGNED' : 'ASSIGNED',
-              message: this.frameMessage(result.mode, result.assignments, unassignedCodes, false),
-              detail: { mode: result.mode, unassignedDoors: unassignedCodes },
-            })
-          } catch (error) {
-            steps.push({ step: 'FRAME', status: 'UNASSIGNED', message: this.errorText(error) })
-          }
+        } catch (error) {
+          steps.push({ step: 'FRAME', status: 'UNASSIGNED', message: this.errorText(error) })
         }
       }
     }
@@ -466,7 +456,7 @@ export class ProductionAssignmentService {
   // ===========================================================================
 
   /** Thợ theo role kèm điểm độ bận và các khung giờ đang giữ (mọi dự án, mọi loại việc) */
-  private async loadCandidates(role: UserRole): Promise<WorkerCandidate[]> {
+  private async loadCandidates(role: UserRole, opts: { ignoreFrameTasks?: boolean } = {}): Promise<WorkerCandidate[]> {
     const users = await this.prisma.user.findMany({
       where: { role, isActive: true },
       select: { id: true, fullName: true },
@@ -478,14 +468,14 @@ export class ProductionAssignmentService {
       where: { assignedToId: { in: users.map((u) => u.id) }, status: { in: ACTIVE_TASK_STATUSES } },
       select: { assignedToId: true, taskType: true, plannedStartAt: true, assignedAt: true, dueAt: true },
     })
-
     return users.map((u) => {
       const mine = tasks.filter((t) => t.assignedToId === u.id)
+      const blocking = opts.ignoreFrameTasks ? mine.filter((t) => t.taskType !== TaskType.FRAME_ASSEMBLY) : mine
       return {
         id: u.id,
         fullName: u.fullName,
         load: mine.reduce((sum, t) => sum + (CUSTOMER_FACING.has(t.taskType) ? 2 : 1), 0),
-        busy: mine.flatMap((t) => (t.dueAt ? [{ start: taskStart(t), end: t.dueAt }] : [])),
+        busy: blocking.flatMap((t) => (t.dueAt ? [{ start: taskStart(t), end: t.dueAt }] : [])),
       }
     })
   }

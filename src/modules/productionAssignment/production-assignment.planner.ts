@@ -2,7 +2,7 @@
  * production-assignment.planner.ts - HÀM THUẦN (không đụng DB) cho luồng phân công tự động khi đi sản xuất.
  *
  * Không chia chặng. Thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
- * Các bộ cửa của thợ lắp khung chia đều nối tiếp trong khung đó (buildFrameSlots).
+ * Lắp khung: mọi bộ cửa nhận NGUYÊN khung đó (planFrameAssignmentsFlat), không chia lát giờ.
  * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo, không dùng để chia việc.
  */
 
@@ -81,7 +81,7 @@ export function buildFrameSlots(
 }
 
 /**
- * Giao các bộ cửa cho thợ lắp khung.
+ * (Cũ, còn dùng trong spec) Giao các bộ cửa cho thợ lắp khung theo từng lát giờ.
  *  - SINGLE: có 1 thợ rảnh ở MỌI khung giờ -> giao hết cho thợ ít việc nhất.
  *  - SPLIT : không ai rảnh trọn khung -> mỗi bộ giao cho thợ rảnh, ít việc nhất ở khung giờ của bộ đó.
  *  - Bộ nào không ai rảnh được trả về unassigned để chủ xưởng xử lý tay.
@@ -112,6 +112,46 @@ export function planFrameAssignments(candidates: WorkerCandidate[], slots: Frame
     assignments.push({ ...s, workerId: w.id, workerName: w.fullName })
   }
   return { mode: 'SPLIT', assignments, unassigned }
+}
+
+/**
+ * [MỚI] Lắp khung là việc xưởng: MỌI bộ cửa nhận NGUYÊN khung [start, end], không chia lát giờ.
+ *  - Thợ "rảnh" = không có việc chặn (do caller đưa vào busy) chồng lên khung giờ.
+ *  - Mỗi bộ giao cho thợ rảnh đang có ít việc nhất (tính cả các bộ vừa giao trong lần chạy này).
+ *  - Không ai rảnh -> toàn bộ vào unassigned.
+ */
+export function planFrameAssignmentsFlat(
+  candidates: WorkerCandidate[],
+  doors: { id: string; code: string }[],
+  start: Date,
+  end: Date,
+): FramePlanResult {
+  const minutes = Math.floor((end.getTime() - start.getTime()) / MINUTE_MS)
+  const slotOf = (d: { id: string; code: string }): FrameSlot => ({
+    doorId: d.id,
+    doorCode: d.code,
+    start,
+    end,
+    minutes,
+  })
+  if (doors.length === 0) return { mode: 'SINGLE', assignments: [], unassigned: [] }
+  if (minutes < 1) return { mode: 'SINGLE', assignments: [], unassigned: doors.map(slotOf) }
+
+  const pool = candidates.filter((c) => isFree(c, start, end)).map((c) => ({ ...c }))
+  if (pool.length === 0) return { mode: 'SINGLE', assignments: [], unassigned: doors.map(slotOf) }
+
+  const byLoad = (a: WorkerCandidate, b: WorkerCandidate) =>
+    a.load - b.load || a.fullName.localeCompare(b.fullName) || a.id.localeCompare(b.id)
+
+  const assignments: FrameAssignment[] = []
+  for (const d of doors) {
+    pool.sort(byLoad)
+    const w = pool[0]
+    w.load += 1
+    assignments.push({ ...slotOf(d), workerId: w.id, workerName: w.fullName })
+  }
+  const workerCount = new Set(assignments.map((a) => a.workerId)).size
+  return { mode: workerCount > 1 ? 'SPLIT' : 'SINGLE', assignments, unassigned: [] }
 }
 
 const toMinutes = (hhmm: string) => {
