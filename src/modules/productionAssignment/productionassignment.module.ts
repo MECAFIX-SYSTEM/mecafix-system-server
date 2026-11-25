@@ -9,6 +9,8 @@ import { InstallationAssignmentService } from './installationassignment.service'
 import { InstallScheduleReminderMonitor } from './installation-schedule-reminder.monitor'
 import { ProductionAssignmentController } from './productionassignment.controller'
 import { ProductionAssignmentService } from './productionassignment.service'
+import { WorkforceScheduleController } from './workforce-schedule.controller'
+import { WorkforceScheduleService } from './workforce-schedule.service'
 
 @Module({
   imports: [
@@ -17,8 +19,13 @@ import { ProductionAssignmentService } from './productionassignment.service'
     DoorAssignmentsModule,
     AutoAssignmentConfigModule,
   ],
-  controllers: [ProductionAssignmentController, InstallationAssignmentController],
-  providers: [ProductionAssignmentService, InstallationAssignmentService, InstallScheduleReminderMonitor],
+  controllers: [ProductionAssignmentController, InstallationAssignmentController, WorkforceScheduleController],
+  providers: [
+    ProductionAssignmentService,
+    InstallationAssignmentService,
+    InstallScheduleReminderMonitor,
+    WorkforceScheduleService,
+  ],
   exports: [ProductionAssignmentService, InstallationAssignmentService],
 })
 export class ProductionAssignmentModule {}
