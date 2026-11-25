@@ -26,9 +26,8 @@ enum ProjectStatus {
   READY_TO_SHIP // 5. Đã pass QC xưởng, sẵn sàng chở đi
   INSTALLING // 6. Đang lắp đặt tại công trình
   QC_PASSED // 7. Đã pass nghiệm thu kỹ thuật hiện trường (toàn bộ cửa đạt QC lắp đặt)
-  HANDING_OVER // 8. Đang vệ sinh & rà soát phụ kiện bàn giao (Luồng 5)
-  HANDED_OVER // 9. Khách hàng đã ký nghiệm thu & bàn giao xong (KẾT THÚC DỰ ÁN)
-  CANCELLED // 10. Đã hủy đơn (sau khi đã nhận cọc và hoàn trả)
+  HANDED_OVER // 8. Khách hàng đã ký nghiệm thu & bàn giao xong (KẾT THÚC DỰ ÁN)
+  CANCELLED // 9. Đã hủy đơn (sau khi đã nhận cọc và hoàn trả)
 }
 
 enum DoorType {

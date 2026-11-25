@@ -1,29 +1,55 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { InstallationAssignmentService } from './installationassignment.service'
+import { ProductionAssignmentService } from './productionassignment.service'
 
-const SCAN_INTERVAL_MS = 30 * 60_000
+/** Nhắc lịch thi công + cảnh báo "tới ngày mà chưa xuất xưởng" */
+const REMINDER_INTERVAL_MS = 30 * 60_000
+/** Bù sản xuất: thợ nào rảnh (không vướng lịch hẹn khách) thì tự điền vào chỗ còn thiếu */
+const TOP_UP_INTERVAL_MS = 10 * 60_000
 
-/** Quét mỗi 30 phút: nhắc / vàng / đỏ cho dự án chưa có lịch thi công chính thức */
 @Injectable()
 export class InstallScheduleReminderMonitor implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(InstallScheduleReminderMonitor.name)
-  private timer: NodeJS.Timeout | undefined
+  private reminderTimer: NodeJS.Timeout | undefined
+  private topUpTimer: NodeJS.Timeout | undefined
+  private topUpRunning = false
 
-  constructor(private readonly service: InstallationAssignmentService) {}
+  constructor(
+    private readonly installService: InstallationAssignmentService,
+    private readonly productionService: ProductionAssignmentService,
+  ) {}
 
   onModuleInit() {
-    this.timer = setInterval(() => {
-      void this.service.scanScheduleReminders().catch((error: unknown) => {
+    this.reminderTimer = setInterval(() => {
+      void this.installService.scanScheduleReminders().catch((error: unknown) => {
         this.logger.error(
           'Failed to scan install schedule reminders',
           error instanceof Error ? error.stack : JSON.stringify(error),
         )
       })
-    }, SCAN_INTERVAL_MS)
-    this.timer.unref()
+    }, REMINDER_INTERVAL_MS)
+    this.reminderTimer.unref()
+
+    this.topUpTimer = setInterval(() => {
+      if (this.topUpRunning) return // lần trước chưa xong thì bỏ lượt, tránh chạy chồng
+      this.topUpRunning = true
+      void this.productionService
+        .topUpAll()
+        .catch((error: unknown) => {
+          this.logger.error(
+            'Failed to top up production assignments',
+            error instanceof Error ? error.stack : JSON.stringify(error),
+          )
+        })
+        .finally(() => {
+          this.topUpRunning = false
+        })
+    }, TOP_UP_INTERVAL_MS)
+    this.topUpTimer.unref()
   }
 
   onModuleDestroy() {
-    if (this.timer) clearInterval(this.timer)
+    if (this.reminderTimer) clearInterval(this.reminderTimer)
+    if (this.topUpTimer) clearInterval(this.topUpTimer)
   }
 }
