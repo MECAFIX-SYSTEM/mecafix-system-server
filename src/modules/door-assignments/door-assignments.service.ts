@@ -591,15 +591,7 @@ export class DoorAssignmentsService {
           await this.syncProjectInstallers(tx, projectId)
 
           // Giao vệ sinh đầu tiên: dự án đã QC lắp đặt đạt hết thì sang HANDING_OVER
-          let projectStatus: ProjectStatus = project.status
-          if (kind === 'CLEANING' && project.status === ProjectStatus.QC_PASSED) {
-            const moved = await tx.project.updateMany({
-              where: { id: projectId, status: ProjectStatus.QC_PASSED },
-              data: { status: ProjectStatus.HANDING_OVER },
-            })
-            if (moved.count === 1) projectStatus = ProjectStatus.HANDING_OVER
-          }
-
+          const projectStatus: ProjectStatus = project.status
           await tx.auditLog.create({
             data: {
               userId: ownerId,
