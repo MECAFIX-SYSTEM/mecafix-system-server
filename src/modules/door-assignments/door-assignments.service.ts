@@ -22,6 +22,7 @@ import {
   DOOR_TASK_TYPES,
   DOOR_TASK_WORK_NAME,
   TASK_TYPE_TO_KIND,
+  getStartGate, // [SỬA] thêm import
   isTaskLateStart,
   isTaskOverdue,
 } from './door-task.constants'
@@ -794,19 +795,48 @@ export class DoorAssignmentsService {
           })
         : null
       const progressLevel = siteProgress?.level ?? 'NORMAL'
+
+      // [SỬA] Cổng bắt đầu: thi công theo NGÀY hẹn thi công + dự án đã xuất xưởng; việc khác theo giờ từng bộ
+      const gate = getStartGate(
+        { status: t.status, plannedStartAt: isSite ? (installScheduledAt ?? t.plannedStartAt) : t.plannedStartAt },
+        now,
+      )
+      const isStartable = t.status === TaskStatus.TODO || t.status === TaskStatus.REWORK
+      const projectReady =
+        t.project.status === ProjectStatus.READY_TO_SHIP || t.project.status === ProjectStatus.INSTALLING
+      const startGate = {
+        canStartNow: isStartable && (isSite ? projectReady && !gate.isBeforeStartDay : gate.canStartNow),
+        isBeforeStartDay: gate.isBeforeStartDay,
+        startDayOpensAt: gate.startDayOpensAt,
+        startsInSeconds: gate.startsInSeconds,
+        blockedReason: !isStartable
+          ? null
+          : isSite && !projectReady
+            ? 'Dự án chưa xuất xưởng (chưa READY_TO_SHIP)'
+            : gate.isBeforeStartDay
+              ? 'Chưa tới ngày hẹn'
+              : !isSite && !gate.canStartNow
+                ? 'Chưa tới giờ hẹn'
+                : null,
+      }
+
       return {
         ...t,
         project: { ...projectInfo, isUrgent, installScheduledAt, expectedDeliveryAt },
         isOverdue: isTaskOverdue(t, now),
         isLateStart: isTaskLateStart(t, now),
+        startGate, // [SỬA] field mới
         siteProgress,
         progressLevel,
         priorityRank: sitePriorityRank({ status: t.status, isUrgent, progressLevel }),
       }
     })
 
+    // Chưa tới NGÀY hẹn (giờ VN) thì thợ chưa thấy task
+    const visibleRows = rows.filter((r) => !r.startGate.isBeforeStartDay)
+
     // Khẩn cấp / đang làm dở > Đơn gấp > Sắp tới hạn > giờ hẹn gần nhất > đã xong
-    return rows.sort((a, b) =>
+    return visibleRows.sort((a, b) =>
       compareSiteTasks(
         { rank: a.priorityRank, plannedStartAt: a.plannedStartAt, dueAt: a.dueAt },
         { rank: b.priorityRank, plannedStartAt: b.plannedStartAt, dueAt: b.dueAt },

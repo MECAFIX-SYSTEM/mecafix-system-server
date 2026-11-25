@@ -98,7 +98,9 @@ export function buildInstallSlots(start: Date, end: Date, doors: InstallDoor[]):
  *  1. Loại thợ có lịch gặp khách (dự án khác) trùng khung [start, end].
  *  2. Xếp ưu tiên: thợ đã lắp khung dự án này > điểm bận thấp nhất.
  *  3. Đơn nhỏ hoặc chỉ 1 thợ rảnh: SINGLE (1 thợ nhận hết). Đơn vừa/lớn và >= 2 thợ rảnh: SPLIT (2-3 thợ, chia đều).
- *  4. Mỗi ca phải rảnh (kể cả việc nội bộ), ca trùng việc khác vào danh sách chưa giao.
+ *  4. Lượt 1: giao theo nhóm. Lượt 2 (MỚI): bộ nào thợ của nhóm bận việc nội bộ thì thử các thợ còn lại
+ *     theo thứ tự ưu tiên, thợ nhận thêm không được trùng các ca đã giao cho chính họ.
+ *     Không ai rảnh mới vào danh sách chưa giao.
  */
 export function planInstallAssignments(
   workers: InstallWorker[],
@@ -133,6 +135,20 @@ export function planInstallAssignments(
 
   const assignments: InstallAssignment[] = []
   const unassigned: InstallUnassigned[] = []
+  const failed: InstallSlot[] = []
+  /** Các ca đã giao trong lần chạy này, theo từng thợ (để thợ nhận thêm không bị chồng giờ) */
+  const taken = new Map<string, BusySlot[]>()
+
+  const take = (w: InstallWorker, s: InstallSlot) => {
+    assignments.push({ ...s, workerId: w.id, workerName: w.fullName })
+    const list = taken.get(w.id) ?? []
+    list.push({ start: s.start, end: s.end })
+    taken.set(w.id, list)
+  }
+  const canTake = (w: InstallWorker, s: InstallSlot) =>
+    isFree(w, s.start, s.end) && !(taken.get(w.id) ?? []).some((b) => overlaps(s.start, s.end, b.start, b.end))
+
+  // Lượt 1: giao theo nhóm
   for (const g of groups) {
     const slots = buildInstallSlots(start, end, g.doors)
     if (!slots) {
@@ -142,15 +158,21 @@ export function planInstallAssignments(
       continue
     }
     for (const s of slots) {
-      if (isFree(g.worker, s.start, s.end)) {
-        assignments.push({ ...s, workerId: g.worker.id, workerName: g.worker.fullName })
-      } else {
-        unassigned.push({
-          doorId: s.doorId,
-          doorCode: s.doorCode,
-          reason: `Thợ ${g.worker.fullName} đã có việc khác trùng khung giờ của bộ ${s.doorCode}.`,
-        })
-      }
+      if (canTake(g.worker, s)) take(g.worker, s)
+      else failed.push(s)
+    }
+  }
+
+  // Lượt 2: bộ bị rớt thì thử thợ khác còn rảnh
+  for (const s of failed) {
+    const alt = eligible.find((w) => canTake(w, s))
+    if (alt) take(alt, s)
+    else {
+      unassigned.push({
+        doorId: s.doorId,
+        doorCode: s.doorCode,
+        reason: `Không có thợ thi công nào rảnh trong khung giờ của bộ ${s.doorCode}.`,
+      })
     }
   }
 

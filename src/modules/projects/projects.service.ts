@@ -241,6 +241,20 @@ export class ProjectsService {
       }),
     )
   }
+  /** Cổng bắt đầu của task THI CÔNG: theo NGÀY hẹn thi công của dự án và dự án đã xuất xưởng (khớp startWorkTask) */
+  private getSiteStartGate(
+    task: { status: TaskStatus; plannedStartAt: Date | null },
+    project: { status: ProjectStatus; installScheduledAt: Date | null },
+    now: Date,
+  ) {
+    const gate = getStartGate(
+      { status: task.status, plannedStartAt: project.installScheduledAt ?? task.plannedStartAt },
+      now,
+    )
+    const projectReady = project.status === ProjectStatus.READY_TO_SHIP || project.status === ProjectStatus.INSTALLING
+    const startable = task.status === TaskStatus.TODO || task.status === TaskStatus.REWORK
+    return { ...gate, canStartNow: startable && projectReady && !gate.isBeforeStartDay }
+  }
 
   /** Task hiện hành của 1 bộ cửa theo loại việc, kèm thông tin thợ */
   private findDoorTask(
@@ -904,7 +918,22 @@ export class ProjectsService {
               plannedStartAt: surveyTask.plannedStartAt ?? project.surveyScheduledAt,
             }).isBeforeStartDay
           })
-        : allProjects
+        : userRole === UserRole.ON_SITE_INSTALLER
+          ? allProjects
+              .map((project) => {
+                const nowGate = new Date()
+                const tasks = project.tasks.filter((t) => {
+                  const gate =
+                    t.taskType === TaskType.ON_SITE_INSTALLATION
+                      ? this.getSiteStartGate(t, project, nowGate)
+                      : getStartGate(t, nowGate)
+                  return !gate.isBeforeStartDay
+                })
+                const visibleDoorIds = new Set(tasks.map((t) => t.doorId))
+                return { ...project, tasks, doors: project.doors.filter((d) => visibleDoorIds.has(d.id)) }
+              })
+              .filter((project) => project.tasks.length > 0)
+          : allProjects
 
     const fabricatorProgress =
       userRole === UserRole.WORKSHOP_FABRICATOR
@@ -953,7 +982,9 @@ export class ProjectsService {
         surveyGate,
         tasks: project.tasks.map((task) => ({
           ...task,
-          ...getStartGate(task, now),
+          ...(task.taskType === TaskType.ON_SITE_INSTALLATION
+            ? this.getSiteStartGate(task, project, now)
+            : getStartGate(task, now)),
           ...(task.taskType === TaskType.CUT_ALUMINUM &&
             (() => {
               const progress = fabricatorProgress.get(project.id)
@@ -1110,7 +1141,7 @@ export class ProjectsService {
         `Chưa tới ngày hẹn (${fmtVn(gateTask.plannedStartAt)}), bạn chưa nhận được task này.`,
       )
     }
-    if (!gate.canStartNow && gateTask.plannedStartAt) {
+    if (task.taskType !== TaskType.ON_SITE_INSTALLATION && !gate.canStartNow && gateTask.plannedStartAt) {
       throw new BadRequestException(
         `Chưa đến giờ hẹn (${fmtVn(gateTask.plannedStartAt)}), bạn chỉ bắt đầu được khi tới giờ.`,
       )
@@ -1124,8 +1155,14 @@ export class ProjectsService {
     if (task.taskType === TaskType.FRAME_ASSEMBLY && task.project.status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Chỉ bắt đầu lắp khung khi dự án đang ở MANUFACTURING.')
     }
-    if (task.taskType === TaskType.ON_SITE_INSTALLATION && task.project.status !== ProjectStatus.INSTALLING) {
-      throw new BadRequestException('Chỉ bắt đầu thi công khi dự án đang ở INSTALLING.')
+    if (
+      task.taskType === TaskType.ON_SITE_INSTALLATION &&
+      task.project.status !== ProjectStatus.READY_TO_SHIP &&
+      task.project.status !== ProjectStatus.INSTALLING
+    ) {
+      throw new BadRequestException(
+        'Chỉ bắt đầu thi công khi dự án đã xong xưởng (READY_TO_SHIP) hoặc đang INSTALLING.',
+      )
     }
     if (task.taskType === TaskType.HANDOVER_CLEANING && !CLEANING_PROJECT_STATUSES.includes(task.project.status)) {
       throw new BadRequestException(
@@ -1156,6 +1193,33 @@ export class ProjectsService {
     })
     if (updated.count !== 1) {
       throw new ConflictException('Task vừa được cập nhật; hãy tải lại danh sách công việc.')
+    }
+
+    // Thợ thi công đầu tiên bắt đầu: dự án tự chuyển READY_TO_SHIP -> INSTALLING
+    if (task.taskType === TaskType.ON_SITE_INSTALLATION && task.project.status === ProjectStatus.READY_TO_SHIP) {
+      const moved = await this.prisma.project.updateMany({
+        where: { id: task.project.id, status: ProjectStatus.READY_TO_SHIP },
+        data: { status: ProjectStatus.INSTALLING },
+      })
+      if (moved.count === 1) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId,
+            action: 'TRANSITION_TO_INSTALLING',
+            targetEntity: 'Project',
+            targetId: task.project.id,
+            metaData: { trigger: 'INSTALLER_STARTED_SITE_TASK', taskId, projectCode: task.project.code },
+          },
+        })
+        void this.notificationsService
+          ?.notifyProjectStatusChanged({
+            projectCode: task.project.code,
+            projectId: task.project.id,
+            nextStatus: ProjectStatus.INSTALLING,
+            installerIds: undefined,
+          })
+          .catch(() => undefined)
+      }
     }
     return this.prisma.task.findUnique({ where: { id: taskId } })
   }
@@ -1194,6 +1258,14 @@ export class ProjectsService {
         discountAppliedById: true,
         depositPaid: true,
         customerConfirmationPendingDepositPaid: true,
+        hasFixedInstallTime: true,
+        isUrgent: true,
+        manufacturingDeadline: true,
+        surveyQcId: true,
+        productionQcId: true,
+        installQcId: true,
+        productionAssignmentReport: true,
+        installAssignmentReport: true,
         assignedTo: {
           select: {
             id: true,
@@ -1401,6 +1473,14 @@ export class ProjectsService {
       depositPaid,
       pendingDepositPaid,
       remainingAmount,
+      hasFixedInstallTime: project.hasFixedInstallTime,
+      isUrgent: project.isUrgent,
+      manufacturingDeadline: project.manufacturingDeadline,
+      surveyQcId: project.surveyQcId,
+      productionQcId: project.productionQcId,
+      installQcId: project.installQcId,
+      productionAssignmentReport: project.productionAssignmentReport,
+      installAssignmentReport: project.installAssignmentReport,
     }
   }
 
@@ -3016,6 +3096,11 @@ export class ProjectsService {
     })
     if (!door || door.projectId !== projectId) {
       throw new NotFoundException(`Bộ cửa '${doorId}' không tồn tại trong công trình này.`)
+    }
+
+    // Cửa đã nghiệm thu lắp đặt đạt thì không chấm lại (tránh trả REWORK khi dự án đã QC_PASSED)
+    if (door.siteQcStatus === QcItemStatus.PASSED) {
+      throw new BadRequestException(`Bộ cửa '${door.code}' đã nghiệm thu lắp đặt đạt, không cần chấm lại.`)
     }
 
     const siteTask = await this.prisma.task.findFirst({
