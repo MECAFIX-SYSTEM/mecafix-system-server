@@ -1,23 +1,16 @@
 /**
  * production-assignment.planner.ts - HÀM THUẦN (không đụng DB) cho luồng phân công tự động khi đi sản xuất.
  *
- * Chia quỹ giờ sản xuất (từ lúc chốt đến hạn chót xưởng) thành 2 chặng:
- *   Chặng 1: kiểm tra nhôm + cắt nhôm (1 thợ cắt + 1 QC)
- *   Chặng 2: lắp khung (1 thợ lắp, người khác, ít việc nhất)
- * Chặng 2 chia đều quỹ giờ cho từng bộ cửa (đúng cách tính "tổng quỹ giờ / số bộ cửa" ở mục 5 tài liệu).
- *
- * Lắp khung chỉ phân công TRONG NGÀY (getFrameDayWindow): giao hết các bộ chưa xong cho ca hôm nay.
- * Hết ca bộ nào chưa làm thì ngày làm việc sau xếp lại (isStaleUnstartedTask). Sản xuất không có lịch hẹn khách,
- * chỉ thợ đo / thợ thi công mới xếp lịch trước cho ngày tương lai.
+ * Không chia chặng. Thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
+ * Các bộ cửa của thợ lắp khung chia đều nối tiếp trong khung đó (buildFrameSlots).
+ * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo, không dùng để chia việc.
  */
 
 import { TaskStatus } from '@prisma/client'
 import { startOfVnDay } from '../door-assignments/door-task.constants'
 
 const MINUTE_MS = 60_000
-
-/** % quỹ giờ sản xuất dành cho chặng 1 (kiểm tra + cắt). Phần còn lại là chặng lắp khung. */
-export const CUTTING_SHARE_PERCENT = 40
+const DAY_MS = 86_400_000
 
 export interface BusySlot {
   start: Date
@@ -30,15 +23,6 @@ export interface WorkerCandidate {
   /** Điểm độ bận: mỗi việc đang mở = 1, việc gặp khách (đo / thi công) = 2 */
   load: number
   busy: BusySlot[]
-}
-
-export interface StagePlan {
-  cuttingStart: Date
-  cuttingEnd: Date
-  frameStart: Date
-  frameEnd: Date
-  cuttingMinutes: number
-  frameMinutes: number
 }
 
 export interface FrameSlot {
@@ -74,28 +58,7 @@ export function pickLeastBusy(candidates: WorkerCandidate[], start: Date, end: D
     .sort((a, b) => a.load - b.load || a.fullName.localeCompare(b.fullName) || a.id.localeCompare(b.id))[0]
 }
 
-/** Chia [start, deadline] thành chặng cắt và chặng lắp khung (làm tròn xuống phút để không vượt hạn chót) */
-export function splitManufacturingWindow(
-  start: Date,
-  deadline: Date,
-  cuttingPercent = CUTTING_SHARE_PERCENT,
-): StagePlan {
-  const totalMinutes = Math.floor((deadline.getTime() - start.getTime()) / MINUTE_MS)
-  if (totalMinutes < 2) throw new Error('Quỹ giờ sản xuất quá ngắn để chia 2 chặng.')
-  const cuttingMinutes = Math.max(1, Math.min(totalMinutes - 1, Math.floor((totalMinutes * cuttingPercent) / 100)))
-  const frameMinutes = totalMinutes - cuttingMinutes
-  const cuttingEnd = new Date(start.getTime() + cuttingMinutes * MINUTE_MS)
-  return {
-    cuttingStart: start,
-    cuttingEnd,
-    frameStart: cuttingEnd,
-    frameEnd: new Date(cuttingEnd.getTime() + frameMinutes * MINUTE_MS),
-    cuttingMinutes,
-    frameMinutes,
-  }
-}
-
-/** Chia đều chặng lắp khung cho từng bộ cửa, nối tiếp nhau. null nếu quỹ giờ ít hơn 1 phút / bộ. */
+/** Chia đều khung giờ cho từng bộ cửa, nối tiếp nhau. null nếu quỹ giờ ít hơn 1 phút / bộ. */
 export function buildFrameSlots(
   frameStart: Date,
   frameEnd: Date,
@@ -119,8 +82,8 @@ export function buildFrameSlots(
 
 /**
  * Giao các bộ cửa cho thợ lắp khung.
- *  - SINGLE: có 1 thợ rảnh ở MỌI khung giờ -> giao hết cho thợ ít việc nhất (đúng tài liệu: 1 thợ lắp khung).
- *  - SPLIT : không ai rảnh trọn chặng -> mỗi bộ giao cho thợ rảnh, ít việc nhất ở khung giờ của bộ đó.
+ *  - SINGLE: có 1 thợ rảnh ở MỌI khung giờ -> giao hết cho thợ ít việc nhất.
+ *  - SPLIT : không ai rảnh trọn khung -> mỗi bộ giao cho thợ rảnh, ít việc nhất ở khung giờ của bộ đó.
  *  - Bộ nào không ai rảnh được trả về unassigned để chủ xưởng xử lý tay.
  */
 export function planFrameAssignments(candidates: WorkerCandidate[], slots: FrameSlot[]): FramePlanResult {
@@ -157,13 +120,14 @@ const toMinutes = (hhmm: string) => {
 }
 
 /**
- * Khung giờ lắp khung của CA HÔM NAY (giờ VN, theo giờ hành chính cấu hình):
- *   từ max(bây giờ, giờ bắt đầu ca, giờ bắt đầu lắp khung) đến min(giờ kết thúc ca, hạn chót).
- * null nếu hôm nay không còn khung giờ nào (hết ca, chưa tới giờ lắp khung, hoặc dưới 2 phút).
+ * Khung giờ giao việc: [bắt đầu, hạn chót].
+ *  - Đang trong ca: bắt đầu ngay.
+ *  - Trước ca: giờ vào ca hôm nay. Sau ca: giờ vào ca ngày mai.
+ *  - Nếu ca kế tiếp quá sát hạn chót thì bắt đầu ngay.
+ * null nếu hạn chót còn dưới 2 phút.
  */
-export function getFrameDayWindow(
+export function getAssignWindow(
   now: Date,
-  frameStart: Date,
   deadline: Date,
   workDayStart: string,
   workDayEnd: string,
@@ -171,10 +135,12 @@ export function getFrameDayWindow(
   const dayStart = startOfVnDay(now).getTime()
   const shiftStart = dayStart + toMinutes(workDayStart) * MINUTE_MS
   const shiftEnd = dayStart + toMinutes(workDayEnd) * MINUTE_MS
-  const start = Math.max(now.getTime(), shiftStart, frameStart.getTime())
-  const end = Math.min(shiftEnd, deadline.getTime())
-  if (end - start < 2 * MINUTE_MS) return null
-  return { start: new Date(start), end: new Date(end) }
+  let start = now.getTime()
+  if (start < shiftStart) start = shiftStart
+  else if (start >= shiftEnd) start = shiftStart + DAY_MS
+  if (deadline.getTime() - start < 2 * MINUTE_MS) start = now.getTime()
+  if (deadline.getTime() - start < 2 * MINUTE_MS) return null
+  return { start: new Date(start), end: deadline }
 }
 
 /**
