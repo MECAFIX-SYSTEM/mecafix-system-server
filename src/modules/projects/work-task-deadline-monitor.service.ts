@@ -7,6 +7,7 @@ import {
   CLEANING_PROJECT_STATUSES,
   DOOR_TASK_TYPES,
   DOOR_TASK_WORK_NAME,
+  NO_APPOINTMENT_TASK_TYPES,
 } from '../door-assignments/door-task.constants'
 
 @Injectable()
@@ -116,8 +117,9 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Task đã quá giờ bắt đầu dự kiến (plannedStartAt) mà thợ vẫn chưa bấm bắt đầu.
-   * Chỉ quét task mà trạng thái dự án đã cho phép bắt đầu (khớp ProjectsService.startWorkTask),
-   * để việc xếp lịch trước không bị báo oan.
+   * Chỉ quét task CÓ LỊCH HẸN (đo, thi công, vệ sinh). Sản xuất (cắt nhôm, lắp khung) không có lịch hẹn khách
+   * nên không báo. Task thi công / vệ sinh chỉ quét khi trạng thái dự án đã cho phép bắt đầu
+   * (khớp ProjectsService.startWorkTask), để việc xếp lịch trước không bị báo oan.
    */
   private async notifyLateStartTasks() {
     const now = new Date()
@@ -128,9 +130,10 @@ export class WorkTaskDeadlineMonitor implements OnModuleInit, OnModuleDestroy {
         completedAt: null,
         plannedStartAt: { lt: now },
         startOverdueNotifiedAt: null,
+        // Sản xuất không có lịch hẹn khách: không báo "chưa bắt đầu đúng giờ"
+        taskType: { notIn: NO_APPOINTMENT_TASK_TYPES },
         OR: [
-          { taskType: { in: [TaskType.SURVEY, TaskType.CUT_ALUMINUM] } },
-          { taskType: TaskType.FRAME_ASSEMBLY, project: { status: ProjectStatus.MANUFACTURING } },
+          { taskType: TaskType.SURVEY },
           { taskType: TaskType.ON_SITE_INSTALLATION, project: { status: ProjectStatus.INSTALLING } },
           { taskType: TaskType.HANDOVER_CLEANING, project: { status: { in: CLEANING_PROJECT_STATUSES } } },
         ],
