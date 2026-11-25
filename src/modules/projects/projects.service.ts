@@ -571,7 +571,6 @@ export class ProjectsService {
       const allowedStatuses: ProjectStatus[] = [
         ProjectStatus.INSTALLING,
         ProjectStatus.QC_PASSED,
-        ProjectStatus.HANDING_OVER,
         ProjectStatus.HANDED_OVER,
       ]
       if (!allowedStatuses.includes(project.status)) {
@@ -1522,7 +1521,6 @@ export class ProjectsService {
     if (!surveyor) {
       throw new BadRequestException('Thợ đo không tồn tại hoặc tài khoản đang bị vô hiệu hóa')
     }
-
     if (dto.surveyQcId) {
       const qc = await this.prisma.user.findFirst({
         where: { id: dto.surveyQcId, role: UserRole.QC_INSPECTOR, isActive: true },
@@ -1530,6 +1528,11 @@ export class ProjectsService {
       })
       if (!qc) {
         throw new BadRequestException('QC không tồn tại, không hoạt động hoặc không có role QC_INSPECTOR.')
+      }
+      //  QC được chọn không được có ca đo khác trùng giờ
+      const qcSurveyAt = nextSchedule.surveyScheduledAt ?? plannedStartAt
+      if (this.surveyAssignment && dto.surveyQcId !== project.surveyQcId) {
+        await this.surveyAssignment.assertQcFreeForSurvey(dto.surveyQcId, qcSurveyAt, id)
       }
     }
 
@@ -1657,6 +1660,10 @@ export class ProjectsService {
               surveyorId: surveyor.id,
               surveyorName: surveyor.fullName,
               surveyorPhone: surveyor.phone,
+              previousSurveyorId: project.assignedToId,
+              previousQcId: project.surveyQcId,
+              surveyQcId: dto.surveyQcId !== undefined ? dto.surveyQcId : project.surveyQcId,
+              surveyAt: (nextSchedule.surveyScheduledAt ?? plannedStartAt).toISOString(),
               ...(dto.clientPhone !== undefined && { clientPhone: dto.clientPhone }),
               ...(dto.clientAddress !== undefined && { clientAddress: dto.clientAddress }),
               ...(dto.system !== undefined && {
@@ -1681,19 +1688,40 @@ export class ProjectsService {
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     )
 
-    void this.notificationsService
-      ?.notifyProjectAssigned({
-        userId: dto.surveyorId,
-        role: UserRole.SURVEYOR,
-        projectCode: project.code,
-        projectId: id,
-      })
-      .catch(() => undefined)
+    //  Chỉ báo khi người thật sự thay đổi (tránh báo trùng khi chỉ sửa thông tin khác)
+    if (dto.surveyorId !== project.assignedToId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: dto.surveyorId,
+          role: UserRole.SURVEYOR,
+          projectCode: project.code,
+          projectId: id,
+        })
+        .catch(() => undefined)
+    }
+    if (dto.surveyQcId && dto.surveyQcId !== project.surveyQcId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: dto.surveyQcId,
+          role: UserRole.QC_INSPECTOR,
+          projectCode: project.code,
+          projectId: id,
+        })
+        .catch(() => undefined)
+    }
 
+    //  Trả lịch hẹn đã ghi nhận để FE hiện cho chủ xưởng
+    const appointmentAt = nextSchedule.surveyScheduledAt ?? plannedStartAt
     return {
       message: 'Phân công thợ đo và cấu hình hệ nhôm công trình thành công',
       project: assignmentResult.project,
       workTask: assignmentResult.workTask,
+      appointment: {
+        surveyScheduledAt: appointmentAt,
+        surveyorId: dto.surveyorId,
+        surveyQcId: dto.surveyQcId !== undefined ? dto.surveyQcId : project.surveyQcId,
+        note: 'Lịch hẹn đã ghi nhận. Thợ đo, QC và chủ xưởng xem tại GET /survey-assignment/my-appointments.',
+      },
     }
   }
 
@@ -3077,11 +3105,7 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const allowedProjectStatuses: ProjectStatus[] = [
-      ProjectStatus.INSTALLING,
-      ProjectStatus.QC_PASSED,
-      ProjectStatus.HANDING_OVER,
-    ]
+    const allowedProjectStatuses: ProjectStatus[] = [ProjectStatus.INSTALLING]
     if (!allowedProjectStatuses.includes(project.status)) {
       throw new BadRequestException(
         `Chỉ được thực hiện QC lắp đặt hiện trường khi công trình ở trạng thái INSTALLING (hiện tại: ${project.status}).`,
@@ -3188,29 +3212,7 @@ export class ProjectsService {
       })
 
       const allDoorsSitePassed = remainingDoorsNotPassed === 0
-
-      let nextProjectStatus = project.status
-      if (dto.isPassed && allDoorsSitePassed && project.status === ProjectStatus.INSTALLING) {
-        await tx.project.update({
-          where: { id: projectId },
-          data: { status: ProjectStatus.QC_PASSED },
-        })
-
-        await tx.auditLog.create({
-          data: {
-            userId: inspectorId,
-            action: 'TRANSITION_TO_QC_PASSED',
-            targetEntity: 'Project',
-            targetId: projectId,
-            metaData: {
-              trigger: 'ALL_DOORS_SITE_QC_PASSED',
-              projectCode: door.project.code,
-            },
-          },
-        })
-
-        nextProjectStatus = ProjectStatus.QC_PASSED
-      }
+      const nextProjectStatus = project.status
 
       return {
         message: dto.isPassed
@@ -3405,11 +3407,7 @@ export class ProjectsService {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
 
-    const allowedProjectStatuses: ProjectStatus[] = [
-      ProjectStatus.INSTALLING,
-      ProjectStatus.QC_PASSED,
-      ProjectStatus.HANDING_OVER,
-    ]
+    const allowedProjectStatuses: ProjectStatus[] = [ProjectStatus.INSTALLING]
     if (!allowedProjectStatuses.includes(project.status)) {
       throw new BadRequestException(
         `Chỉ được thực hiện QC vệ sinh & bàn giao khi công trình ở trạng thái ${allowedProjectStatuses.join(', ')} (hiện tại: ${project.status}).`,
@@ -3520,11 +3518,37 @@ export class ProjectsService {
         },
       })
 
-      const remainingDoorsNotPassed = await tx.door.count({
-        where: { projectId, handoverQcStatus: { not: QcItemStatus.PASSED } },
-      })
-
+      const [remainingDoorsNotPassed, remainingSiteNotPassed] = await Promise.all([
+        tx.door.count({ where: { projectId, handoverQcStatus: { not: QcItemStatus.PASSED } } }),
+        tx.door.count({ where: { projectId, siteQcStatus: { not: QcItemStatus.PASSED } } }),
+      ])
       const allDoorsHandoverPassed = remainingDoorsNotPassed === 0
+
+      // Mọi cửa đạt cả lắp đặt lẫn vệ sinh thì project sang QC_PASSED
+      let nextProjectStatus: ProjectStatus = project.status
+      if (
+        dto.isPassed &&
+        allDoorsHandoverPassed &&
+        remainingSiteNotPassed === 0 &&
+        project.status === ProjectStatus.INSTALLING
+      ) {
+        const moved = await tx.project.updateMany({
+          where: { id: projectId, status: ProjectStatus.INSTALLING },
+          data: { status: ProjectStatus.QC_PASSED },
+        })
+        if (moved.count === 1) {
+          nextProjectStatus = ProjectStatus.QC_PASSED
+          await tx.auditLog.create({
+            data: {
+              userId: inspectorId,
+              action: 'TRANSITION_TO_QC_PASSED',
+              targetEntity: 'Project',
+              targetId: projectId,
+              metaData: { trigger: 'ALL_DOORS_SITE_AND_HANDOVER_QC_PASSED', projectCode: door.project.code },
+            },
+          })
+        }
+      }
 
       return {
         message: dto.isPassed
@@ -3536,6 +3560,7 @@ export class ProjectsService {
         qcTicketId: ticket.id,
         remainingDoorsNotPassed,
         allDoorsHandoverPassed,
+        projectStatus: nextProjectStatus,
         installerIds: [cleaningTask.assignedToId],
       }
     })
@@ -3561,6 +3586,7 @@ export class ProjectsService {
       qcTicketId: result.qcTicketId,
       remainingDoorsNotPassed: result.remainingDoorsNotPassed,
       allDoorsHandoverPassed: result.allDoorsHandoverPassed,
+      projectStatus: result.projectStatus,
     }
   }
 
@@ -3728,16 +3754,10 @@ export class ProjectsService {
       throw new BadRequestException('Công trình đã kết thúc hoặc đã hủy, không thể thêm chi phí phát sinh.')
     }
 
-    const allowedStatuses: ProjectStatus[] = [
-      ProjectStatus.MANUFACTURING,
-      ProjectStatus.READY_TO_SHIP,
-      ProjectStatus.INSTALLING,
-      ProjectStatus.QC_PASSED,
-      ProjectStatus.HANDING_OVER,
-    ]
+    const allowedStatuses: ProjectStatus[] = [ProjectStatus.QC_PASSED]
     if (!allowedStatuses.includes(project.status)) {
       throw new BadRequestException(
-        `Chỉ được nhập chi phí phát sinh khi công trình ở giai đoạn sản xuất hoặc lắp đặt (hiện tại: ${project.status}).`,
+        `Chỉ hoàn thành bàn giao khi công trình đã QC_PASSED (đạt lắp đặt và vệ sinh) (hiện tại: ${project.status}).`,
       )
     }
 
@@ -4133,14 +4153,10 @@ export class ProjectsService {
       throw new BadRequestException(`Công trình ${project.code} đã hoàn tất bàn giao trước đó rồi.`)
     }
 
-    const allowedStatuses: ProjectStatus[] = [
-      ProjectStatus.INSTALLING,
-      ProjectStatus.QC_PASSED,
-      ProjectStatus.HANDING_OVER,
-    ]
+    const allowedStatuses: ProjectStatus[] = [ProjectStatus.QC_PASSED]
     if (!allowedStatuses.includes(project.status)) {
       throw new BadRequestException(
-        `Chỉ có thể hoàn thành bàn giao khi công trình đang thi công lắp đặt hoặc nghiệm thu (hiện tại: ${project.status}).`,
+        `Chỉ hoàn thành bàn giao khi công trình đã QC_PASSED (đạt lắp đặt và vệ sinh) (hiện tại: ${project.status}).`,
       )
     }
 
@@ -4509,6 +4525,7 @@ export class ProjectsService {
         throw new BadRequestException('Chỉ chuyển READY_TO_SHIP khi project đang ở trạng thái MANUFACTURING.')
       }
 
+      await this.assertAllCutItemsQcPassed(tx, id) // MỚI: mọi thanh phải đã cắt và QC đạt
       await this.assertAllFramesReady(tx, id)
       await this.assertGlassDelivered(tx, id)
 
@@ -4518,6 +4535,25 @@ export class ProjectsService {
       })
       if (transition.count !== 1) {
         throw new BadRequestException('Trạng thái project đã thay đổi; hãy tải lại trước khi thử lại.')
+      }
+
+      // MỚI: đóng task cắt nhôm còn mở
+      const openCutTask = await tx.task.findFirst({
+        where: { projectId: id, taskType: TaskType.CUT_ALUMINUM, status: { in: ACTIVE_TASK_STATUSES } },
+        orderBy: { assignedAt: 'desc' },
+      })
+      if (openCutTask) {
+        const doneAt = new Date()
+        await tx.task.update({
+          where: { id: openCutTask.id },
+          data: {
+            status: TaskStatus.DONE,
+            completedAt: doneAt,
+            durationSeconds: openCutTask.startedAt
+              ? Math.max(0, Math.floor((doneAt.getTime() - openCutTask.startedAt.getTime()) / 1000))
+              : openCutTask.durationSeconds,
+          },
+        })
       }
 
       await tx.auditLog.create({
@@ -5311,9 +5347,8 @@ export class ProjectsService {
       [ProjectStatus.QUOTED]: [],
       [ProjectStatus.MANUFACTURING]: [ProjectStatus.READY_TO_SHIP],
       [ProjectStatus.READY_TO_SHIP]: [ProjectStatus.INSTALLING],
-      [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED, ProjectStatus.HANDED_OVER],
-      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDING_OVER, ProjectStatus.HANDED_OVER],
-      [ProjectStatus.HANDING_OVER]: [ProjectStatus.HANDED_OVER],
+      [ProjectStatus.INSTALLING]: [ProjectStatus.QC_PASSED],
+      [ProjectStatus.QC_PASSED]: [ProjectStatus.HANDED_OVER],
       [ProjectStatus.HANDED_OVER]: [],
       [ProjectStatus.CANCELLED]: [],
     }
@@ -5353,11 +5388,11 @@ export class ProjectsService {
       const doorsNotPassed = await this.prisma.door.count({
         where: {
           projectId: id,
-          siteQcStatus: { not: QcItemStatus.PASSED },
+          OR: [{ siteQcStatus: { not: QcItemStatus.PASSED } }, { handoverQcStatus: { not: QcItemStatus.PASSED } }],
         },
       })
       if (doorsNotPassed > 0) {
-        throw new BadRequestException(`Còn ${doorsNotPassed} bộ cửa chưa đạt nghiệm thu kỹ thuật lắp đặt hiện trường!`)
+        throw new BadRequestException(`Còn ${doorsNotPassed} bộ cửa chưa đạt nghiệm thu lắp đặt hoặc vệ sinh bàn giao!`)
       }
     }
 
@@ -5695,11 +5730,7 @@ export class ProjectsService {
     // 1. Xác định tập trạng thái cần truy vấn
     const UPCOMING_STATUSES: ProjectStatus[] = [ProjectStatus.READY_TO_SHIP]
     const IN_PROGRESS_STATUSES: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.INSTALLING]
-    const COMPLETED_STATUSES: ProjectStatus[] = [
-      ProjectStatus.QC_PASSED,
-      ProjectStatus.HANDING_OVER,
-      ProjectStatus.HANDED_OVER,
-    ]
+    const COMPLETED_STATUSES: ProjectStatus[] = [ProjectStatus.QC_PASSED, ProjectStatus.HANDED_OVER]
 
     const ALL_QC_RELEVANT_STATUSES = [...UPCOMING_STATUSES, ...IN_PROGRESS_STATUSES, ...COMPLETED_STATUSES]
 
@@ -5881,9 +5912,7 @@ export class ProjectsService {
           currentQcStage = `Đang vệ sinh & nghiệm thu bàn giao (${handoverPassed}/${totalDoors} cửa đạt)`
         }
       } else if (p.status === ProjectStatus.QC_PASSED) {
-        currentQcStage = `Đã đạt 100% QC lắp đặt - Đang hoàn tất vệ sinh (${handoverPassed}/${totalDoors} cửa đạt)`
-      } else if (p.status === ProjectStatus.HANDING_OVER) {
-        currentQcStage = 'Đang hoàn tất thủ tục bàn giao'
+        currentQcStage = 'Đã đạt 100% QC lắp đặt và vệ sinh, chờ chủ xưởng chốt bàn giao'
       } else if (p.status === ProjectStatus.HANDED_OVER) {
         currentQcStage = 'Đã hoàn thành bàn giao toàn diện'
       }

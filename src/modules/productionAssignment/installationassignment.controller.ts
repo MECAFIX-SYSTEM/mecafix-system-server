@@ -1,4 +1,4 @@
-import { Body, Controller, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger'
 import { User, UserRole } from '@prisma/client'
 import { IsBoolean, IsDateString, IsOptional, IsString, MaxLength } from 'class-validator'
@@ -59,14 +59,28 @@ export class EndShiftDto {
 export class InstallationAssignmentController {
   constructor(private readonly service: InstallationAssignmentService) {}
 
+  @Get('my-appointments')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR, UserRole.ON_SITE_INSTALLER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC / THỢ THI CÔNG] Xem lịch hẹn thi công (kể cả lịch tương lai chưa tới ngày)',
+    description:
+      'THỢ: chỉ lịch có bộ cửa giao cho mình. QC: lịch dự án mình là QC hiện trường. CHỦ XƯỞNG: mọi lịch (kèm lịch dự kiến chưa chốt, isOfficialSchedule = false). ' +
+      'Mỗi lịch có: giờ hẹn, địa chỉ khách, QC, thợ + bộ cửa từng người, taskOpensAt (00:00 giờ VN của ngày hẹn, từ lúc này task tự hiện trong my-tasks), readyToStart và blockedReason.',
+  })
+  myAppointments(@CurrentUser() user: User) {
+    return this.service.myAppointments({ id: user.id, role: user.role })
+  }
+
   @Patch('projects/:projectId/schedule')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Nhập ngày giờ thi công chính thức, hệ thống tự giao thợ thi công + QC',
     description:
       'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP. Chặn cứng: giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút và đúng thứ tự các mốc. ' +
-      'Cảnh báo mềm (vẫn lưu): sớm hơn hạn chót xưởng, ngoài giờ hành chính, việc lắp khung đang mở có hạn muộn hơn giờ thi công mới (trả trong `warnings`). ' +
-      'Việc thi công đang chờ làm được dời theo lịch mới. Sau khi lưu, tự chạy phân công; thiếu người vẫn lưu thành công, xem `installAssignment`.',
+      'NGÀY TƯƠNG LAI: tự giao thợ thi công + QC ngay, chủ xưởng sửa tay qua POST /door-assignments/projects/{id}/site, thợ + QC xem ở GET /install-assignment/my-appointments, tới ngày task tự mở. ' +
+      'HÔM NAY: ngoài giao thợ thi công còn kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh (productionCheck). ' +
+      'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. ' +
+      'Thợ đang có việc lắp khung chưa bắt đầu ở dự án khác trùng giờ hẹn sẽ nhường (sản xuất không có lịch hẹn khách). Thiếu người vẫn lưu thành công, xem `installAssignment`.',
   })
   updateSchedule(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -81,7 +95,8 @@ export class InstallationAssignmentController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Chạy lại / xem trước phân công thi công (thợ thi công theo bộ cửa + QC hiện trường)',
     description:
-      'Dự án phải có lịch thi công chính thức. Bộ cửa đã có người nhận được giữ nguyên. Dùng cấu hình snapshot lúc chốt sản xuất. `dryRun: true` chỉ xem kế hoạch.',
+      'Dự án phải có lịch thi công chính thức. Bộ cửa đã có người nhận được giữ nguyên. Dùng cấu hình snapshot lúc chốt sản xuất. ' +
+      '`dryRun: true` chỉ xem kế hoạch (kèm willYield: các việc lắp khung sẽ nhường).',
   })
   run(
     @Param('projectId', ParseUUIDPipe) projectId: string,

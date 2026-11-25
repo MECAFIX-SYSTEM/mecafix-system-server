@@ -14,11 +14,7 @@ export const DOOR_TASK_TYPES: TaskType[] = [
 export const ACTIVE_TASK_STATUSES: TaskStatus[] = [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK]
 
 /** Trạng thái dự án cho phép giao / bắt đầu / báo xong / QC việc vệ sinh bàn giao (giữ nguyên, dùng ở projects.service) */
-export const CLEANING_PROJECT_STATUSES: ProjectStatus[] = [
-  ProjectStatus.INSTALLING,
-  ProjectStatus.QC_PASSED,
-  ProjectStatus.HANDING_OVER,
-]
+export const CLEANING_PROJECT_STATUSES: ProjectStatus[] = [ProjectStatus.INSTALLING]
 
 /**
  * Trạng thái dự án cho phép XẾP LỊCH (giao việc) từng giai đoạn.
@@ -30,13 +26,8 @@ export const CLEANING_PROJECT_STATUSES: ProjectStatus[] = [
 export const DOOR_TASK_PLANNING_STATUSES: Record<AssignKind, ProjectStatus[]> = {
   FRAME: [ProjectStatus.MANUFACTURING],
   SITE: [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING],
-  CLEANING: [
-    ProjectStatus.MANUFACTURING,
-    ProjectStatus.READY_TO_SHIP,
-    ProjectStatus.INSTALLING,
-    ProjectStatus.QC_PASSED,
-    ProjectStatus.HANDING_OVER,
-  ],
+  // Cho xếp lịch trước từ lúc sản xuất, nhưng thợ chỉ bắt đầu được khi INSTALLING
+  CLEANING: [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING],
 }
 
 /** Tên việc dùng trong thông báo cho task theo bộ cửa */

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import {
   BadRequestException,
   ConflictException,
@@ -9,7 +10,8 @@ import {
 } from '@nestjs/common'
 import { Prisma, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { ACTIVE_TASK_STATUSES } from '../door-assignments/door-task.constants'
+// [SỬA] thêm startOfVnDay
+import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
 import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import { NotificationsService } from '../notifications/notifications.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
@@ -132,6 +134,30 @@ export class SurveyAssignmentService {
   /** Dùng cho ProjectsService trước khi lưu dự án */
   async assertDeliveryAfterSurvey(surveyAt: Date, deliveryAt: Date) {
     this.assertDelivery(surveyAt, deliveryAt, await this.config.get())
+  }
+
+  /**
+   * [MỚI] Dùng cho ProjectsService.assignSurveyor khi chủ xưởng ĐỔI TAY QC đi đo:
+   * QC được chọn không được có ca đo khác trùng giờ.
+   */
+  async assertQcFreeForSurvey(qcId: string, surveyAt: Date, excludeProjectId?: string) {
+    const cfg = await this.config.get()
+    const rows = await this.prisma.project.findMany({
+      where: {
+        surveyQcId: qcId,
+        status: ProjectStatus.SURVEYING,
+        surveyScheduledAt: { not: null },
+        ...(excludeProjectId && { id: { not: excludeProjectId } }),
+      },
+      select: { code: true, surveyScheduledAt: true },
+    })
+    const clash = rows.find((r) => r.surveyScheduledAt && isSurveyConflict(r.surveyScheduledAt, surveyAt, cfg))
+    if (clash?.surveyScheduledAt) {
+      throw new ConflictException(
+        `QC đã có ca đo ${clash.code} lúc ${fmtVn(clash.surveyScheduledAt)}, trùng với giờ hẹn ${fmtVn(surveyAt)} ` +
+          `(mỗi ca khóa ${cfg.surveySlotLockMinutes} phút). Hãy chọn QC khác hoặc đổi giờ.`,
+      )
+    }
   }
 
   private deliveryWarnings(surveyAt: Date, deliveryAt: Date, cfg: AutoAssignmentConfigValues): string[] {
@@ -355,6 +381,7 @@ export class SurveyAssignmentService {
 
   // ---------------------------------------------------------------------------
   // API xem trước (không ghi DB)
+  // Chủ xưởng dùng availableSurveyors trong kết quả để chọn người đo khác, rồi gọi PATCH /projects/{id}/assign-surveyor
   // ---------------------------------------------------------------------------
   async preview(dto: PreviewSurveySlotDto) {
     const current = dto.projectId
@@ -371,6 +398,103 @@ export class SurveyAssignmentService {
       installScheduledAt: current?.installScheduledAt ?? null,
       expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : null,
     })
+  }
+
+  // ---------------------------------------------------------------------------
+  // [MỚI] LỊCH HẸN ĐO: chủ xưởng / thợ đo / QC cùng xem (kể cả lịch tương lai chưa tới ngày)
+  // ---------------------------------------------------------------------------
+  /**
+   * - SURVEYOR: ca đo giao cho mình
+   * - QC_INSPECTOR: ca đo mình đi cùng (surveyQcId)
+   * - SHOP_OWNER: tất cả (kèm cờ surveyorConflict)
+   * Task của thợ đo chỉ hiện ở my-assigned từ 00:00 (giờ VN) của ngày hẹn; API này cho xem trước.
+   */
+  async myAppointments(user: { id: string; role: UserRole }, now = new Date()) {
+    const cfg = await this.config.get()
+    const scope: Prisma.ProjectWhereInput =
+      user.role === UserRole.SURVEYOR
+        ? { assignedToId: user.id }
+        : user.role === UserRole.QC_INSPECTOR
+          ? { surveyQcId: user.id }
+          : {}
+
+    const projects = await this.prisma.project.findMany({
+      where: {
+        status: { in: [ProjectStatus.PENDING, ProjectStatus.SURVEYING] },
+        surveyScheduledAt: { gte: startOfVnDay(now) },
+        ...scope,
+      },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        clientName: true,
+        clientPhone: true,
+        clientAddress: true,
+        surveyScheduledAt: true,
+        expectedDeliveryAt: true,
+        surveyorConflict: true,
+        assignedTo: { select: { id: true, fullName: true, phone: true } },
+        surveyQcId: true,
+      },
+      orderBy: { surveyScheduledAt: 'asc' },
+    })
+    if (projects.length === 0) return { total: 0, today: 0, appointments: [] }
+
+    const projectIds = projects.map((p) => p.id)
+    const qcIds = [...new Set(projects.map((p) => p.surveyQcId).filter((id): id is string => !!id))]
+    const [tasks, qcUsers] = await Promise.all([
+      this.prisma.task.findMany({
+        where: { projectId: { in: projectIds }, taskType: TaskType.SURVEY },
+        orderBy: { assignedAt: 'desc' },
+        select: { projectId: true, status: true, startedAt: true, plannedStartAt: true, dueAt: true },
+      }),
+      qcIds.length
+        ? this.prisma.user.findMany({
+            where: { id: { in: qcIds } },
+            select: { id: true, fullName: true, phone: true },
+          })
+        : Promise.resolve([] as { id: string; fullName: string; phone: string }[]),
+    ])
+    const latestTask = new Map<string, (typeof tasks)[number]>()
+    for (const t of tasks) if (!latestTask.has(t.projectId)) latestTask.set(t.projectId, t)
+    const qcMap = new Map(qcUsers.map((u) => [u.id, u]))
+
+    const sameDay = (a: Date, b: Date) => startOfVnDay(a).getTime() === startOfVnDay(b).getTime()
+
+    const appointments = projects.map((p) => {
+      const at = p.surveyScheduledAt as Date
+      const opensAt = startOfVnDay(at)
+      const task = latestTask.get(p.id) ?? null
+      return {
+        projectId: p.id,
+        projectCode: p.code,
+        projectName: p.name,
+        projectStatus: p.status,
+        client: { name: p.clientName, phone: p.clientPhone, address: p.clientAddress },
+        surveyScheduledAt: at,
+        surveyEndsAt: new Date(at.getTime() + cfg.surveySlotLockMinutes * MINUTE_MS),
+        lockMinutes: cfg.surveySlotLockMinutes,
+        expectedDeliveryAt: p.expectedDeliveryAt,
+        isToday: sameDay(at, now),
+        /** Từ thời điểm này công trình + task khảo sát tự hiện ở danh sách việc của thợ đo */
+        taskOpensAt: opensAt,
+        taskVisibleToSurveyor: now.getTime() >= opensAt.getTime(),
+        /** true = chưa có người đo (trùng lịch), chủ xưởng cần chỉnh giờ hoặc giao tay */
+        needsAttention: p.surveyorConflict,
+        surveyor: p.assignedTo,
+        qc: p.surveyQcId ? (qcMap.get(p.surveyQcId) ?? null) : null,
+        task: task && {
+          status: task.status,
+          startedAt: task.startedAt,
+          plannedStartAt: task.plannedStartAt,
+          dueAt: task.dueAt,
+        },
+      }
+    })
+
+    return { total: appointments.length, today: appointments.filter((a) => a.isToday).length, appointments }
   }
 
   // ---------------------------------------------------------------------------
