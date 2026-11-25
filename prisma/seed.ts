@@ -4,27 +4,15 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import 'dotenv/config'
-import { PrismaClient, UserRole, AluminumSystem, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
+import { PrismaClient, UserRole, DoorType, ProfileRole, SupportedSwing } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import * as bcrypt from 'bcrypt'
-import {
-  ALUMINUM_SYSTEM_CATALOG_DEFAULTS,
-  GLASS_TYPE_CATALOG_DEFAULTS,
-  XINGFA_65_FORMULA,
-} from '../src/modules/doors/pricing-catalog.defaults'
 
 const allVariantRules = require('./allVariantRules-prod.json')
 const profileProductionRules = require('./alu-profile.json')
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  if (typeof value === 'object' && value !== null) {
-    const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
-  }
-  return JSON.stringify(value) ?? 'null'
-}
+const aluminumSystems = require('./aluminum-systems.json')
+const glassTypes = require('./glass-type.json')
 
 // Khởi tạo connection pool với DATABASE_URL
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
@@ -34,43 +22,58 @@ const prisma = new PrismaClient({ adapter })
 async function main() {
   console.log('🚀 Đang bắt đầu khởi tạo dữ liệu mẫu (Seed Data) cho MECAFIX...')
 
-  for (const item of ALUMINUM_SYSTEM_CATALOG_DEFAULTS) {
-    const existing = await prisma.aluminumSystemCatalog.findUnique({ where: { system: item.system } })
-    if (existing) {
-      const isUnchangedCopiedFormula =
-        item.system !== AluminumSystem.XINGFA_65 &&
-        item.system !== AluminumSystem.OTHER_SYSTEM &&
-        stableJson(existing.calculationFormula) === stableJson(XINGFA_65_FORMULA)
-
-      if (isUnchangedCopiedFormula) {
-        await prisma.aluminumSystemCatalog.update({
-          where: { system: item.system },
-          data: { calculationFormula: item.calculationFormula },
-        })
-      }
-      continue
+  // -------------------------------------------------------------------------
+  // 1. MASTER DATA: DANH MỤC HỆ NHÔM & CÔNG THỨC (ALUMINUM SYSTEM CATALOG)
+  // -------------------------------------------------------------------------
+  for (const item of aluminumSystems) {
+    const data = {
+      name: item.name,
+      defaultGlassType: item.defaultGlassType ?? 'TEMPERED_8MM',
+      framePricePerM2: item.framePricePerM2,
+      calculationFormula: item.calculationFormula,
+      isActive: item.isActive ?? true,
     }
 
-    await prisma.aluminumSystemCatalog.create({
-      data: { ...item, calculationFormula: item.calculationFormula },
+    await prisma.aluminumSystemCatalog.upsert({
+      where: { system: item.system },
+      update: data,
+      create: {
+        system: item.system,
+        ...data,
+      },
     })
   }
+  console.log(
+    `✅ Đã nạp thành công toàn bộ ${aluminumSystems.length} hệ nhôm (AluminumSystemCatalog) từ aluminum-systems.json!`,
+  )
 
-  for (const item of GLASS_TYPE_CATALOG_DEFAULTS) {
+  // -------------------------------------------------------------------------
+  // 2. MASTER DATA: DANH MỤC LOẠI KÍNH (GLASS TYPE CATALOG)
+  // -------------------------------------------------------------------------
+  for (const item of glassTypes) {
+    const data = {
+      name: item.name,
+      pricePerM2: item.pricePerM2,
+      isActive: item.isActive ?? true,
+    }
+
     await prisma.glassTypeCatalog.upsert({
       where: { glassType: item.glassType },
-      update: {},
-      create: item,
+      update: data,
+      create: {
+        glassType: item.glassType,
+        ...data,
+      },
     })
   }
+  console.log(`✅ Đã nạp thành công toàn bộ ${glassTypes.length} loại kính (GlassTypeCatalog) từ glass-type.json!`)
 
-  // 1. Tạo Hash Password chung (mật khẩu mặc định: 123456)
+  // -------------------------------------------------------------------------
+  // 3. SEED USERS / TÀI KHOẢN HỆ THỐNG
+  // -------------------------------------------------------------------------
   const salt = await bcrypt.genSalt(10)
   const defaultPasswordHash = await bcrypt.hash('123456', salt)
 
-  // -------------------------------------------------------------------------
-  // 2. SEED USERS THEO MODEL MỚI
-  // -------------------------------------------------------------------------
   const seedUsers = [
     {
       phone: '0901234567',
@@ -121,17 +124,16 @@ async function main() {
       },
     })
   }
-
-  console.log('✅ Đã tạo/cập nhật thành công 5 tài khoản nhân sự (Mật khẩu: 123456)')
+  console.log(`✅ Đã tạo/cập nhật thành công ${seedUsers.length} tài khoản nhân sự (Mật khẩu: 123456)!`)
 
   // -------------------------------------------------------------------------
-  // 3. MASTER DATA: TOÀN BỘ BIẾN THỂ CỬA (FULL DOOR VARIANT RULES)
+  // 4. MASTER DATA: TOÀN BỘ BIẾN THỂ CỬA (DOOR VARIANT RULES)
   // -------------------------------------------------------------------------
   for (const v of allVariantRules) {
     let componentsData = (v as any).components ? (v as any).components : []
 
     if (componentsData.length === 0) {
-      let inferredType = 'CASEMENT_DOOR'
+      let inferredType = (v as any).doorType || 'CASEMENT_DOOR'
       const key = v.variantKey.toUpperCase()
       if (key.startsWith('FIX_')) inferredType = 'FIXED_WINDOW'
       else if (key.startsWith('WIN_')) inferredType = 'CASEMENT_WINDOW'
@@ -160,15 +162,16 @@ async function main() {
       },
     })
   }
-
-  console.log(`✅ Đã nạp thành công toàn bộ ${allVariantRules.length} quy tắc biến thể cửa (DoorVariantRule)!`)
+  console.log(
+    `✅ Đã nạp thành công toàn bộ ${allVariantRules.length} quy tắc biến thể cửa (DoorVariantRule) từ allVariantRules-prod.json!`,
+  )
 
   // -------------------------------------------------------------------------
-  // 4. MASTER DATA: QUY TẮC CÂY NHÔM SẢN XUẤT (PROFILE PRODUCTION RULES)
+  // 5. MASTER DATA: QUY TẮC CÂY NHÔM SẢN XUẤT (PROFILE PRODUCTION RULES)
   // -------------------------------------------------------------------------
   for (const p of profileProductionRules) {
     const profileData = {
-      system: (p.system as AluminumSystem) ?? AluminumSystem.XINGFA_65,
+      system: p.system ?? 'XINGFA_65',
       customSystemName: p.customSystemName ?? null,
       profileName: p.profileName,
       standardLengthMm: p.standardLengthMm ?? 5800.0,
@@ -189,8 +192,11 @@ async function main() {
       },
     })
   }
+  console.log(
+    `✅ Đã nạp thành công toàn bộ ${profileProductionRules.length} quy tắc cây nhôm (ProfileProductionRule) từ alu-profile.json!`,
+  )
 
-  console.log(`✅ Đã nạp thành công toàn bộ ${profileProductionRules.length} quy tắc cây nhôm (ProfileProductionRule)!`)
+  console.log('🎉 Seed Data hoàn tất thành công 100%!')
 }
 
 main()
