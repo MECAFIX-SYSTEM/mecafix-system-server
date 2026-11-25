@@ -3,7 +3,13 @@ import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma
 import { PrismaService } from '../../database/prisma.service'
 import { fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, DOOR_TASK_WORK_NAME, startOfVnDay } from '../door-assignments/door-task.constants'
-import { buildFrameSlots, splitManufacturingWindow } from './production-assignment.planner'
+import {
+  buildFrameSlots,
+  getFrameDayWindow,
+  isStaleUnstartedTask,
+  splitManufacturingWindow,
+} from './production-assignment.planner'
+import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
@@ -66,7 +72,10 @@ export interface WorkforceQuery {
 
 @Injectable()
 export class WorkforceScheduleService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: AutoAssignmentConfigService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // Tiện ích
@@ -325,7 +334,7 @@ export class WorkforceScheduleService {
       }),
       this.prisma.task.findMany({
         where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
-        select: { doorId: true },
+        select: { doorId: true, status: true, startedAt: true, dueAt: true },
       }),
     ])
 
@@ -354,21 +363,28 @@ export class WorkforceScheduleService {
     }
 
     // ---------------- Thợ lắp khung ----------------
-    const hasFrame = new Set(frameTasks.map((t) => t.doorId))
+    const hasFrame = new Set(frameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasFrame.has(d.id))
     const frameStart = cutTask ? (cutTask.dueAt && cutTask.dueAt > now ? cutTask.dueAt : now) : plan.frameStart
-    const slots =
+    // Chỉ phân công trong ca hôm nay (giống ProductionAssignmentService.run)
+    const shiftCfg = await this.configService.get()
+    const dayWindow =
       doorsToAssign.length > 0 && frameStart.getTime() < deadline.getTime()
-        ? buildFrameSlots(frameStart, deadline, doorsToAssign)
+        ? getFrameDayWindow(now, frameStart, deadline, shiftCfg.workDayStart, shiftCfg.workDayEnd)
         : null
+    const slots = dayWindow ? buildFrameSlots(dayWindow.start, dayWindow.end, doorsToAssign) : null
 
     let frameInstallers: unknown[] = []
     let frameSlots: { doorCode: string; start: Date; end: Date; minutes: number; freeInstallers: string[] }[] = []
 
     if (doorsToAssign.length > 0) {
-      if (!slots) {
+      if (!dayWindow) {
         issues.push(
-          `Quỹ giờ lắp khung (${fmtVn(frameStart)} - ${fmtVn(deadline)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
+          'Hôm nay không còn khung giờ lắp khung (hết ca hoặc chưa tới giờ lắp khung). Không phải lỗi thiếu người, các bộ chưa xong tự phân công vào ngày làm việc sau.',
+        )
+      } else if (!slots) {
+        issues.push(
+          `Quỹ giờ ca hôm nay (${fmtVn(dayWindow.start)} - ${fmtVn(dayWindow.end)}) không đủ chia cho ${doorsToAssign.length} bộ cửa.`,
         )
       } else {
         const installers = await this.loadWorkers(UserRole.ON_SITE_INSTALLER)
