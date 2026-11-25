@@ -5,12 +5,14 @@
  *  1. scanScheduleReminders(): quét mỗi 30 phút, nhắc / cảnh báo vàng / đỏ khi chưa có lịch thi công chính thức.
  *  2. updateInstallSchedule(): chủ xưởng nhập giờ thi công (kiểm tra hợp lệ, cảnh báo mềm, đồng bộ việc cũ).
  *  3. run(): tự giao thợ thi công (theo bộ cửa) + QC hiện trường. Lưu xong lịch là chạy ngay (runSafely).
+ *  4. endShift(): thợ chốt ca cuối ngày, tính lại nhãn vàng / đỏ và báo chủ xưởng.
  *
  * Giao việc thật tái dùng DoorAssignmentsService.assign('SITE') nên mọi kiểm tra trùng giờ / khung giờ / audit / thông báo giữ nguyên.
  * Chạy lại nhiều lần an toàn: bộ cửa đã có người nhận thì bỏ qua.
  */
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -21,8 +23,12 @@ import {
 import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { checkWorkingHours, getScaleRule, requiredWorkshopQc } from '../system-config/auto-assignment.calculator'
+import {
+  AUTO_ASSIGNMENT_CONFIG_KEYS,
+  AutoAssignmentConfigValues,
+} from '../system-config/auto-assignment-config.defaults'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
-import { fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
+import { assertScheduleChain, fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, DOOR_TASK_TYPES } from '../door-assignments/door-task.constants'
 import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
 import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
@@ -36,7 +42,7 @@ import {
   pickInstallQc,
   planInstallAssignments,
 } from './installation-assignment.planner'
-import { readNearPercent } from './site-progress.util'
+import { computeSiteProgress, readNearPercent } from './site-progress.util'
 
 const MINUTE_MS = 60_000
 const MAX_DURATION_MINUTES = 43_200
@@ -90,6 +96,21 @@ export class InstallationAssignmentService {
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
   ) {}
+
+  /**
+   * [SỬA #5] Gộp cấu hình hiện hành với snapshot lưu trên dự án (snapshot thắng).
+   * Chỉ lấy key đúng kiểu để snapshot hỏng / thiếu không làm vỡ cấu hình.
+   */
+  private resolveConfig(live: AutoAssignmentConfigValues, snapshot: unknown): AutoAssignmentConfigValues {
+    if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) return live
+    const merged = { ...live } as unknown as Record<string, unknown>
+    const snap = snapshot as Record<string, unknown>
+    for (const key of AUTO_ASSIGNMENT_CONFIG_KEYS) {
+      const value = snap[key]
+      if (value !== undefined && typeof value === typeof live[key]) merged[key] = value
+    }
+    return merged as unknown as AutoAssignmentConfigValues
+  }
 
   // ===========================================================================
   // 1. QUÉT NHẮC "CHƯA CÓ LỊCH THI CÔNG" (gọi mỗi 30 phút)
@@ -195,6 +216,8 @@ export class InstallationAssignmentService {
           id: true,
           code: true,
           status: true,
+          createdAt: true, // [SỬA #8a] cần cho assertScheduleChain
+          surveyScheduledAt: true, // [SỬA #8a]
           expectedDeliveryAt: true,
           installScheduledAt: true,
           manufacturingDeadline: true,
@@ -214,11 +237,19 @@ export class InstallationAssignmentService {
       if (installAt.getTime() <= now.getTime()) {
         throw new BadRequestException('Ngày giờ thi công phải lớn hơn thời điểm hiện tại.')
       }
-      if (installAt.getTime() > handoverAt.getTime()) {
+      // [SỬA #8a] Trước: chỉ chặn installAt > handoverAt (cho phép bằng nhau, sau đó run() báo "quá ngắn").
+      // Sau: phải cách giờ bàn giao tối thiểu 2 phút (khớp run()) và đúng thứ tự cả chuỗi mốc.
+      if (handoverAt.getTime() - installAt.getTime() < 2 * MINUTE_MS) {
         throw new BadRequestException(
-          `Ngày giờ thi công (${fmtVn(installAt)}) phải trước hoặc bằng ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}).`,
+          `Ngày giờ thi công (${fmtVn(installAt)}) phải trước ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}) ít nhất 2 phút.`,
         )
       }
+      assertScheduleChain({
+        createdAt: project.createdAt,
+        surveyScheduledAt: project.surveyScheduledAt,
+        installScheduledAt: installAt,
+        expectedDeliveryAt: handoverAt,
+      })
 
       // ---- Cảnh báo mềm (vẫn cho lưu) ----
       const warnings: string[] = []
@@ -230,6 +261,28 @@ export class InstallationAssignmentService {
       }
       const hours = checkWorkingHours(installAt, cfg)
       if (hours.warning) warnings.push(hours.warning)
+
+      // [SỬA #8b] Việc lắp khung đang mở có hạn muộn hơn giờ thi công mới: giao lại lắp khung sau này sẽ bị từ chối
+      const lateFrames = await tx.task.findMany({
+        where: {
+          projectId,
+          taskType: TaskType.FRAME_ASSEMBLY,
+          doorId: { not: null },
+          status: { in: ACTIVE_TASK_STATUSES },
+          dueAt: { gt: installAt },
+        },
+        include: { door: { select: { code: true } } },
+      })
+      if (lateFrames.length > 0) {
+        const codes = lateFrames
+          .slice(0, 5)
+          .map((t) => t.door?.code)
+          .join(', ')
+        warnings.push(
+          `Có ${lateFrames.length} bộ lắp khung (${codes}${lateFrames.length > 5 ? '...' : ''}) có hạn hoàn thành muộn hơn giờ thi công mới. ` +
+            'Hãy đôn đốc thợ lắp khung, nếu giao lại lắp khung sẽ bị từ chối vì vượt hạn.',
+        )
+      }
 
       // ---- Lưu lịch (khóa lạc quan theo trạng thái) ----
       const updated = await tx.project.updateMany({
@@ -391,6 +444,7 @@ export class InstallationAssignmentService {
         surveyQcId: true,
         productionQcId: true,
         installQcId: true,
+        autoAssignmentConfigSnapshot: true, // [SỬA #5]
         doors: { select: { id: true, code: true, siteQcStatus: true }, orderBy: { code: 'asc' } },
       },
     })
@@ -406,7 +460,9 @@ export class InstallationAssignmentService {
       )
     }
 
-    const cfg = await this.configService.get()
+    // [SỬA #5] Trước: const cfg = await this.configService.get()  (luôn dùng cấu hình hiện hành)
+    // Sau: ưu tiên snapshot lưu trên dự án lúc chốt sản xuất (không hồi tố)
+    const cfg = this.resolveConfig(await this.configService.get(), project.autoAssignmentConfigSnapshot)
     const now = new Date()
     const start = new Date(Math.max(now.getTime(), project.installScheduledAt.getTime()))
     const end = project.expectedDeliveryAt
@@ -499,11 +555,12 @@ export class InstallationAssignmentService {
     project: {
       id: string
       code: string
+      status: ProjectStatus // [SỬA #6] thêm status để biết dự án này còn ở xưởng không
       surveyQcId: string | null
       productionQcId: string | null
       installQcId: string | null
     },
-    cfg: Awaited<ReturnType<AutoAssignmentConfigService['get']>>,
+    cfg: AutoAssignmentConfigValues,
     start: Date,
     end: Date,
     dryRun: boolean,
@@ -556,10 +613,13 @@ export class InstallationAssignmentService {
       }
     })
 
+    // [SỬA #6] Trước: requiredWorkshopQc(otherManufacturing, cfg) chỉ đếm dự án KHÁC.
+    // Sau: dự án này còn MANUFACTURING (xưởng vẫn đang chạy) thì cũng tính, nên không rút hết QC ra công trình.
+    const workshopProjects = otherManufacturing + (project.status === ProjectStatus.MANUFACTURING ? 1 : 0)
     const pick = pickInstallQc(
       candidates,
       [project.productionQcId, project.surveyQcId],
-      requiredWorkshopQc(otherManufacturing, cfg),
+      requiredWorkshopQc(workshopProjects, cfg),
       start,
       end,
     )
@@ -695,6 +755,100 @@ export class InstallationAssignmentService {
           metadata: { kind: 'AUTO_ASSIGN_INSTALL_INCOMPLETE', projectId: project.id, projectCode: project.code },
         })
         .catch(() => undefined)
+    }
+  }
+
+  // ===========================================================================
+  // 4. [SỬA #9] THỢ CHỐT CA CUỐI NGÀY (công trình làm nhiều ngày)
+  // ===========================================================================
+  /**
+   * Thợ bấm chốt ca: hệ thống tính lại tiến độ (thời gian chuẩn 1 bộ x số bộ chưa xong so với quỹ giờ còn lại).
+   * Vàng / Đỏ thì báo ngay cho chủ xưởng để bù tiến độ. Không đổi trạng thái việc nào, chỉ ghi nhật ký + cảnh báo.
+   */
+  async endShift(projectId: string, userId: string, note?: string) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        installScheduledAt: true,
+        expectedDeliveryAt: true,
+        autoAssignmentConfigSnapshot: true,
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status !== ProjectStatus.INSTALLING) {
+      throw new BadRequestException(`Chỉ chốt ca khi dự án đang INSTALLING (hiện tại: ${project.status}).`)
+    }
+
+    const siteWhere = { projectId, taskType: TaskType.ON_SITE_INSTALLATION, doorId: { not: null } }
+    const [mine, myPending, totalDoors, doneDoors, worker, cfg] = await Promise.all([
+      this.prisma.task.count({ where: { ...siteWhere, assignedToId: userId } }),
+      this.prisma.task.count({
+        where: { ...siteWhere, assignedToId: userId, status: { in: ACTIVE_TASK_STATUSES } },
+      }),
+      this.prisma.door.count({ where: { projectId } }),
+      this.prisma.task.count({ where: { ...siteWhere, status: TaskStatus.DONE } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } }),
+      this.configService.get(),
+    ])
+    if (mine === 0) throw new ForbiddenException('Bạn không được giao bộ cửa nào của công trình này.')
+
+    const progress = computeSiteProgress({
+      now: new Date(),
+      installAt: project.installScheduledAt,
+      handoverAt: project.expectedDeliveryAt,
+      totalDoors,
+      doneDoors,
+      nearPercent: readNearPercent(project.autoAssignmentConfigSnapshot, cfg.nearDeadlinePercent),
+    })
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'END_OF_DAY_SHIFT',
+        targetEntity: 'Project',
+        targetId: projectId,
+        metaData: {
+          projectCode: project.code,
+          note: note ?? null,
+          myPendingDoors: myPending,
+          totalDoors,
+          doneDoors,
+          progress,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    })
+
+    if (progress.level !== 'NORMAL') {
+      const isRed = progress.level === 'RED'
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title: isRed ? 'KHẨN: Thi công cần bù tiến độ' : 'Thi công sắp tới hạn',
+          content:
+            `Dự án ${project.code}: sau ca hôm nay thợ ${worker?.fullName ?? ''} còn ${progress.remainingDoors}/${totalDoors} bộ chưa xong, ` +
+            `quỹ giờ còn ${progress.remainingHours}h, cần khoảng ${progress.requiredHours}h.` +
+            (isRed ? ' Cần tăng người hoặc tăng ca để kịp bàn giao.' : ''),
+          type: NotificationType.TASK_OVERDUE,
+          referenceType: 'Project',
+          referenceId: projectId,
+          metadata: {
+            kind: isRed ? 'SITE_PROGRESS_RED' : 'SITE_PROGRESS_YELLOW',
+            projectId,
+            projectCode: project.code,
+            ...progress,
+          },
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: 'Đã chốt ca cuối ngày.',
+      progress,
+      totalDoors,
+      doneDoors,
+      myPendingDoors: myPending,
     }
   }
 }
