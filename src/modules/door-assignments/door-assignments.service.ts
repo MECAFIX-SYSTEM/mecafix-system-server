@@ -790,14 +790,22 @@ export class DoorAssignmentsService {
 
       // [SỬA] Cổng bắt đầu: thi công theo NGÀY hẹn thi công + dự án đã xuất xưởng; việc khác theo giờ từng bộ
       const gate = getStartGate(
-        { status: t.status, plannedStartAt: isSite ? (installScheduledAt ?? t.plannedStartAt) : t.plannedStartAt },
+        {
+          status: t.status,
+          taskType: t.taskType,
+          plannedStartAt: isSite ? (installScheduledAt ?? t.plannedStartAt) : t.plannedStartAt,
+        },
         now,
       )
       const isStartable = t.status === TaskStatus.TODO || t.status === TaskStatus.REWORK
       const projectReady =
         t.project.status === ProjectStatus.READY_TO_SHIP || t.project.status === ProjectStatus.INSTALLING
+      // Lắp khung (sản xuất): không có lịch hẹn, chỉ cần dự án đang MANUFACTURING (khớp startWorkTask)
+      const isFrame = t.taskType === TaskType.FRAME_ASSEMBLY
+      const frameReady = t.project.status === ProjectStatus.MANUFACTURING
       const startGate = {
-        canStartNow: isStartable && (isSite ? projectReady && !gate.isBeforeStartDay : gate.canStartNow),
+        canStartNow:
+          isStartable && (isSite ? projectReady && !gate.isBeforeStartDay : isFrame ? frameReady : gate.canStartNow),
         isBeforeStartDay: gate.isBeforeStartDay,
         startDayOpensAt: gate.startDayOpensAt,
         startsInSeconds: gate.startsInSeconds,
@@ -805,11 +813,13 @@ export class DoorAssignmentsService {
           ? null
           : isSite && !projectReady
             ? 'Dự án chưa xuất xưởng (chưa READY_TO_SHIP)'
-            : gate.isBeforeStartDay
-              ? 'Chưa tới ngày hẹn'
-              : !isSite && !gate.canStartNow
-                ? 'Chưa tới giờ hẹn'
-                : null,
+            : isFrame && !frameReady
+              ? 'Dự án chưa ở giai đoạn sản xuất (MANUFACTURING)'
+              : gate.isBeforeStartDay
+                ? 'Chưa tới ngày hẹn'
+                : !isSite && !gate.canStartNow
+                  ? 'Chưa tới giờ hẹn'
+                  : null,
       }
 
       return {
