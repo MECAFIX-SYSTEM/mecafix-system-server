@@ -37,7 +37,7 @@ import {
   scheduleEarliest,
   splitProductionMinutes,
 } from './production-assignment.planner'
-import { WorkHours, addWorkingMinutes, snapToWork } from './working-time.util'
+import { WorkHours, addWorkingMinutes, snapToWork, workingSecondsBetween } from './working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
 
@@ -197,7 +197,9 @@ export class ProductionAssignmentService {
       )
     }
     const windowText = `${fmtVn(from)} - ${fmtVn(deadline)}`
-    const { cutMinutes, perDoorMinutes } = splitProductionMinutes(project.doors.length, cfg)
+    // Quỹ giờ sản xuất thật = phút làm việc giữa lúc bắt đầu và hạn chót hiệu lực
+    const availableMinutes = Math.floor(workingSecondsBetween(from, deadline, wh) / 60)
+    const { cutMinutes, perDoorMinutes } = splitProductionMinutes(project.doors.length, cfg, availableMinutes)
     // assign() nhận durationMinutes theo đồng hồ thường: truyền (end - start) để dueAt = end
     const rawMinutes = (s: Date, e: Date) =>
       Math.min(MAX_DURATION_MINUTES, Math.max(1, Math.round((e.getTime() - s.getTime()) / MINUTE_MS)))
@@ -236,9 +238,11 @@ export class ProductionAssignmentService {
           step: 'CUTTER',
           status: 'UNASSIGNED',
           message:
-            `Không có thợ cắt nào rảnh đủ ${cutMinutes} phút làm việc trong ${windowText}.` +
-            (suggestedAt ? ` Sớm nhất lúc ${fmtVn(suggestedAt)}.` : '') +
-            ' Hãy giao tay hoặc dời lịch.',
+            fabricators.length === 0
+              ? 'Chưa có tài khoản thợ cắt nào đang hoạt động.'
+              : `Không đủ quỹ giờ: cần ${cutMinutes} phút làm việc nhưng ${windowText} chỉ có ${availableMinutes} phút` +
+                (suggestedAt ? ` (thợ rảnh từ ${fmtVn(suggestedAt)}).` : '.') +
+                ' Hãy dời ngày bàn giao hoặc giao tay.',
           suggestedAt: suggestedAt?.toISOString() ?? null,
         })
         if (suggestedAt) frameFrom = addWorkingMinutes(suggestedAt, cutMinutes, wh)
@@ -301,8 +305,11 @@ export class ProductionAssignmentService {
           step: 'FRAME',
           status: 'UNASSIGNED',
           message:
-            `Không có thợ lắp nào rảnh trước hạn chót ${fmtVn(deadline)} cho các bộ: ${unassignedCodes.join(', ')}.` +
-            `${suggestText} Hãy giao tay hoặc dời lịch.`,
+            installers.length === 0
+              ? 'Chưa có tài khoản thợ lắp nào đang hoạt động.'
+              : `Không đủ quỹ giờ để lắp khung các bộ ${unassignedCodes.join(', ')} trước hạn chót ${fmtVn(deadline)}` +
+                (suggestedAt ? ` (sớm nhất ${fmtVn(suggestedAt)}).` : '.') +
+                ' Hãy dời ngày bàn giao hoặc giao tay.',
           suggestedAt: suggestedAt?.toISOString() ?? null,
         })
       } else if (dryRun) {

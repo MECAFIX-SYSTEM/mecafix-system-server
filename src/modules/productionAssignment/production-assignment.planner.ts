@@ -207,18 +207,27 @@ export const pickOrderMinHours = (doorCount: number, cfg: AutoAssignmentConfigVa
   getScaleRule(doorCount, cfg).minHours
 
 /**
-- Tổng giờ sản xuất = minHours x manufacturingPercent%. Chia ~40% cắt, ~60% lắp khung.
-- perDoorMinutes = thời lượng MỖI bộ cửa khi lắp khung (tối thiểu 15 phút).
+ * Chia quỹ giờ sản xuất THẬT của dự án: ~40% cắt, ~60% lắp khung (chia đều theo bộ cửa).
+ *  - availableMinutes: số phút LÀM VIỆC thật từ lúc bắt đầu đến hạn chót. run() luôn truyền vào.
+ *  - Không truyền: dùng định mức cấu hình (chỉ để giữ test cũ).
+ * Định mức đơn nhỏ/vừa/lớn chỉ dùng cho cờ ĐƠN GẤP, không dùng để chia việc khi có availableMinutes.
  */
-export function splitProductionMinutes(doorCount: number, cfg: AutoAssignmentConfigValues) {
+export function splitProductionMinutes(doorCount: number, cfg: AutoAssignmentConfigValues, availableMinutes?: number) {
   const minHours = pickOrderMinHours(doorCount, cfg)
-  const totalMinutes = Math.round((minHours * 60 * cfg.manufacturingPercent) / 100)
-  const cutMinutes = Math.round(totalMinutes * 0.4)
-  const frameTotalMinutes = totalMinutes - cutMinutes
-  const perDoorMinutes = Math.max(Math.round(frameTotalMinutes / Math.max(doorCount, 1)), 15)
+  const hasWindow = availableMinutes !== undefined
+  const totalMinutes = hasWindow
+    ? Math.max(2, Math.floor(availableMinutes))
+    : Math.round((minHours * 60 * cfg.manufacturingPercent) / 100)
+
+  const cutMinutes = Math.max(1, Math.round(totalMinutes * 0.4))
+  const frameTotalMinutes = Math.max(1, totalMinutes - cutMinutes)
+  const doors = Math.max(doorCount, 1)
+  // Có khung giờ thật: làm tròn XUỐNG và không giữ sàn 15 phút, để tổng các bộ không vượt hạn chót
+  const perDoorMinutes = hasWindow
+    ? Math.max(1, Math.floor(frameTotalMinutes / doors))
+    : Math.max(Math.round(frameTotalMinutes / doors), 15)
   return { minHours, totalMinutes, cutMinutes, frameTotalMinutes, perDoorMinutes }
 }
-
 export interface EarliestJob {
   id: string
   code: string
