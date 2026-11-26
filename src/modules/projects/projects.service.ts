@@ -88,6 +88,7 @@ import { UpdateSurveyorProjectDetailsDto } from './dto/update-surveyor-project-d
 import { UploadCustomerConfirmationEvidenceDto } from './dto/upload-customer-confirmation-evidence.dto'
 import { FabricatorWorkProgress, getFabricatorWorkStage } from './fabricator-work-stage.util'
 import { ProductionAssignmentService } from '../productionAssignment/productionassignment.service'
+import { loadWorkHours, workingSecondsBetween } from '../productionAssignment/working-time.util'
 /**
  * Giao thợ cắt được từ QUOTED (thợ cắt kiểm tra cây nhôm trong kho, nhập phần hỏng theo từng loại cây
  * trước khi chủ xưởng chốt) đến PRODUCTION_CONFIRMED (cắt).
@@ -1170,7 +1171,8 @@ export class ProjectsService {
       )
     }
 
-    const startedAt = task.startedAt ?? new Date()
+    // REWORK bắt đầu lại: mở phiên mới (startedAt = bây giờ), durationSeconds giữ nguyên để cộng dồn khi hoàn thành
+    const startedAt = task.status === TaskStatus.REWORK ? new Date() : (task.startedAt ?? new Date())
     const surveyEvidence =
       task.taskType === TaskType.SURVEY && file
         ? await this.evidenceStorage.upload(task.project.id, QcEvidenceCategory.SURVEY, file, userId)
@@ -2791,13 +2793,14 @@ export class ProjectsService {
 
       if (dto.isPassed) {
         const completedAt = new Date()
+        const wh = await loadWorkHours(tx)
         await tx.task.update({
           where: { id: cuttingTask.id },
           data: {
             status: TaskStatus.DONE,
             completedAt,
             durationSeconds: cuttingTask.startedAt
-              ? Math.max(0, Math.floor((completedAt.getTime() - cuttingTask.startedAt.getTime()) / 1000))
+              ? cuttingTask.durationSeconds + workingSecondsBetween(cuttingTask.startedAt, completedAt, wh)
               : cuttingTask.durationSeconds,
           },
         })
@@ -4632,13 +4635,14 @@ export class ProjectsService {
       })
       if (openCutTask) {
         const doneAt = new Date()
+        const wh = await loadWorkHours(tx)
         await tx.task.update({
           where: { id: openCutTask.id },
           data: {
             status: TaskStatus.DONE,
             completedAt: doneAt,
             durationSeconds: openCutTask.startedAt
-              ? Math.max(0, Math.floor((doneAt.getTime() - openCutTask.startedAt.getTime()) / 1000))
+              ? openCutTask.durationSeconds + workingSecondsBetween(openCutTask.startedAt, doneAt, wh)
               : openCutTask.durationSeconds,
           },
         })
@@ -5028,13 +5032,14 @@ export class ProjectsService {
           })
           if (surveyTask) {
             const completedAt = new Date()
+            const wh = await loadWorkHours(tx)
             await tx.task.update({
               where: { id: surveyTask.id },
               data: {
                 status: TaskStatus.DONE,
                 completedAt,
                 durationSeconds: surveyTask.startedAt
-                  ? Math.max(0, Math.floor((completedAt.getTime() - surveyTask.startedAt.getTime()) / 1000))
+                  ? surveyTask.durationSeconds + workingSecondsBetween(surveyTask.startedAt, completedAt, wh)
                   : surveyTask.durationSeconds,
               },
             })

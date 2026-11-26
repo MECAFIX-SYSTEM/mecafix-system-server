@@ -41,6 +41,7 @@ import {
   readNearPercent,
   sitePriorityRank,
 } from '../productionAssignment/site-progress.util'
+import { loadWorkHours, workingSecondsBetween } from '../productionAssignment/working-time.util'
 
 export type { AssignKind }
 
@@ -938,8 +939,9 @@ export class DoorAssignmentsService {
       }
 
       const completedAt = new Date()
+      const wh = await loadWorkHours(tx)
       const durationSeconds = task.startedAt
-        ? Math.max(0, Math.floor((completedAt.getTime() - task.startedAt.getTime()) / 1000))
+        ? task.durationSeconds + workingSecondsBetween(task.startedAt, completedAt, wh)
         : task.durationSeconds
 
       const updated = await tx.task.updateMany({
@@ -1007,8 +1009,9 @@ export class DoorAssignmentsService {
       }
 
       const completedAt = new Date()
+      const wh = await loadWorkHours(tx)
       const durationSeconds = task.startedAt
-        ? Math.max(0, Math.floor((completedAt.getTime() - task.startedAt.getTime()) / 1000))
+        ? task.durationSeconds + workingSecondsBetween(task.startedAt, completedAt, wh)
         : task.durationSeconds
 
       const updated = await tx.task.updateMany({

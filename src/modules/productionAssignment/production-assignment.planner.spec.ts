@@ -1,10 +1,13 @@
 import { TaskStatus } from '@prisma/client'
+import { DEFAULT_AUTO_ASSIGNMENT_CONFIG as cfg } from '../system-config/auto-assignment-config.defaults'
 import {
   buildFrameSlots,
   getAssignWindow,
   isStaleUnstartedTask,
   pickLeastBusy,
   planFrameAssignments,
+  scheduleEarliest,
+  splitProductionMinutes,
   WorkerCandidate,
 } from './production-assignment.planner'
 
@@ -126,5 +129,65 @@ describe('isStaleUnstartedTask', () => {
         now,
       ),
     ).toBe(false)
+  })
+})
+
+describe('splitProductionMinutes', () => {
+  it('đơn nhỏ 3 bộ: 48h x 60% = 1728 phút, cắt 40%, lắp khung chia theo bộ', () => {
+    const r = splitProductionMinutes(3, cfg)
+    expect(r.totalMinutes).toBe(1728)
+    expect(r.cutMinutes).toBe(691)
+    expect(r.frameTotalMinutes).toBe(1037)
+    expect(r.perDoorMinutes).toBe(346)
+  })
+
+  it('quá nhiều bộ: mỗi bộ tối thiểu 15 phút', () => {
+    expect(splitProductionMinutes(1000, cfg).perDoorMinutes).toBe(15)
+  })
+})
+
+describe('scheduleEarliest (ca 08:00-17:00 giờ VN = 01:00Z-10:00Z)', () => {
+  const wh = { workDayStart: '08:00', workDayEnd: '17:00' }
+  const from = at('2026-12-07T02:00:00Z')
+  const ceiling = at('2026-12-07T10:00:00Z')
+
+  it('1 thợ, 2 việc: nối tiếp, không chồng giờ', () => {
+    const r = scheduleEarliest(
+      [worker('a', 0)],
+      [
+        { id: 'd1', code: 'D1', minutes: 60 },
+        { id: 'd2', code: 'D2', minutes: 60 },
+      ],
+      from,
+      ceiling,
+      wh,
+    )
+    expect(r.assignments[0].end.toISOString()).toBe('2026-12-07T03:00:00.000Z')
+    expect(r.assignments[1].start.toISOString()).toBe('2026-12-07T03:00:00.000Z')
+    expect(r.assignments[1].end.toISOString()).toBe('2026-12-07T04:00:00.000Z')
+  })
+
+  it('chọn thợ xong sớm nhất', () => {
+    const a = worker('a', 0, [['2026-12-07T02:00:00Z', '2026-12-07T06:00:00Z']])
+    const r = scheduleEarliest([a, worker('b', 5)], [{ id: 'd1', code: 'D1', minutes: 60 }], from, ceiling, wh)
+    expect(r.assignments[0].workerId).toBe('b')
+  })
+
+  it('vượt hạn chót: vào unassigned kèm suggestedAt', () => {
+    const a = worker('a', 0, [['2026-12-07T02:00:00Z', '2026-12-07T10:00:00Z']])
+    const r = scheduleEarliest([a], [{ id: 'd1', code: 'D1', minutes: 60 }], from, ceiling, wh)
+    expect(r.assignments).toHaveLength(0)
+    expect(r.unassigned[0].suggestedAt?.toISOString()).toBe('2026-12-08T01:00:00.000Z')
+  })
+
+  it('việc vắt qua hết ca thì kết thúc sáng hôm sau', () => {
+    const r = scheduleEarliest(
+      [worker('a', 0)],
+      [{ id: 'd1', code: 'D1', minutes: 120 }],
+      at('2026-12-07T09:00:00Z'),
+      null,
+      wh,
+    )
+    expect(r.assignments[0].end.toISOString()).toBe('2026-12-08T02:00:00.000Z')
   })
 })

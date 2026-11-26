@@ -55,7 +55,14 @@ const DAY_MS = 86_400_000
 const MAX_DURATION_MINUTES = 43_200
 
 /** Chỉ đổi được lịch khi xưởng đang làm hoặc đã xong, chưa ra công trình */
+/** Chỉ đổi được lịch khi xưởng đang làm hoặc đã xong, chưa ra công trình (dùng cho scanTentativeReminders, GIỮ NGUYÊN) */
 const SCHEDULE_EDITABLE: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP]
+/** Riêng updateInstallSchedule: cho dời lịch cả khi đã INSTALLING (thi công dở dang chờ dời lịch) */
+const INSTALL_SCHEDULE_EDITABLE: ProjectStatus[] = [
+  ProjectStatus.MANUFACTURING,
+  ProjectStatus.READY_TO_SHIP,
+  ProjectStatus.INSTALLING,
+]
 /** Cho phép chạy phân công (kể cả chạy lại khi đã bắt đầu thi công để giao nốt bộ còn thiếu) */
 const ASSIGN_RUNNABLE: ProjectStatus[] = [
   ProjectStatus.MANUFACTURING,
@@ -193,6 +200,8 @@ export class InstallationAssignmentService {
         windowStart: p.productionConfirmedAt ?? p.createdAt,
         nearPercent: readNearPercent(p.autoAssignmentConfigSnapshot, cfg.nearDeadlinePercent),
       })
+      // [A4] Tạm tắt nhắc mức 1-2 (giữ code), chỉ còn mức 3 (đỏ)
+      if (level < 3) continue
       if (level <= p.installScheduleWarnedLevel) continue
 
       // Chiếm lượt nhắc (chống gửi trùng khi chạy nhiều instance / quét chồng)
@@ -329,10 +338,10 @@ export class InstallationAssignmentService {
       if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
 
       // ---- Chặn cứng ----
-      if (!SCHEDULE_EDITABLE.includes(project.status)) {
+      if (!INSTALL_SCHEDULE_EDITABLE.includes(project.status)) {
         throw new BadRequestException(
           `Không sửa được lịch thi công khi công trình ở trạng thái ${project.status} ` +
-            '(đã bắt đầu thi công, đã nghiệm thu hoặc đã hủy). Chỉ sửa được khi MANUFACTURING / READY_TO_SHIP.',
+            '(đã nghiệm thu, đã bàn giao hoặc đã hủy). Chỉ sửa được khi MANUFACTURING / READY_TO_SHIP / INSTALLING.',
         )
       }
       const handoverAt = dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt
@@ -404,7 +413,7 @@ export class InstallationAssignmentService {
 
       // ---- Lưu lịch (khóa lạc quan theo trạng thái). Reset cờ cảnh báo "tới ngày mà chưa xuất xưởng" ----
       const updated = await tx.project.updateMany({
-        where: { id: projectId, status: { in: SCHEDULE_EDITABLE } },
+        where: { id: projectId, status: { in: INSTALL_SCHEDULE_EDITABLE } },
         data: {
           installScheduledAt: installAt,
           expectedDeliveryAt: handoverAt,
@@ -612,7 +621,7 @@ export class InstallationAssignmentService {
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'INSTALLER', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ thi công.' })
     } else {
-      const { workers, yieldable } = await this.loadInstallers(projectId)
+      const { workers, yieldable } = await this.loadInstallers(projectId, start)
       const scale = getScaleRule(project.doors.length, cfg).scale
       const plan = planInstallAssignments(workers, doorsToAssign, start, end, scale)
       const unassignedCodes = plan.unassigned.map((u) => u.doorCode)
@@ -860,7 +869,7 @@ export class InstallationAssignmentService {
    * Thợ thi công kèm điểm bận, các khung giờ đang giữ và cờ "đã lắp khung dự án này".
    * [MỚI] Việc lắp khung CHƯA BẮT ĐẦU của dự án khác không tính là bận (có thể nhường), được trả riêng ở `yieldable`.
    */
-  private async loadInstallers(projectId: string) {
+  private async loadInstallers(projectId: string, day: Date) {
     const yieldable = new Map<string, YieldTask[]>()
     const users = await this.prisma.user.findMany({
       where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
@@ -893,6 +902,8 @@ export class InstallationAssignmentService {
       }),
     ])
     const builders = new Set(frameTasks.map((t) => t.assignedToId))
+    const dayStart = startOfVnDay(day)
+    const dayEnd = new Date(dayStart.getTime() + DAY_MS)
     type TaskRow = (typeof tasks)[number]
     const isYieldable = (t: TaskRow) =>
       t.taskType === TaskType.FRAME_ASSEMBLY &&
@@ -920,7 +931,7 @@ export class InstallationAssignmentService {
       return {
         id: u.id,
         fullName: u.fullName,
-        load: mine.reduce((sum, t) => sum + (CUSTOMER_FACING.has(t.taskType) ? 2 : 1), 0),
+        load: mine.filter((t) => !!t.dueAt && rangesOverlap(dayStart, dayEnd, taskStart(t), t.dueAt)).length,
         busy: hard.flatMap(slot),
         // Việc gặp khách ở dự án KHÁC. Việc cùng dự án (chạy lại) không loại thợ
         customerBusy: hard.filter((t) => CUSTOMER_FACING.has(t.taskType) && t.projectId !== projectId).flatMap(slot),
@@ -1203,5 +1214,39 @@ export class InstallationAssignmentService {
     })
 
     return { total: appointments.length, today: appointments.filter((a) => a.isToday).length, appointments }
+  }
+  // ===========================================================================
+  // 6. [MỚI] CHỜ DỜI LỊCH THI CÔNG (thi công dở dang sau chốt ca)
+  // ===========================================================================
+  /** Dự án INSTALLING có giờ thi công <= now và còn task thi công TODO chưa bắt đầu */
+  async rescheduleNeeded(now = new Date()) {
+    const projects = await this.prisma.project.findMany({
+      where: {
+        status: ProjectStatus.INSTALLING,
+        installScheduledAt: { not: null, lte: now },
+        tasks: {
+          some: {
+            taskType: TaskType.ON_SITE_INSTALLATION,
+            doorId: { not: null },
+            status: TaskStatus.TODO,
+            startedAt: null,
+          },
+        },
+      },
+      select: {
+        id: true,
+        code: true,
+        installScheduledAt: true,
+        doors: { select: { siteQcStatus: true } },
+      },
+      orderBy: { installScheduledAt: 'asc' },
+    })
+    const items = projects.map((p) => ({
+      projectId: p.id,
+      projectCode: p.code,
+      installScheduledAt: p.installScheduledAt,
+      doorsNotPassed: p.doors.filter((d) => d.siteQcStatus !== QcItemStatus.PASSED).length,
+    }))
+    return { total: items.length, items }
   }
 }

@@ -56,7 +56,7 @@ export class AutoAssignmentConfigController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Khôi phục mặc định',
     description:
-      'Đưa toàn bộ thông số về chuẩn ban đầu: 60/40, định mức 2-4-6 ngày, ca đo 3 tiếng, 1 QC, cảnh báo 25%, 08:00-17:30.',
+      'Đưa toàn bộ thông số về chuẩn ban đầu: 60/40, định mức 2-4-6 ngày, ca đo 3 tiếng, 1 QC, cảnh báo 25%, 08:00-17:00.',
   })
   reset(@CurrentUser() user: User) {
     return this.service.reset(user.id)
