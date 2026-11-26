@@ -262,15 +262,36 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
       const res = await service.completeHandover('proj-1', 'owner-1', { note: 'Bàn giao tốt' }, mockFile)
 
       expect(res.project.status).toBe(ProjectStatus.HANDED_OVER)
+      expect(res.project.remainingAmount).toBe(0)
       expect(tx.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'proj-1' },
           data: expect.objectContaining({
             status: ProjectStatus.HANDED_OVER,
+            depositPaid: expect.any(Decimal),
             actualGrossProfit: expect.any(Decimal),
           }),
         }),
       )
+    })
+
+    it('getHandoverSettlement returns finalReceivableAmount as 0 when project is HANDED_OVER', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'proj-1',
+        code: 'PRJ-001',
+        name: 'Dự án đã bàn giao',
+        status: ProjectStatus.HANDED_OVER,
+        totalQuoted: new Decimal(10000000),
+        depositPaid: new Decimal(10000000),
+        materialCost: new Decimal(4000000),
+        laborCost: new Decimal(2000000),
+        finalPaymentEvidenceKey: 'evidence-key-123',
+        finalPaymentReceivedAt: new Date(),
+      })
+      tx.projectExpense.findMany.mockResolvedValue([])
+
+      const result = await service.getHandoverSettlement('proj-1', UserRole.SHOP_OWNER)
+      expect(result.finalReceivableAmount).toBe(0)
     })
   })
 

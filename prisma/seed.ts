@@ -87,31 +87,31 @@ async function main() {
 
     // 2. Nhân viên đo đạc (SURVEYOR - 5 accounts: 0902000001 -> 0902000005)
     { phone: '0902000001', fullName: 'Trần Minh Đo Đạc 1', role: UserRole.SURVEYOR },
-    { phone: '0902000002', fullName: 'Lê Hoàng Đo Đạc 2', role: UserRole.SURVEYOR },
-    { phone: '0902000003', fullName: 'Phạm Quốc Đo Đạc 3', role: UserRole.SURVEYOR },
-    { phone: '0902000004', fullName: 'Võ Thành Đo Đạc 4', role: UserRole.SURVEYOR },
-    { phone: '0902000005', fullName: 'Đặng Văn Đo Đạc 5', role: UserRole.SURVEYOR },
+    // { phone: '0902000002', fullName: 'Lê Hoàng Đo Đạc 2', role: UserRole.SURVEYOR },
+    // { phone: '0902000003', fullName: 'Phạm Quốc Đo Đạc 3', role: UserRole.SURVEYOR },
+    // { phone: '0902000004', fullName: 'Võ Thành Đo Đạc 4', role: UserRole.SURVEYOR },
+    // { phone: '0902000005', fullName: 'Đặng Văn Đo Đạc 5', role: UserRole.SURVEYOR },
 
     // 3. Thợ gia công tại xưởng (WORKSHOP_FABRICATOR - 5 accounts: 0903000001 -> 0903000005)
     { phone: '0903000001', fullName: 'Lê Thợ Cắt Xưởng 1', role: UserRole.WORKSHOP_FABRICATOR },
-    { phone: '0903000002', fullName: 'Nguyễn Văn Thợ Xưởng 2', role: UserRole.WORKSHOP_FABRICATOR },
-    { phone: '0903000003', fullName: 'Trần Hữu Thợ Xưởng 3', role: UserRole.WORKSHOP_FABRICATOR },
-    { phone: '0903000004', fullName: 'Bùi Đức Thợ Xưởng 4', role: UserRole.WORKSHOP_FABRICATOR },
-    { phone: '0903000005', fullName: 'Đỗ Quang Thợ Xưởng 5', role: UserRole.WORKSHOP_FABRICATOR },
+    // { phone: '0903000002', fullName: 'Nguyễn Văn Thợ Xưởng 2', role: UserRole.WORKSHOP_FABRICATOR },
+    // { phone: '0903000003', fullName: 'Trần Hữu Thợ Xưởng 3', role: UserRole.WORKSHOP_FABRICATOR },
+    // { phone: '0903000004', fullName: 'Bùi Đức Thợ Xưởng 4', role: UserRole.WORKSHOP_FABRICATOR },
+    // { phone: '0903000005', fullName: 'Đỗ Quang Thợ Xưởng 5', role: UserRole.WORKSHOP_FABRICATOR },
 
     // 4. Kiểm định chất lượng (QC_INSPECTOR - 5 accounts: 0904000001 -> 0904000005)
     { phone: '0904000001', fullName: 'Phạm Kiểm Định QC 1', role: UserRole.QC_INSPECTOR },
-    { phone: '0904000002', fullName: 'Hoàng Thị QC 2', role: UserRole.QC_INSPECTOR },
-    { phone: '0904000003', fullName: 'Ngô Minh QC 3', role: UserRole.QC_INSPECTOR },
-    { phone: '0904000004', fullName: 'Vũ Thanh QC 4', role: UserRole.QC_INSPECTOR },
-    { phone: '0904000005', fullName: 'Trịnh Văn QC 5', role: UserRole.QC_INSPECTOR },
+    // { phone: '0904000002', fullName: 'Hoàng Thị QC 2', role: UserRole.QC_INSPECTOR },
+    // { phone: '0904000003', fullName: 'Ngô Minh QC 3', role: UserRole.QC_INSPECTOR },
+    // { phone: '0904000004', fullName: 'Vũ Thanh QC 4', role: UserRole.QC_INSPECTOR },
+    // { phone: '0904000005', fullName: 'Trịnh Văn QC 5', role: UserRole.QC_INSPECTOR },
 
     // 5. Thợ lắp đặt công trình (ON_SITE_INSTALLER - 5 accounts: 0905000001 -> 0905000005)
     { phone: '0905000001', fullName: 'Hoàng Thợ Lắp Đặt 1', role: UserRole.ON_SITE_INSTALLER },
-    { phone: '0905000002', fullName: 'Dương Thợ Lắp Đặt 2', role: UserRole.ON_SITE_INSTALLER },
-    { phone: '0905000003', fullName: 'Phan Văn Lắp Đặt 3', role: UserRole.ON_SITE_INSTALLER },
-    { phone: '0905000004', fullName: 'Lý Quốc Lắp Đặt 4', role: UserRole.ON_SITE_INSTALLER },
-    { phone: '0905000005', fullName: 'Mai Tuấn Lắp Đặt 5', role: UserRole.ON_SITE_INSTALLER },
+    // { phone: '0905000002', fullName: 'Dương Thợ Lắp Đặt 2', role: UserRole.ON_SITE_INSTALLER },
+    // { phone: '0905000003', fullName: 'Phan Văn Lắp Đặt 3', role: UserRole.ON_SITE_INSTALLER },
+    // { phone: '0905000004', fullName: 'Lý Quốc Lắp Đặt 4', role: UserRole.ON_SITE_INSTALLER },
+    // { phone: '0905000005', fullName: 'Mai Tuấn Lắp Đặt 5', role: UserRole.ON_SITE_INSTALLER },
   ]
 
   for (const user of seedUsers) {
