@@ -144,6 +144,13 @@ describe('splitProductionMinutes', () => {
   it('quá nhiều bộ: mỗi bộ tối thiểu 15 phút', () => {
     expect(splitProductionMinutes(1000, cfg).perDoorMinutes).toBe(15)
   })
+
+  it('có khung giờ thật: chia 40/60 theo phút làm việc thật, không dùng định mức', () => {
+    const r = splitProductionMinutes(1, cfg, 144)
+    expect(r.totalMinutes).toBe(144)
+    expect(r.cutMinutes).toBe(58)
+    expect(r.perDoorMinutes).toBe(86)
+  })
 })
 
 describe('scheduleEarliest (ca 08:00-17:00 giờ VN = 01:00Z-10:00Z)', () => {
