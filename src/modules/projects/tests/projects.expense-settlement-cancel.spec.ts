@@ -4,7 +4,7 @@ import { ExpenseType, ProjectStatus, TaskStatus, UserRole } from '@prisma/client
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
-import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { QcEvidenceFile, QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 import { Decimal } from '@prisma/client/runtime/client'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
@@ -253,7 +253,13 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
         actualGrossProfit: new Decimal(4000000),
       })
 
-      const res = await service.completeHandover('proj-1', 'owner-1', { note: 'Bàn giao tốt' })
+      const mockFile = {
+        buffer: Buffer.from('fake'),
+        originalname: 'receipt.png',
+        mimetype: 'image/png',
+        size: 1024,
+      } as unknown as QcEvidenceFile
+      const res = await service.completeHandover('proj-1', 'owner-1', { note: 'Bàn giao tốt' }, mockFile)
 
       expect(res.project.status).toBe(ProjectStatus.HANDED_OVER)
       expect(tx.project.update).toHaveBeenCalledWith(
