@@ -34,7 +34,12 @@ import {
 } from '../system-config/auto-assignment-config.defaults'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { assertScheduleChain, fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
-import { ACTIVE_TASK_STATUSES, DOOR_TASK_TYPES, startOfVnDay } from '../door-assignments/door-task.constants'
+import {
+  ACTIVE_TASK_STATUSES,
+  DOOR_TASK_TYPES,
+  NO_APPOINTMENT_TASK_TYPES,
+  startOfVnDay,
+} from '../door-assignments/door-task.constants'
 import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
 import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -54,7 +59,6 @@ const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
 const MAX_DURATION_MINUTES = 43_200
 
-/** Chỉ đổi được lịch khi xưởng đang làm hoặc đã xong, chưa ra công trình */
 /** Chỉ đổi được lịch khi xưởng đang làm hoặc đã xong, chưa ra công trình (dùng cho scanTentativeReminders, GIỮ NGUYÊN) */
 const SCHEDULE_EDITABLE: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP]
 /** Riêng updateInstallSchedule: cho dời lịch cả khi đã INSTALLING (thi công dở dang chờ dời lịch) */
@@ -510,6 +514,7 @@ export class InstallationAssignmentService {
     const busy = await tx.task.findMany({
       where: {
         assignedToId: { in: workerIds },
+        taskType: { notIn: NO_APPOINTMENT_TASK_TYPES },
         status: { in: ACTIVE_TASK_STATUSES },
         dueAt: { not: null },
         id: { notIn: movingIds },
@@ -867,7 +872,7 @@ export class InstallationAssignmentService {
 
   /**
    * Thợ thi công kèm điểm bận, các khung giờ đang giữ và cờ "đã lắp khung dự án này".
-   * [MỚI] Việc lắp khung CHƯA BẮT ĐẦU của dự án khác không tính là bận (có thể nhường), được trả riêng ở `yieldable`.
+   * Việc sản xuất không có lịch hẹn khách nên không tính là việc bận.
    */
   private async loadInstallers(projectId: string, day: Date) {
     const yieldable = new Map<string, YieldTask[]>()
@@ -905,28 +910,24 @@ export class InstallationAssignmentService {
     const dayStart = startOfVnDay(day)
     const dayEnd = new Date(dayStart.getTime() + DAY_MS)
     type TaskRow = (typeof tasks)[number]
-    const isYieldable = (t: TaskRow) =>
-      t.taskType === TaskType.FRAME_ASSEMBLY &&
-      t.status === TaskStatus.TODO &&
-      t.startedAt === null &&
-      t.projectId !== projectId &&
-      t.dueAt !== null
 
     const workers = users.map((u): InstallWorker => {
       const mine = tasks.filter((t) => t.assignedToId === u.id)
-      const hard = mine.filter((t) => !isYieldable(t))
+      const hard = mine.filter((t) => !NO_APPOINTMENT_TASK_TYPES.includes(t.taskType))
       const slot = (t: TaskRow) => (t.dueAt ? [{ start: taskStart(t), end: t.dueAt }] : [])
       yieldable.set(
         u.id,
-        mine.filter(isYieldable).map((t) => ({
-          id: t.id,
-          projectId: t.projectId,
-          projectCode: t.project.code,
-          doorCode: t.door?.code ?? null,
-          workerId: u.id,
-          start: taskStart(t),
-          end: t.dueAt as Date,
-        })),
+        mine
+          .filter(() => false)
+          .map((t) => ({
+            id: t.id,
+            projectId: t.projectId,
+            projectCode: t.project.code,
+            doorCode: t.door?.code ?? null,
+            workerId: u.id,
+            start: taskStart(t),
+            end: t.dueAt as Date,
+          })),
       )
       return {
         id: u.id,

@@ -486,7 +486,7 @@ export class DoorAssignmentsService {
             where: {
               assignedToId: { in: installerIds },
               doorId: { not: null },
-              taskType: { in: DOOR_TASK_TYPES },
+              taskType: { in: [TaskType.ON_SITE_INSTALLATION, TaskType.HANDOVER_CLEANING] },
               status: { in: ACTIVE_TASK_STATUSES },
               dueAt: { not: null },
               ...(excludeIds.length > 0 && { id: { notIn: excludeIds } }),
@@ -499,8 +499,8 @@ export class DoorAssignmentsService {
           for (const p of plans) {
             for (const b of busy) {
               if (b.assignedToId !== p.installerId || !b.dueAt) continue
-              // Lắp khung không xung đột với việc lắp khung khác (dự án này hay dự án khác)
-              if (kind === 'FRAME' && b.taskType === TaskType.FRAME_ASSEMBLY) continue
+              // Lắp khung là việc xưởng, không có lịch hẹn: không xét trùng giờ với việc nào
+              if (kind === 'FRAME') continue
               const bStart = taskStart(b)
               if (rangesOverlap(p.start, p.end, bStart, b.dueAt)) {
                 conflicts.push(

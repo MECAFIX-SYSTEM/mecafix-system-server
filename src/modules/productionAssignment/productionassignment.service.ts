@@ -11,20 +11,18 @@
  *        - Monitor gọi mỗi 10 phút
  *        - Luồng thi công gọi khi chủ xưởng nhập giờ thi công HÔM NAY, hoặc khi nhường thợ cho lịch hẹn khách
  *
- * KHÔNG CHIA CHẶNG: thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
- * Các bộ cửa của thợ lắp khung chia đều nối tiếp trong khung đó.
+ * KHÔNG CHIA CHẶNG: thợ cắt và thợ lắp khung cùng nhận khung [from, deadline].
  * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo.
  *
- * NGUYÊN TẮC: sản xuất KHÔNG có lịch hẹn với khách, nên luôn nhường thợ cho việc có lịch hẹn (đo, thi công).
- * Thợ nào đang có việc trùng giờ thì bỏ qua, thợ nào rảnh thì tự điền vào.
+ * NGUYÊN TẮC: sản xuất KHÔNG có lịch hẹn với khách, chia việc theo người đang ít việc nhất (load).
  *
  * Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công).
  */
 import { BadRequestException, Inject, Injectable, NotFoundException, Optional, forwardRef } from '@nestjs/common'
-import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
+import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { assertScheduleChain, fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
-import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
+import { assertScheduleChain, fmtVn } from '../door-assignments/door-assignment-schedule.util'
+import { ACTIVE_TASK_STATUSES } from '../door-assignments/door-task.constants'
 import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
 import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -34,15 +32,14 @@ import { ProjectsService } from '../projects/projects.service'
 import {
   WorkerCandidate,
   isStaleUnstartedTask,
-  scheduleEarliest,
-  splitProductionMinutes,
+  pickLeastBusy,
+  planFrameAssignmentsFlat,
 } from './production-assignment.planner'
-import { WorkHours, addWorkingMinutes, snapToWork, workingSecondsBetween } from './working-time.util'
+import { WorkHours, snapToWork } from './working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
 
 const MINUTE_MS = 60_000
-const DAY_MS = 86_400_000
 const MAX_DURATION_MINUTES = 43_200 // trần của AssignmentDurationDto
 
 export interface StepResult {
@@ -186,7 +183,6 @@ export class ProductionAssignmentService {
       )
     }
 
-    // Khung giờ làm việc: mọi mốc bắt đầu / kết thúc đều tính theo giờ làm
     const cfg = await this.configService.get()
     const wh: WorkHours = { workDayStart: cfg.workDayStart, workDayEnd: cfg.workDayEnd }
     const from = snapToWork(now, wh)
@@ -197,82 +193,51 @@ export class ProductionAssignmentService {
       )
     }
     const windowText = `${fmtVn(from)} - ${fmtVn(deadline)}`
-    // Quỹ giờ sản xuất thật = phút làm việc giữa lúc bắt đầu và hạn chót hiệu lực
-    const availableMinutes = Math.floor(workingSecondsBetween(from, deadline, wh) / 60)
-    const { cutMinutes, perDoorMinutes } = splitProductionMinutes(project.doors.length, cfg, availableMinutes)
-    // assign() nhận durationMinutes theo đồng hồ thường: truyền (end - start) để dueAt = end
+    // Sản xuất không chia giờ từng khâu: mọi task cùng khung [from, deadline]
     const rawMinutes = (s: Date, e: Date) =>
-      Math.min(MAX_DURATION_MINUTES, Math.max(1, Math.round((e.getTime() - s.getTime()) / MINUTE_MS)))
-    const earliestOf = (list: (Date | null)[]) => {
-      const ms = list.filter((d): d is Date => !!d).map((d) => d.getTime())
-      return ms.length > 0 ? new Date(Math.min(...ms)) : null
-    }
+      Math.min(MAX_DURATION_MINUTES, Math.max(1, Math.floor((e.getTime() - s.getTime()) / MINUTE_MS)))
     const steps: StepResult[] = []
-    // Lắp khung chỉ bắt đầu SAU KHI cắt xong
-    let frameFrom = from
 
-    // ---------------- Thợ cắt ----------------
+    // ---------------- Thợ cắt: chọn người ít việc nhất, không xét trùng giờ ----------------
     const cutTask = await this.prisma.task.findFirst({
       where: { projectId, taskType: TaskType.CUT_ALUMINUM },
       orderBy: { assignedAt: 'desc' },
-      select: { id: true, status: true, dueAt: true },
+      select: { id: true },
     })
     if (cutTask) {
       steps.push({ step: 'CUTTER', status: 'SKIPPED', message: 'Dự án đã có thợ cắt, giữ nguyên.' })
-      if (cutTask.status !== TaskStatus.DONE && cutTask.dueAt && cutTask.dueAt.getTime() > frameFrom.getTime()) {
-        frameFrom = snapToWork(cutTask.dueAt, wh)
-      }
     } else {
-      const fabricators = await this.loadCandidates(UserRole.WORKSHOP_FABRICATOR, { dayOf: from })
-      const cutPlan = scheduleEarliest(
-        fabricators,
-        [{ id: projectId, code: 'cắt nhôm', minutes: cutMinutes }],
-        from,
-        deadline,
-        wh,
-      )
-      const slot = cutPlan.assignments[0]
-      if (!slot) {
-        const suggestedAt = earliestOf(cutPlan.unassigned.map((u) => u.suggestedAt))
+      const fabricators = await this.loadCandidates(UserRole.WORKSHOP_FABRICATOR)
+      const picked = pickLeastBusy(fabricators, from, deadline)
+      if (!picked) {
         steps.push({
           step: 'CUTTER',
           status: 'UNASSIGNED',
-          message:
-            fabricators.length === 0
-              ? 'Chưa có tài khoản thợ cắt nào đang hoạt động.'
-              : `Không đủ quỹ giờ: cần ${cutMinutes} phút làm việc nhưng ${windowText} chỉ có ${availableMinutes} phút` +
-                (suggestedAt ? ` (thợ rảnh từ ${fmtVn(suggestedAt)}).` : '.') +
-                ' Hãy dời ngày bàn giao hoặc giao tay.',
-          suggestedAt: suggestedAt?.toISOString() ?? null,
+          message: 'Chưa có tài khoản thợ cắt nào đang hoạt động.',
         })
-        if (suggestedAt) frameFrom = addWorkingMinutes(suggestedAt, cutMinutes, wh)
+      } else if (dryRun) {
+        steps.push({
+          step: 'CUTTER',
+          status: 'PLANNED',
+          message: `Sẽ giao thợ cắt ${picked.fullName} (hạn ${fmtVn(deadline)}).`,
+          detail: { fabricatorId: picked.id },
+        })
       } else {
-        frameFrom = slot.end
-        const slotText = `${fmtVn(slot.start)} - ${fmtVn(slot.end)}`
-        if (dryRun) {
+        try {
+          const dto = {
+            fabricatorId: picked.id,
+            durationMinutes: rawMinutes(from, deadline),
+            plannedStartAt: from.toISOString(),
+          } as AssignFabricatorDto
+          await this.projectsService.assignFabricator(projectId, dto, ownerId)
           steps.push({
             step: 'CUTTER',
-            status: 'PLANNED',
-            message: `Sẽ giao thợ cắt ${slot.workerName} (${slotText}).`,
-            detail: { fabricatorId: slot.workerId, start: slot.start.toISOString(), end: slot.end.toISOString() },
+            status: 'ASSIGNED',
+            message: `Đã giao thợ cắt ${picked.fullName} (hạn ${fmtVn(deadline)}).`,
+            detail: { fabricatorId: picked.id },
           })
-        } else {
-          try {
-            const dto = {
-              fabricatorId: slot.workerId,
-              durationMinutes: rawMinutes(slot.start, slot.end),
-              plannedStartAt: slot.start.toISOString(),
-            } as AssignFabricatorDto
-            await this.projectsService.assignFabricator(projectId, dto, ownerId)
-            steps.push({
-              step: 'CUTTER',
-              status: 'ASSIGNED',
-              message: `Đã giao thợ cắt ${slot.workerName} (${slotText}).`,
-              detail: { fabricatorId: slot.workerId },
-            })
-          } catch (error) {
-            steps.push({ step: 'CUTTER', status: 'UNASSIGNED', message: this.errorText(error) })
-          }
+        } catch (error) {
+          steps.push({ step: 'CUTTER', status: 'UNASSIGNED', message: this.errorText(error) })
         }
       }
     }
@@ -280,25 +245,25 @@ export class ProductionAssignmentService {
     // ---------------- QC ----------------
     steps.push(await this.assignQc(project, dryRun))
 
-    // ---------------- Thợ lắp khung (sau khi cắt, nối tiếp, không chồng giờ) ----------------
+    // ---------------- Thợ lắp khung: mọi bộ cùng khung [from, deadline], chia theo người ít việc nhất ----------------
     const existingFrameTasks = await this.prisma.task.findMany({
       where: { projectId, taskType: TaskType.FRAME_ASSEMBLY, doorId: { not: null } },
       select: { doorId: true, status: true, startedAt: true, dueAt: true },
     })
-    // Việc lắp khung CHƯA BẮT ĐẦU của các ngày trước: coi như chưa giao, xếp lại cho thợ rảnh.
     const hasTask = new Set(existingFrameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasTask.has(d.id))
 
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'FRAME', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ lắp khung.' })
     } else {
-      const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER, { dayOf: frameFrom })
-      const jobs = doorsToAssign.map((d) => ({ id: d.id, code: d.code, minutes: perDoorMinutes }))
-      const result = scheduleEarliest(installers, jobs, frameFrom, deadline, wh)
-      const unassignedCodes = result.unassigned.map((u) => u.jobCode)
-      const suggestedAt = earliestOf(result.unassigned.map((u) => u.suggestedAt))
-      const suggestText = suggestedAt ? ` Sớm nhất lúc ${fmtVn(suggestedAt)}.` : ''
-      const mode = new Set(result.assignments.map((a) => a.workerId)).size > 1 ? 'SPLIT' : 'SINGLE'
+      const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
+      const result = planFrameAssignmentsFlat(
+        installers,
+        doorsToAssign.map((d) => ({ id: d.id, code: d.code })),
+        from,
+        deadline,
+      )
+      const unassignedCodes = result.unassigned.map((u) => u.doorCode)
 
       if (result.assignments.length === 0) {
         steps.push({
@@ -307,22 +272,17 @@ export class ProductionAssignmentService {
           message:
             installers.length === 0
               ? 'Chưa có tài khoản thợ lắp nào đang hoạt động.'
-              : `Không đủ quỹ giờ để lắp khung các bộ ${unassignedCodes.join(', ')} trước hạn chót ${fmtVn(deadline)}` +
-                (suggestedAt ? ` (sớm nhất ${fmtVn(suggestedAt)}).` : '.') +
-                ' Hãy dời ngày bàn giao hoặc giao tay.',
-          suggestedAt: suggestedAt?.toISOString() ?? null,
+              : `Không xếp được thợ lắp khung cho các bộ ${unassignedCodes.join(', ')} trong khung ${windowText}.`,
         })
       } else if (dryRun) {
         steps.push({
           step: 'FRAME',
           status: 'PLANNED',
-          message: this.frameMessage(mode, result.assignments, unassignedCodes, true) + suggestText,
-          suggestedAt: suggestedAt?.toISOString() ?? null,
+          message: this.frameMessage(result.mode, result.assignments, unassignedCodes, true),
           detail: {
-            mode,
-            perDoorMinutes,
+            mode: result.mode,
             assignments: result.assignments.map((a) => ({
-              doorCode: a.jobCode,
+              doorCode: a.doorCode,
               workerName: a.workerName,
               start: a.start.toISOString(),
               end: a.end.toISOString(),
@@ -333,7 +293,7 @@ export class ProductionAssignmentService {
         try {
           const dto = {
             assignments: result.assignments.map((a) => ({
-              doorId: a.jobId,
+              doorId: a.doorId,
               installerId: a.workerId,
               durationMinutes: rawMinutes(a.start, a.end),
               plannedStartAt: a.start.toISOString(),
@@ -343,9 +303,8 @@ export class ProductionAssignmentService {
           steps.push({
             step: 'FRAME',
             status: unassignedCodes.length > 0 ? 'UNASSIGNED' : 'ASSIGNED',
-            message: this.frameMessage(mode, result.assignments, unassignedCodes, false) + suggestText,
-            suggestedAt: suggestedAt?.toISOString() ?? null,
-            detail: { mode, unassignedDoors: unassignedCodes, perDoorMinutes },
+            message: this.frameMessage(result.mode, result.assignments, unassignedCodes, false),
+            detail: { mode: result.mode, unassignedDoors: unassignedCodes },
           })
         } catch (error) {
           steps.push({ step: 'FRAME', status: 'UNASSIGNED', message: this.errorText(error) })
@@ -362,8 +321,6 @@ export class ProductionAssignmentService {
         end: deadline.toISOString(),
         manufacturingDeadline: factoryDeadline.toISOString(),
         effectiveDeadline: deadline.toISOString(),
-        cutMinutes,
-        perDoorMinutes,
       },
       steps,
     }
@@ -505,10 +462,9 @@ export class ProductionAssignmentService {
   // ===========================================================================
 
   /**
-   * Thợ theo role kèm điểm bận và các khung giờ đang giữ (mọi dự án, mọi loại việc).
-   * load = số việc có khung giờ giao với NGÀY `dayOf` (mặc định hôm nay), không còn trọng số x2.
+   * Thợ theo role. Sản xuất KHÔNG xét trùng giờ (busy rỗng), chỉ xét số việc đang mở (load).
    */
-  private async loadCandidates(role: UserRole, opts: { dayOf?: Date } = {}): Promise<WorkerCandidate[]> {
+  private async loadCandidates(role: UserRole): Promise<WorkerCandidate[]> {
     const users = await this.prisma.user.findMany({
       where: { role, isActive: true },
       select: { id: true, fullName: true },
@@ -518,20 +474,16 @@ export class ProductionAssignmentService {
 
     const tasks = await this.prisma.task.findMany({
       where: { assignedToId: { in: users.map((u) => u.id) }, status: { in: ACTIVE_TASK_STATUSES } },
-      select: { assignedToId: true, taskType: true, plannedStartAt: true, assignedAt: true, dueAt: true },
+      select: { assignedToId: true },
     })
-    const dayStart = startOfVnDay(opts.dayOf ?? new Date())
-    const dayEnd = new Date(dayStart.getTime() + DAY_MS)
-    return users.map((u) => {
-      const mine = tasks.filter((t) => t.assignedToId === u.id)
-      return {
-        id: u.id,
-        fullName: u.fullName,
-        load: mine.filter((t) => !!t.dueAt && rangesOverlap(dayStart, dayEnd, taskStart(t), t.dueAt)).length,
-        busy: mine.flatMap((t) => (t.dueAt ? [{ start: taskStart(t), end: t.dueAt }] : [])),
-      }
-    })
+    return users.map((u) => ({
+      id: u.id,
+      fullName: u.fullName,
+      load: tasks.filter((t) => t.assignedToId === u.id).length,
+      busy: [],
+    }))
   }
+
   private frameMessage(
     mode: 'SINGLE' | 'SPLIT',
     assignments: { workerName: string }[],
