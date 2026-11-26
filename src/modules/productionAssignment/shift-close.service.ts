@@ -1,8 +1,11 @@
 /**
 - shift-close.service.ts - CHỐT CA CUỐI NGÀY (Bước 7)
  *
--  - Xưởng (CUT_ALUMINUM, FRAME_ASSEMBLY): việc IN_PROGRESS / REWORK / TODO có plannedStartAt <= now
--    được dời sang giờ vào ca NGÀY MAI, nối tiếp theo từng thợ. Chạy lại không chọn trùng (plannedStartAt > now).
+-  - Xưởng (CUT_ALUMINUM, FRAME_ASSEMBLY): việc IN_PROGRESS / REWORK / TODO được dời sang giờ vào ca NGÀY MAI,
+-    nối tiếp theo từng thợ.
+-      + TODO / REWORK: chỉ xét khi plannedStartAt <= now.
+-      + IN_PROGRESS  : luôn xét (kể cả thợ bấm làm sớm khi plannedStartAt còn ở ngày mai), lọc theo startedAt <= now.
+-    Chạy lại không chọn trùng (plannedStartAt > now sau khi dời).
 -  - Thi công (ON_SITE_INSTALLATION): dự án INSTALLING, task IN_PROGRESS / REWORK -> TODO, startedAt = null,
 -    cộng dồn giờ làm đã làm, báo chủ xưởng (cảnh báo đỏ) để chọn ngày thi công mới.
 -  - Đo (SURVEY): ca đo hôm nay còn dở thì nhắc chủ xưởng, không khóa nút nộp.
@@ -92,11 +95,16 @@ export class ShiftCloseService {
   // ---------------------------------------------------------------------------
   private async closeWorkshop(now: Date, wh: WorkHours) {
     const tasks = await this.prisma.task.findMany({
+      // [SỬA] Trước đây: status in [IN_PROGRESS, REWORK, TODO] và plannedStartAt <= now cho cả 3.
+      // Giờ: IN_PROGRESS luôn xét (thợ bấm làm sớm thì plannedStartAt còn ở ngày mai vẫn bị bắt).
       where: {
         taskType: { in: WORKSHOP_TYPES },
-        status: { in: [TaskStatus.IN_PROGRESS, TaskStatus.REWORK, TaskStatus.TODO] },
-        plannedStartAt: { not: null, lte: now },
         dueAt: { not: null },
+        plannedStartAt: { not: null },
+        OR: [
+          { status: { in: [TaskStatus.TODO, TaskStatus.REWORK] }, plannedStartAt: { lte: now } },
+          { status: TaskStatus.IN_PROGRESS, startedAt: { not: null, lte: now } },
+        ],
       },
       include: { project: { select: { id: true, code: true } }, door: { select: { code: true } } },
       orderBy: { plannedStartAt: 'asc' },
