@@ -8,6 +8,8 @@ export interface AutoAssignmentConfigValues {
   mediumOrderMinHours: number
   largeOrderMinHours: number
   surveySlotLockMinutes: number
+  /** Thời gian khóa 1 ca thi công (phút): 2 dự án hẹn thi công cách nhau ít hơn số này thì cảnh báo trùng ca */
+  installSlotLockMinutes: number
   minQcOnWorkshop: number
   nearDeadlinePercent: number
   workDayStart: string
@@ -27,6 +29,7 @@ export const DEFAULT_AUTO_ASSIGNMENT_CONFIG: AutoAssignmentConfigValues = {
   mediumOrderMinHours: 96, // 4 ngày
   largeOrderMinHours: 144, // 6 ngày
   surveySlotLockMinutes: 180, // 3 tiếng
+  installSlotLockMinutes: 240, // 4 tiếng
   minQcOnWorkshop: 1,
   nearDeadlinePercent: 25,
   workDayStart: '08:00',

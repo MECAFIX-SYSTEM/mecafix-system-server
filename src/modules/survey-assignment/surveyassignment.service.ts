@@ -13,15 +13,10 @@ import { Prisma, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/c
 import { PrismaService } from '../../database/prisma.service'
 // [SỬA] thêm startOfVnDay
 import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
-import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
+import { assertWithinWorkHours, fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import { NotificationsService } from '../notifications/notifications.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
-import {
-  checkWorkingHours,
-  isSurveyConflict,
-  qcAvailableForSurvey,
-  requiredWorkshopQc,
-} from '../system-config/auto-assignment.calculator'
+import { isSurveyConflict, qcAvailableForSurvey, requiredWorkshopQc } from '../system-config/auto-assignment.calculator'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { PreviewSurveySlotDto } from './dto/preview-survey-slot.dto'
 
@@ -56,8 +51,8 @@ interface Interval {
 const slotOverlaps = (t: number, lockMs: number, iv: Interval) => t < iv.end && iv.start < t + lockMs
 
 /**
- * Tìm thợ rảnh tại giờ requestedAt, dựa trên KHOẢNG giữ lịch.
- * Nếu tất cả đều kín: gợi ý mốc trống gần nhất (lặp tới khi thật sự có thợ rảnh).
+- Tìm thợ rảnh tại giờ requestedAt, dựa trên KHOẢNG giữ lịch.
+- Nếu tất cả đều kín: gợi ý mốc trống gần nhất (lặp tới khi thật sự có thợ rảnh).
  */
 function findFreeSurveyors(requestedAt: Date, intervals: Map<string, Interval[]>, lockMs: number) {
   const freeAt = (t: number) =>
@@ -137,8 +132,8 @@ export class SurveyAssignmentService {
   }
 
   /**
-   * [MỚI] Dùng cho ProjectsService.assignSurveyor khi chủ xưởng ĐỔI TAY QC đi đo:
-   * QC được chọn không được có ca đo khác trùng giờ.
+- [MỚI] Dùng cho ProjectsService.assignSurveyor khi chủ xưởng ĐỔI TAY QC đi đo:
+- QC được chọn không được có ca đo khác trùng giờ.
    */
   async assertQcFreeForSurvey(qcId: string, surveyAt: Date, excludeProjectId?: string) {
     const cfg = await this.config.get()
@@ -165,9 +160,9 @@ export class SurveyAssignmentService {
     return []
   }
   /**
-   * Với mỗi dự án, lấy lockMinutes của lần TỰ ĐỘNG phân công gần nhất (từ audit log).
-   * Dùng để nhận ra task khảo sát do hệ thống tự xếp (dueAt = giờ đo + lock cũ),
-   * từ đó tính lại khoảng khóa theo cấu hình HIỆN TẠI thay vì dueAt cũ trong DB.
+- Với mỗi dự án, lấy lockMinutes của lần TỰ ĐỘNG phân công gần nhất (từ audit log).
+- Dùng để nhận ra task khảo sát do hệ thống tự xếp (dueAt = giờ đo + lock cũ),
+- từ đó tính lại khoảng khóa theo cấu hình HIỆN TẠI thay vì dueAt cũ trong DB.
    */
   private async getAutoLockMinutesByProject(db: Db, projectIds: string[]) {
     const result = new Map<string, number>()
@@ -216,8 +211,8 @@ export class SurveyAssignmentService {
         )
       }
     }
-    const workingHours = checkWorkingHours(surveyAt, cfg)
-    if (workingHours.warning) warnings.push(workingHours.warning)
+    // Chặn cứng: thợ không đo ngoài giờ hành chính
+    assertWithinWorkHours(surveyAt, cfg, 'Giờ hẹn đo')
 
     // ---- Thợ đo ----
     const surveyors = await db.user.findMany({
@@ -385,10 +380,10 @@ export class SurveyAssignmentService {
   // [MỚI] LỊCH HẸN ĐO: chủ xưởng / thợ đo / QC cùng xem (kể cả lịch tương lai chưa tới ngày)
   // ---------------------------------------------------------------------------
   /**
-   * - SURVEYOR: ca đo giao cho mình
-   * - QC_INSPECTOR: ca đo mình đi cùng (surveyQcId)
-   * - SHOP_OWNER: tất cả (kèm cờ surveyorConflict)
-   * Task của thợ đo chỉ hiện ở my-assigned từ 00:00 (giờ VN) của ngày hẹn; API này cho xem trước.
+- - SURVEYOR: ca đo giao cho mình
+- - QC_INSPECTOR: ca đo mình đi cùng (surveyQcId)
+- - SHOP_OWNER: tất cả (kèm cờ surveyorConflict)
+- Task của thợ đo chỉ hiện ở my-assigned từ 00:00 (giờ VN) của ngày hẹn; API này cho xem trước.
    */
   async myAppointments(user: { id: string; role: UserRole }, now = new Date()) {
     const cfg = await this.config.get()
