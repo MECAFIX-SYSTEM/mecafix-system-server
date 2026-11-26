@@ -130,9 +130,15 @@ export class DoorAssignmentsService {
     })
   }
 
+  /** Dùng ngoài service (VD sau khi gỡ task lắp khung) */
+  async syncInstallers(projectId: string) {
+    await this.prisma.$transaction((tx) => this.syncProjectInstallers(tx, projectId))
+  }
+
   // ---------------------------------------------------------------------------
   // MỐC THỜI GIAN CỦA DỰ ÁN (ngày tạo, ngày hẹn đo, ngày hẹn thi công, ngày bàn giao)
   // ---------------------------------------------------------------------------
+
   private scheduleView(p: ProjectSchedule & { id: string; code: string; status: ProjectStatus }) {
     const win = (kind: AssignKind) => {
       const w = getKindWindow(kind, p)

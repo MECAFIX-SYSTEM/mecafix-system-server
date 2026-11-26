@@ -119,4 +119,8 @@ describe('QC, cảnh báo, giờ hành chính', () => {
     expect(checkWorkingHours(at('2026-12-01T01:00:00Z'), cfg).outsideWorkingHours).toBe(false) // 08:00 VN
     expect(checkWorkingHours(at('2026-12-01T12:00:00Z'), cfg).outsideWorkingHours).toBe(true) // 19:00 VN
   })
+  it('đúng giờ hết ca 17:30 VN (10:30Z) là ngoài giờ', () => {
+    expect(checkWorkingHours(at('2026-12-01T10:30:00Z'), cfg).outsideWorkingHours).toBe(true)
+    expect(checkWorkingHours(at('2026-12-01T10:29:00Z'), cfg).outsideWorkingHours).toBe(false)
+  })
 })

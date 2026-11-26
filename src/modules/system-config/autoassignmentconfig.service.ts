@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common'
 import { ModuleRef } from '@nestjs/core'
 import { PrismaService } from '../../database/prisma.service'
+import { hhmmToMinutes } from '../productionAssignment/working-time.util'
 import {
   AUTO_ASSIGNMENT_CONFIG_ID,
   AUTO_ASSIGNMENT_CONFIG_KEYS,
@@ -9,13 +10,8 @@ import {
 } from './auto-assignment-config.defaults'
 import { UpdateAutoAssignmentConfigDto } from './dto/update-auto-assignment-config.dto'
 
-const toMinutes = (hhmm: string) => {
-  const [h, m] = hhmm.split(':').map(Number)
-  return h * 60 + m
-}
-
-/** Đổi các thông số này thì phải chạy lại phân công sản xuất cho dự án còn thiếu */
-const HOURS_KEYS: (keyof AutoAssignmentConfigValues)[] = ['workDayStart', 'workDayEnd']
+/** Đổi các thông số này thì phải dời việc chưa bắt đầu và chạy lại phân công cho dự án còn thiếu */
+const HOURS_KEYS: (keyof AutoAssignmentConfigValues)[] = ['workDayStart', 'workDayEnd', 'shiftEndWarningMinutes']
 
 @Injectable()
 export class AutoAssignmentConfigService {
@@ -94,23 +90,27 @@ export class AutoAssignmentConfigService {
     if (!(c.smallOrderMinHours <= c.mediumOrderMinHours && c.mediumOrderMinHours <= c.largeOrderMinHours)) {
       errors.push('Số giờ tối thiểu phải tăng dần: đơn nhỏ <= đơn vừa <= đơn lớn.')
     }
-    if (toMinutes(c.workDayStart) >= toMinutes(c.workDayEnd)) {
+    const shiftMinutes = hhmmToMinutes(c.workDayEnd) - hhmmToMinutes(c.workDayStart)
+    if (shiftMinutes <= 0) {
       errors.push('Giờ bắt đầu ca phải sớm hơn giờ kết thúc ca.')
+    } else if (c.shiftEndWarningMinutes >= shiftMinutes) {
+      errors.push('Ngưỡng cảnh báo trước hết ca phải nhỏ hơn độ dài một ca làm việc.')
     }
     if (errors.length > 0) throw new BadRequestException(errors)
   }
 
   /**
-   * Chạy lại phân công sản xuất cho các dự án còn thiếu thợ (thợ cắt / QC / thợ lắp khung).
-   * Dùng sau khi đổi giờ hành chính hoặc khôi phục mặc định. Lỗi không làm hỏng việc lưu cấu hình.
+   * Đổi giờ hành chính: (1) dời việc xưởng chưa bắt đầu đang hẹn sang ca sau lên khung giờ mới,
+   * (2) giao bù cho dự án còn thiếu thợ. Lỗi không làm hỏng việc lưu cấu hình.
    */
   private async reopenProduction() {
     try {
       // import động: tránh vòng import file với productionassignment.service
       const { ProductionAssignmentService } = await import('../productionAssignment/productionassignment.service')
       const production = this.moduleRef.get(ProductionAssignmentService, { strict: false })
+      const released = await production.replanUnstarted()
       const result = await production.topUpAll()
-      return { triggered: true as const, ...result }
+      return { triggered: true as const, released, ...result }
     } catch (error) {
       this.logger.error(
         'Không chạy lại được phân công sản xuất sau khi đổi cấu hình',
@@ -150,7 +150,6 @@ export class AutoAssignmentConfigService {
       })
     })
 
-    // Đổi giờ hành chính: dự án nào đang thiếu thợ (do chốt lúc ngoài giờ / cấu hình cũ) thì giao bù ngay
     const hoursChanged = changes.some((c) => HOURS_KEYS.includes(c.field))
     const reopen = hoursChanged ? await this.reopenProduction() : null
 
@@ -160,7 +159,7 @@ export class AutoAssignmentConfigService {
         'Thời gian khóa ca đo mới cũng được áp dụng ngay khi kiểm tra trùng lịch, kể cả với các ca đo tự động chưa bắt đầu; ' +
         'ca đã bắt đầu và ca giao tay có thời hạn riêng giữ nguyên.' +
         (hoursChanged
-          ? ' Giờ hành chính thay đổi nên hệ thống đã chạy lại phân công cho các dự án sản xuất còn thiếu thợ.'
+          ? ' Giờ hành chính thay đổi nên hệ thống đã dời việc chưa bắt đầu và chạy lại phân công cho các dự án sản xuất còn thiếu thợ.'
           : ''),
       reopenProduction: reopen,
       ...(await this.view()),

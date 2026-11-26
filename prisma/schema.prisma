@@ -640,8 +640,10 @@ model AutoAssignmentConfig {
   nearDeadlinePercent   Int @default(25)
 
   // 4. Khung giờ hành chính (HH:mm)
-  workDayStart String @default("08:00")
-  workDayEnd   String @default("17:30")
+  workDayStart           String @default("08:00")
+  workDayEnd             String @default("17:30")
+  // Chốt sản xuất trong N phút trước giờ hết ca thì báo chủ xưởng (0 = tắt)
+  shiftEndWarningMinutes Int    @default(60)
 
   updatedAt   DateTime @updatedAt
   updatedById String?
