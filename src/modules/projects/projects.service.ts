@@ -4275,9 +4275,6 @@ export class ProjectsService {
         id: true,
         code: true,
         status: true,
-        totalQuoted: true,
-        materialCost: true,
-        laborCost: true,
         assignedInstallers: { select: { id: true, fullName: true, phone: true } },
       },
     })
@@ -4322,37 +4319,17 @@ export class ProjectsService {
       )
     }
 
-    if (!file) {
-      throw new BadRequestException('Bắt buộc đính kèm ảnh chứng từ khách chuyển khoản thanh toán cuối (field file).')
+    let finalPaymentEvidenceKey: string | null = null
+    if (file) {
+      const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.FINAL_HANDOVER, file, shopOwnerId)
+      finalPaymentEvidenceKey = uploaded.key
     }
-    const uploaded = await this.evidenceStorage.upload(id, QcEvidenceCategory.FINAL_HANDOVER, file, shopOwnerId)
-    const finalPaymentEvidenceKey: string = uploaded.key
-
-    const expenses = await this.prisma.projectExpense.findMany({
-      where: { projectId: id },
-      select: { amount: true, payer: true },
-    })
-    let clientExtra = 0
-    let workshopExp = 0
-    for (const e of expenses) {
-      if (e.payer === 'CLIENT') clientExtra += Number(e.amount)
-      else workshopExp += Number(e.amount)
-    }
-
-    const totalRevenue = Number(project.totalQuoted) + clientExtra
-    const materialCost = Number(project.materialCost)
-    const laborCost = Number(project.laborCost)
-    const actualGrossProfit = totalRevenue - (materialCost + laborCost + workshopExp)
 
     const updatedProject = await this.prisma.$transaction(async (tx) => {
       const proj = await tx.project.update({
         where: { id },
         data: {
           status: ProjectStatus.HANDED_OVER,
-          depositPaid: new Decimal(totalRevenue),
-          customerConfirmationPendingDepositPaid: null,
-          siteExpenses: new Decimal(workshopExp),
-          actualGrossProfit: new Decimal(actualGrossProfit),
           ...(finalPaymentEvidenceKey && {
             finalPaymentEvidenceKey,
             finalPaymentReceivedAt: new Date(),
@@ -4371,11 +4348,6 @@ export class ProjectsService {
             projectCode: project.code,
             note: dto?.note ?? null,
             totalDoors,
-            totalRevenue,
-            actualGrossProfit,
-            finalPaymentEvidenceKey,
-            depositPaid: totalRevenue,
-            remainingAmount: 0,
           },
         },
       })
@@ -4397,9 +4369,6 @@ export class ProjectsService {
         id: updatedProject.id,
         code: updatedProject.code,
         status: updatedProject.status,
-        actualGrossProfit,
-        depositPaid: Number(updatedProject.depositPaid),
-        remainingAmount: 0,
       },
     }
   }
