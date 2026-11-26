@@ -65,6 +65,9 @@ describe('ProjectsService production QC flow', () => {
       update: mockAsync(),
       delete: mockAsync(),
     },
+    autoAssignmentConfig: {
+      findUnique: mockAsync(),
+    },
   }
 
   const prisma = {
@@ -129,6 +132,7 @@ describe('ProjectsService production QC flow', () => {
     tx.task.update.mockResolvedValue({})
     tx.user.findMany.mockResolvedValue([])
     tx.projectExpense.findMany.mockResolvedValue([])
+    tx.autoAssignmentConfig.findUnique.mockResolvedValue(null)
   })
 
   it('completes the cutting task when cutting QC passes', async () => {

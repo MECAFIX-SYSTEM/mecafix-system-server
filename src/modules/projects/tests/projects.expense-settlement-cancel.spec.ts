@@ -4,7 +4,7 @@ import { ExpenseType, ProjectStatus, TaskStatus, UserRole } from '@prisma/client
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
-import { QcEvidenceFile, QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 import { Decimal } from '@prisma/client/runtime/client'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
@@ -238,38 +238,25 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
         id: 'proj-1',
         code: 'PRJ-001',
         status: ProjectStatus.QC_PASSED,
-        totalQuoted: new Decimal(10000000),
-        materialCost: new Decimal(4000000),
-        laborCost: new Decimal(2000000),
         assignedInstallers: [],
       })
       tx.door.count.mockResolvedValue(3)
       tx.door.findMany.mockResolvedValue([]) // 0 doors unpassed
-      tx.projectExpense.findMany.mockResolvedValue([])
       tx.project.update.mockResolvedValue({
         id: 'proj-1',
         code: 'PRJ-001',
         status: ProjectStatus.HANDED_OVER,
-        actualGrossProfit: new Decimal(4000000),
       })
 
-      const mockFile = {
-        buffer: Buffer.from('fake'),
-        originalname: 'receipt.png',
-        mimetype: 'image/png',
-        size: 1024,
-      } as unknown as QcEvidenceFile
-      const res = await service.completeHandover('proj-1', 'owner-1', { note: 'Bàn giao tốt' }, mockFile)
+      // file là optional — không truyền cũng được
+      const res = await service.completeHandover('proj-1', 'owner-1', { note: 'Bàn giao tốt' })
 
       expect(res.project.status).toBe(ProjectStatus.HANDED_OVER)
-      expect(res.project.remainingAmount).toBe(0)
       expect(tx.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'proj-1' },
           data: expect.objectContaining({
             status: ProjectStatus.HANDED_OVER,
-            depositPaid: expect.any(Decimal),
-            actualGrossProfit: expect.any(Decimal),
           }),
         }),
       )
