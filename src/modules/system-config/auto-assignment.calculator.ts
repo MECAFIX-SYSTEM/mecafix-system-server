@@ -151,7 +151,8 @@ const toMinutes = (hhmm: string) => {
 export function checkWorkingHours(at: Date, cfg: AutoAssignmentConfigValues) {
   const vn = new Date(at.getTime() + VN_OFFSET_MS)
   const minutes = vn.getUTCHours() * 60 + vn.getUTCMinutes()
-  const outside = minutes < toMinutes(cfg.workDayStart) || minutes > toMinutes(cfg.workDayEnd)
+  // Đúng giờ hết ca là hết ca (khớp snapToWork / getAssignWindow)
+  const outside = minutes < toMinutes(cfg.workDayStart) || minutes >= toMinutes(cfg.workDayEnd)
   return {
     outsideWorkingHours: outside,
     warning: outside ? `Giờ hẹn nằm ngoài khung hành chính ${cfg.workDayStart} - ${cfg.workDayEnd}.` : null,

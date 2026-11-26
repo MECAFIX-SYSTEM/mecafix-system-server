@@ -13,7 +13,6 @@ import { AutoAssignmentConfigService } from '../system-config/autoassignmentconf
 
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
-const SURVEY_SLOT_MINUTES = 180
 const WORKFORCE_ROLES: UserRole[] = [
   UserRole.SURVEYOR,
   UserRole.WORKSHOP_FABRICATOR,
@@ -155,6 +154,7 @@ export class WorkforceScheduleService {
       throw new BadRequestException(`role chỉ nhận: ${WORKFORCE_ROLES.join(', ')}.`)
     }
     const { from, to } = this.resolveWindow(q)
+    const cfg = await this.configService.get()
     const roles = q.role ? [q.role] : WORKFORCE_ROLES
 
     const users = await this.prisma.user.findMany({
@@ -198,7 +198,7 @@ export class WorkforceScheduleService {
 
           if (p.surveyQcId === u.id && (p.status === ProjectStatus.SURVEYING || p.status === ProjectStatus.QUOTED)) {
             const start = p.surveyScheduledAt
-            const end = start ? new Date(start.getTime() + SURVEY_SLOT_MINUTES * MINUTE_MS) : null
+            const end = start ? new Date(start.getTime() + cfg.surveySlotLockMinutes * MINUTE_MS) : null
             const overlap = !!start && !!end && rangesOverlap(from, to, start, end)
             duties.push({
               duty: 'SURVEY_QC',
@@ -286,6 +286,7 @@ export class WorkforceScheduleService {
         installScheduledAt: true,
         surveyQcId: true,
         productionQcId: true,
+        productionAssignmentReport: true,
         doors: { select: { id: true, code: true, frameQcStatus: true }, orderBy: { code: 'asc' } },
       },
     })
@@ -297,6 +298,7 @@ export class WorkforceScheduleService {
       project: { id: project.id, code: project.code, name: project.name, status: project.status },
       now,
       issues,
+      lastReport: project.productionAssignmentReport,
     }
 
     if (project.status !== ProjectStatus.MANUFACTURING) {

@@ -33,7 +33,8 @@ export class AutoAssignmentConfigController {
     summary: '[CHỦ XƯỞNG] Chỉnh cấu hình phân công tự động',
     description:
       'Chỉ gửi thông số cần đổi. Tỷ lệ Sản xuất/Thi công luôn đủ 100% (gửi 1 bên thì bên kia tự bù). ' +
-      'Không hồi tố: chỉ áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất từ lúc lưu; đơn đang chạy giữ nguyên mốc thời gian và nhân sự.',
+      'Không hồi tố: chỉ áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất từ lúc lưu; đơn đang chạy giữ nguyên mốc thời gian và nhân sự. ' +
+      'Riêng giờ hành chính (workDayStart, workDayEnd) và shiftEndWarningMinutes: đổi xong hệ thống dời việc xưởng chưa bắt đầu và giao bù ngay cho dự án còn thiếu thợ.',
   })
   @ApiBody({
     type: UpdateAutoAssignmentConfigDto,
@@ -43,6 +44,7 @@ export class AutoAssignmentConfigController {
       'Đổi ca đo 2 tiếng, giờ làm 07:30-17:00': {
         value: { surveySlotLockMinutes: 120, workDayStart: '07:30', workDayEnd: '17:00' },
       },
+      'Cảnh báo chốt trước hết ca 90 phút': { value: { shiftEndWarningMinutes: 90 } },
     },
   })
   @ApiResponse({ status: 200, description: 'Đã lưu cấu hình' })
@@ -56,7 +58,7 @@ export class AutoAssignmentConfigController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Khôi phục mặc định',
     description:
-      'Đưa toàn bộ thông số về chuẩn ban đầu: 60/40, định mức 2-4-6 ngày, ca đo 3 tiếng, 1 QC, cảnh báo 25%, 08:00-17:00.',
+      'Đưa toàn bộ thông số về chuẩn ban đầu: 60/40, định mức 2-4-6 ngày, ca đo 3 tiếng, 1 QC, cảnh báo 25%, 08:00-17:30, cảnh báo chốt trước hết ca 60 phút.',
   })
   reset(@CurrentUser() user: User) {
     return this.service.reset(user.id)

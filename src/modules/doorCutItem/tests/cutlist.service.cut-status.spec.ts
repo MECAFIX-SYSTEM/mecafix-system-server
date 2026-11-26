@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { CutListService } from '../cutlist.service'
 import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { ModuleRef } from '@nestjs/core'
 
 const mockAsync = () => jest.fn<(...args: unknown[]) => Promise<unknown>>()
 
@@ -29,7 +30,8 @@ describe('CutListService cut item workflow', () => {
     $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   }
   const evidenceStorage = {} as unknown as QcEvidenceStorageService
-  const service = new CutListService(prisma as unknown as PrismaService, evidenceStorage)
+  const moduleRef = { get: jest.fn() } as unknown as ModuleRef
+  const service = new CutListService(prisma as unknown as PrismaService, evidenceStorage, moduleRef)
 
   beforeEach(() => {
     jest.clearAllMocks()

@@ -29,6 +29,7 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common'
+import { ModuleRef } from '@nestjs/core'
 import {
   CutOptimizationStrategy,
   DoorType,
@@ -187,10 +188,20 @@ export class CutListService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly evidenceStorage: QcEvidenceStorageService,
+    private readonly moduleRef: ModuleRef,
     @Optional()
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
   ) {}
+
+  /** Import động để khỏi vòng import: productionassignment.service -> projects.service -> cutlist.service */
+  private triggerTopUp() {
+    void import('../productionAssignment/productionassignment.service')
+      .then(({ ProductionAssignmentService }) =>
+        this.moduleRef.get(ProductionAssignmentService, { strict: false }).topUpAll(),
+      )
+      .catch(() => undefined)
+  }
 
   /** Báo 404 nếu dự án không tồn tại, ngược lại trả trạng thái dự án (chỉ lấy cột status cho nhẹ) */
   private async getProjectStatus(projectId: string): Promise<ProjectStatus> {
@@ -2227,6 +2238,9 @@ export class CutListService {
       .catch(() => undefined)
 
     void this.warnGlassNotOrdered(projectId, result.projectCode).catch(() => undefined)
+
+    // Thợ vừa xong 1 bộ (rảnh tay): bù thợ cho các dự án đang thiếu
+    this.triggerTopUp()
 
     return {
       message: result.message,

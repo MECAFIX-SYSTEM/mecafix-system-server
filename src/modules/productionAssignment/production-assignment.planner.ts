@@ -10,7 +10,7 @@ import { TaskStatus } from '@prisma/client'
 import { startOfVnDay } from '../door-assignments/door-task.constants'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
 import { getScaleRule } from '../system-config/auto-assignment.calculator'
-import { WorkHours, addWorkingMinutes, snapToWork } from './working-time.util'
+import { WorkHours, addWorkingMinutes, hhmmToMinutes, snapToWork } from './working-time.util'
 
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
@@ -157,11 +157,6 @@ export function planFrameAssignmentsFlat(
   return { mode: workerCount > 1 ? 'SPLIT' : 'SINGLE', assignments, unassigned: [] }
 }
 
-const toMinutes = (hhmm: string) => {
-  const [h, m] = hhmm.split(':').map(Number)
-  return h * 60 + m
-}
-
 /**
 - Khung giờ giao việc: [bắt đầu, hạn chót].
 -  - Đang trong ca: bắt đầu ngay.
@@ -176,8 +171,8 @@ export function getAssignWindow(
   workDayEnd: string,
 ): { start: Date; end: Date } | null {
   const dayStart = startOfVnDay(now).getTime()
-  const shiftStart = dayStart + toMinutes(workDayStart) * MINUTE_MS
-  const shiftEnd = dayStart + toMinutes(workDayEnd) * MINUTE_MS
+  const shiftStart = dayStart + hhmmToMinutes(workDayStart) * MINUTE_MS
+  const shiftEnd = dayStart + hhmmToMinutes(workDayEnd) * MINUTE_MS
   let start = now.getTime()
   if (start < shiftStart) start = shiftStart
   else if (start >= shiftEnd) start = shiftStart + DAY_MS

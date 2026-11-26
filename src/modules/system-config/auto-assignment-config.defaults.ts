@@ -12,6 +12,8 @@ export interface AutoAssignmentConfigValues {
   nearDeadlinePercent: number
   workDayStart: string
   workDayEnd: string
+  /** Chốt sản xuất trong N phút trước giờ hết ca thì báo chủ xưởng (0 = tắt) */
+  shiftEndWarningMinutes: number
 }
 
 export const AUTO_ASSIGNMENT_CONFIG_ID = 'default'
@@ -28,7 +30,8 @@ export const DEFAULT_AUTO_ASSIGNMENT_CONFIG: AutoAssignmentConfigValues = {
   minQcOnWorkshop: 1,
   nearDeadlinePercent: 25,
   workDayStart: '08:00',
-  workDayEnd: '17:00',
+  workDayEnd: '17:30', // khớp schema.prisma (trước là 17:00)
+  shiftEndWarningMinutes: 60,
 }
 
 export const AUTO_ASSIGNMENT_CONFIG_KEYS = Object.keys(
