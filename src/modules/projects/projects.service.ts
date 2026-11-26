@@ -41,6 +41,7 @@ import {
   CLEANING_PROJECT_STATUSES,
   DOOR_TASK_TYPES,
   DOOR_TASK_WORK_NAME,
+  NO_APPOINTMENT_TASK_TYPES,
   START_TOLERANCE_MS,
   TASK_TYPE_TO_KIND,
   getStartGate,
@@ -340,9 +341,13 @@ export class ProjectsService {
     tx: Prisma.TransactionClient,
     params: { workerId: string; projectId: string; taskType: TaskType; start: Date; end: Date },
   ) {
+    // Cắt nhôm / lắp khung không có lịch hẹn: không chặn trùng giờ, và cũng không bị tính là việc bận
+    if (NO_APPOINTMENT_TASK_TYPES.includes(params.taskType)) return
+
     const busy = await tx.task.findMany({
       where: {
         assignedToId: params.workerId,
+        taskType: { notIn: NO_APPOINTMENT_TASK_TYPES },
         status: { in: ACTIVE_TASK_STATUSES },
         dueAt: { not: null },
         NOT: { projectId: params.projectId, taskType: params.taskType, doorId: null },

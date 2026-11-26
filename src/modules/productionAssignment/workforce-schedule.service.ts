@@ -2,8 +2,13 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
-import { ACTIVE_TASK_STATUSES, DOOR_TASK_WORK_NAME, startOfVnDay } from '../door-assignments/door-task.constants'
-import { buildFrameSlots, getAssignWindow, isStaleUnstartedTask } from './production-assignment.planner'
+import {
+  ACTIVE_TASK_STATUSES,
+  DOOR_TASK_WORK_NAME,
+  NO_APPOINTMENT_TASK_TYPES,
+  startOfVnDay,
+} from '../door-assignments/door-task.constants'
+import { getAssignWindow, isStaleUnstartedTask } from './production-assignment.planner'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 
 const MINUTE_MS = 60_000
@@ -231,7 +236,9 @@ export class WorkforceScheduleService {
         }
       }
       const dutiesInWindow = duties.filter((d) => d.overlapsWindow)
-      const isFree = inWindow.length === 0 && !dutiesInWindow.some((d) => d.blocksSchedule)
+      // Việc xưởng (cắt, lắp khung) vẫn hiện trong danh sách nhưng không làm thợ "bận"
+      const blockingInWindow = inWindow.filter((t) => !NO_APPOINTMENT_TASK_TYPES.includes(t.taskType))
+      const isFree = blockingInWindow.length === 0 && !dutiesInWindow.some((d) => d.blocksSchedule)
 
       return {
         id: u.id,
@@ -347,74 +354,46 @@ export class WorkforceScheduleService {
       }),
     ])
 
-    // ---------------- Thợ cắt ----------------
+    // ---------------- Thợ cắt: không xét trùng giờ, chỉ cần có tài khoản ----------------
     const fabricators = await this.loadWorkers(UserRole.WORKSHOP_FABRICATOR)
-    const cutters = fabricators.map((w) => {
-      const blockers = w.tasks.filter((t) => this.blocks(t, win.start, win.end))
-      return {
-        id: w.id,
-        fullName: w.fullName,
-        phone: w.phone,
-        activeTaskCount: w.tasks.length,
-        isFree: blockers.length === 0,
-        blockers: blockers.map((t) => this.mapTask(t)),
-      }
-    })
-    if (!cutTask) {
-      if (fabricators.length === 0) {
-        issues.push('Chưa có tài khoản thợ cắt (WORKSHOP_FABRICATOR) nào đang hoạt động.')
-      } else if (!cutters.some((c) => c.isFree)) {
-        issues.push(`Cả ${cutters.length} thợ cắt đều có việc trùng khung ${windowText}. Xem cutters[].blockers.`)
-      }
+    const cutters = fabricators.map((w) => ({
+      id: w.id,
+      fullName: w.fullName,
+      phone: w.phone,
+      activeTaskCount: w.tasks.length,
+      isFree: true,
+      blockers: [] as ReturnType<WorkforceScheduleService['mapTask']>[],
+    }))
+    if (!cutTask && fabricators.length === 0) {
+      issues.push('Chưa có tài khoản thợ cắt (WORKSHOP_FABRICATOR) nào đang hoạt động.')
     }
 
-    // ---------------- Thợ lắp khung ----------------
+    // ---------------- Thợ lắp khung: mọi bộ cùng khung [bắt đầu, hạn chót] ----------------
     const hasFrame = new Set(frameTasks.filter((t) => !isStaleUnstartedTask(t, now)).map((t) => t.doorId))
     const doorsToAssign = project.doors.filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !hasFrame.has(d.id))
-    const slots = doorsToAssign.length > 0 ? buildFrameSlots(win.start, win.end, doorsToAssign) : null
-
-    let frameInstallers: unknown[] = []
-    let frameSlots: { doorCode: string; start: Date; end: Date; minutes: number; freeInstallers: string[] }[] = []
-
-    if (doorsToAssign.length > 0) {
-      if (!slots) {
-        issues.push(`Khung giờ ${windowText} không đủ chia cho ${doorsToAssign.length} bộ cửa.`)
-      } else {
-        const installers = await this.loadWorkers(UserRole.ON_SITE_INSTALLER)
-        if (installers.length === 0) {
-          issues.push('Chưa có tài khoản thợ lắp (ON_SITE_INSTALLER) nào đang hoạt động.')
-        }
-        const evaluated = installers.map((w) => {
-          const perSlot = slots.map((s) => ({
-            doorCode: s.doorCode,
-            free: !w.tasks.some((t) => this.blocks(t, s.start, s.end)),
-          }))
-          const blockers = w.tasks.filter((t) => this.blocks(t, win.start, win.end))
-          return {
-            id: w.id,
-            fullName: w.fullName,
-            phone: w.phone,
-            activeTaskCount: w.tasks.length,
-            freeForAllSlots: perSlot.every((x) => x.free),
-            freeSlots: perSlot.filter((x) => x.free).map((x) => x.doorCode),
-            blockedSlots: perSlot.filter((x) => !x.free).map((x) => x.doorCode),
-            blockers: blockers.map((t) => this.mapTask(t)),
-          }
-        })
-        frameInstallers = evaluated
-        frameSlots = slots.map((s) => ({
-          doorCode: s.doorCode,
-          start: s.start,
-          end: s.end,
-          minutes: s.minutes,
-          freeInstallers: evaluated.filter((e) => e.freeSlots.includes(s.doorCode)).map((e) => e.fullName),
-        }))
-        const noOne = frameSlots.filter((s) => s.freeInstallers.length === 0).map((s) => s.doorCode)
-        if (installers.length > 0 && noOne.length > 0) {
-          issues.push(`Không thợ lắp nào rảnh cho các bộ: ${noOne.join(', ')}. Xem frameInstallers[].blockers.`)
-        }
-      }
+    const installers = await this.loadWorkers(UserRole.ON_SITE_INSTALLER)
+    if (doorsToAssign.length > 0 && installers.length === 0) {
+      issues.push('Chưa có tài khoản thợ lắp (ON_SITE_INSTALLER) nào đang hoạt động.')
     }
+    const codes = doorsToAssign.map((d) => d.code)
+    const frameInstallers = installers.map((w) => ({
+      id: w.id,
+      fullName: w.fullName,
+      phone: w.phone,
+      activeTaskCount: w.tasks.length,
+      freeForAllSlots: true,
+      freeSlots: codes,
+      blockedSlots: [] as string[],
+      blockers: [] as ReturnType<WorkforceScheduleService['mapTask']>[],
+    }))
+    const windowMinutes = Math.floor((win.end.getTime() - win.start.getTime()) / MINUTE_MS)
+    const frameSlots = doorsToAssign.map((d) => ({
+      doorCode: d.code,
+      start: win.start,
+      end: win.end,
+      minutes: windowMinutes,
+      freeInstallers: installers.map((i) => i.fullName),
+    }))
 
     // ---------------- QC ----------------
     const qcs = await this.prisma.user.findMany({

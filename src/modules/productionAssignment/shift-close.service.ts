@@ -1,38 +1,23 @@
 /**
-- shift-close.service.ts - CHỐT CA CUỐI NGÀY (Bước 7)
+ * shift-close.service.ts - CHỐT CA CUỐI NGÀY (Bước 7)
  *
--  - Xưởng (CUT_ALUMINUM, FRAME_ASSEMBLY): việc IN_PROGRESS / REWORK / TODO được dời sang giờ vào ca NGÀY MAI,
--    nối tiếp theo từng thợ.
--      + TODO / REWORK: chỉ xét khi plannedStartAt <= now.
--      + IN_PROGRESS  : luôn xét (kể cả thợ bấm làm sớm khi plannedStartAt còn ở ngày mai), lọc theo startedAt <= now.
--    Chạy lại không chọn trùng (plannedStartAt > now sau khi dời).
--  - Thi công (ON_SITE_INSTALLATION): dự án INSTALLING, task IN_PROGRESS / REWORK -> TODO, startedAt = null,
--    cộng dồn giờ làm đã làm, báo chủ xưởng (cảnh báo đỏ) để chọn ngày thi công mới.
--  - Đo (SURVEY): ca đo hôm nay còn dở thì nhắc chủ xưởng, không khóa nút nộp.
+ *  - Xưởng (CUT_ALUMINUM, FRAME_ASSEMBLY): việc xưởng không có khung giờ riêng từng task nên không dời ca.
+ *  - Thi công (ON_SITE_INSTALLATION): dự án INSTALLING, task IN_PROGRESS / REWORK -> TODO, startedAt = null,
+ *    cộng dồn giờ làm đã làm, báo chủ xưởng (cảnh báo đỏ) để chọn ngày thi công mới.
+ *  - Đo (SURVEY): ca đo hôm nay còn dở thì nhắc chủ xưởng, không khóa nút nộp.
  */
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common'
 import { ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
 import { NotificationsService } from '../notifications/notifications.service'
 import { NotificationType } from '../notifications/schemas/notification.schema'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
-import {
-  WorkHours,
-  addWorkingMinutes,
-  hhmmToMinutes,
-  nextWorkdayStart,
-  snapToWork,
-  workingMinutesBetween,
-  workingSecondsBetween,
-} from './working-time.util'
+import { WorkHours, hhmmToMinutes, workingSecondsBetween } from './working-time.util'
 
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
-const MIN_REMAINING_MINUTES = 30
 const MAX_LINES_IN_MESSAGE = 5
-const WORKSHOP_TYPES: TaskType[] = [TaskType.CUT_ALUMINUM, TaskType.FRAME_ASSEMBLY]
 
 @Injectable()
 export class ShiftCloseService {
@@ -51,7 +36,8 @@ export class ShiftCloseService {
   async closeShift(now = new Date()) {
     const cfg = await this.configService.get()
     const wh: WorkHours = { workDayStart: cfg.workDayStart, workDayEnd: cfg.workDayEnd }
-    const workshop = await this.closeWorkshop(now, wh)
+    // Việc xưởng không có khung giờ riêng từng task nên không dời ca
+    const workshop = { moved: 0, notified: 0 }
     const site = await this.closeSite(now, wh)
     const survey = await this.remindSurvey(now)
     return { workshop, site, survey }
@@ -88,102 +74,6 @@ export class ShiftCloseService {
       this.logger.error('Không gửi được thông báo chốt ca', error instanceof Error ? error.stack : '')
       return false
     }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 1. XƯỞNG
-  // ---------------------------------------------------------------------------
-  private async closeWorkshop(now: Date, wh: WorkHours) {
-    const tasks = await this.prisma.task.findMany({
-      // [SỬA] Trước đây: status in [IN_PROGRESS, REWORK, TODO] và plannedStartAt <= now cho cả 3.
-      // Giờ: IN_PROGRESS luôn xét (thợ bấm làm sớm thì plannedStartAt còn ở ngày mai vẫn bị bắt).
-      where: {
-        taskType: { in: WORKSHOP_TYPES },
-        dueAt: { not: null },
-        plannedStartAt: { not: null },
-        OR: [
-          { status: { in: [TaskStatus.TODO, TaskStatus.REWORK] }, plannedStartAt: { lte: now } },
-          { status: TaskStatus.IN_PROGRESS, startedAt: { not: null, lte: now } },
-        ],
-      },
-      include: { project: { select: { id: true, code: true } }, door: { select: { code: true } } },
-      orderBy: { plannedStartAt: 'asc' },
-    })
-    if (tasks.length === 0) return { moved: 0, notified: 0 }
-
-    const movedIds = tasks.map((t) => t.id)
-    const workerIds = [...new Set(tasks.map((t) => t.assignedToId))]
-    // Việc khác của các thợ này (không bị dời): để phát hiện trùng lịch sáng mai
-    const others = await this.prisma.task.findMany({
-      where: {
-        assignedToId: { in: workerIds },
-        status: { in: ACTIVE_TASK_STATUSES },
-        dueAt: { not: null },
-        id: { notIn: movedIds },
-      },
-      select: { assignedToId: true, taskType: true, plannedStartAt: true, assignedAt: true, dueAt: true },
-    })
-
-    const tomorrow = nextWorkdayStart(now, wh)
-    const cursor = new Map<string, Date>() // thợ -> giờ kết thúc việc vừa dời (để nối tiếp, không chồng nhau)
-    const conflicts: string[] = []
-    let moved = 0
-    let firstProjectId = ''
-
-    for (const t of tasks) {
-      if (!t.plannedStartAt || !t.dueAt) continue
-      const estimated = Math.max(workingMinutesBetween(t.plannedStartAt, t.dueAt, wh), MIN_REMAINING_MINUTES)
-      const workedSeconds =
-        t.status === TaskStatus.IN_PROGRESS && t.startedAt ? workingSecondsBetween(t.startedAt, now, wh) : 0
-      const remaining =
-        workedSeconds > 0 ? Math.max(estimated - Math.round(workedSeconds / 60), MIN_REMAINING_MINUTES) : estimated
-
-      const prev = cursor.get(t.assignedToId)
-      const start = prev && prev.getTime() > tomorrow.getTime() ? snapToWork(prev, wh) : tomorrow
-      const end = addWorkingMinutes(start, remaining, wh)
-      cursor.set(t.assignedToId, end)
-
-      const clash = others.some(
-        (o) =>
-          o.assignedToId === t.assignedToId &&
-          !!o.dueAt &&
-          !(o.taskType === TaskType.FRAME_ASSEMBLY && t.taskType === TaskType.FRAME_ASSEMBLY) &&
-          rangesOverlap(start, end, taskStart(o), o.dueAt),
-      )
-      if (clash) {
-        conflicts.push(`${t.project.code}${t.door ? ` bộ ${t.door.code}` : ''} (${fmtVn(start)} - ${fmtVn(end)})`)
-      }
-
-      const res = await this.prisma.task.updateMany({
-        where: { id: t.id, status: t.status },
-        data: {
-          plannedStartAt: start,
-          dueAt: end,
-          overdueNotifiedAt: null,
-          startOverdueNotifiedAt: null,
-          ...(workedSeconds > 0 && { startedAt: now, durationSeconds: { increment: workedSeconds } }),
-        },
-      })
-      if (res.count === 1) {
-        moved += 1
-        if (!firstProjectId) firstProjectId = t.project.id
-      }
-    }
-
-    let notified = 0
-    if (conflicts.length > 0) {
-      const shown = conflicts.slice(0, MAX_LINES_IN_MESSAGE).join('; ')
-      const more =
-        conflicts.length > MAX_LINES_IN_MESSAGE ? ` và ${conflicts.length - MAX_LINES_IN_MESSAGE} việc khác` : ''
-      const ok = await this.notifyOwner({
-        title: 'Chốt ca: việc dời sang mai bị trùng lịch',
-        content: `Sau khi dời việc xưởng sang sáng mai, ${conflicts.length} việc trùng giờ với việc khác của cùng thợ: ${shown}${more}. Hãy xử lý tay.`,
-        referenceId: firstProjectId,
-        metadata: { kind: 'SHIFT_CLOSE_WORKSHOP_CONFLICT', count: conflicts.length },
-      })
-      if (ok) notified += 1
-    }
-    return { moved, notified }
   }
 
   // ---------------------------------------------------------------------------
