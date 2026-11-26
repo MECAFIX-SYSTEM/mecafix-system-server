@@ -58,6 +58,8 @@ import { computeSiteProgress, readNearPercent } from './site-progress.util'
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
 const MAX_DURATION_MINUTES = 43_200
+/** Các key luôn lấy từ DB hiện hành, snapshot lúc chốt không được đè */
+const LIVE_ONLY_KEYS: string[] = ['workDayStart', 'workDayEnd', 'shiftEndWarningMinutes']
 
 /** Chỉ đổi được lịch khi xưởng đang làm hoặc đã xong, chưa ra công trình (dùng cho scanTentativeReminders, GIỮ NGUYÊN) */
 const SCHEDULE_EDITABLE: ProjectStatus[] = [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP]
@@ -143,6 +145,7 @@ export class InstallationAssignmentService {
     const merged = { ...live } as unknown as Record<string, unknown>
     const snap = snapshot as Record<string, unknown>
     for (const key of AUTO_ASSIGNMENT_CONFIG_KEYS) {
+      if (LIVE_ONLY_KEYS.includes(key)) continue
       const value = snap[key]
       if (value !== undefined && typeof value === typeof live[key]) merged[key] = value
     }

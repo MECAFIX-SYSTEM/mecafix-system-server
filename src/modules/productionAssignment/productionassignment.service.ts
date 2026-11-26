@@ -1,25 +1,27 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /**
- * production-assignment.service.ts - PHÂN CÔNG TỰ ĐỘNG KHI ĐI SẢN XUẤT
+- production-assignment.service.ts - PHÂN CÔNG TỰ ĐỘNG KHI ĐI SẢN XUẤT
  *
- * Gọi ở 3 chỗ:
- *   1. ProjectsService.confirmProduction:
- *        - buildConfirmationData()  (trước transaction): tính hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình
- *        - runSafely()              (sau transaction)  : tự giao thợ cắt + QC + thợ lắp khung
- *   2. POST /production-assignment/projects/:id/run (chủ xưởng chạy lại / dryRun)
- *   3. topUpAll() / topUpProject(): BÙ phần còn thiếu của sản xuất.
- *        - Monitor gọi mỗi 10 phút
- *        - Luồng thi công gọi khi chủ xưởng nhập giờ thi công HÔM NAY, hoặc khi nhường thợ cho lịch hẹn khách
+- Gọi ở 3 chỗ:
+-   1. ProjectsService.confirmProduction:
+-        - buildConfirmationData()  (trước transaction): tính hạn chót xưởng, ĐƠN GẤP, snapshot cấu hình
+-        - runSafely()              (sau transaction)  : tự giao thợ cắt + QC + thợ lắp khung
+-   2. POST /production-assignment/projects/:id/run (chủ xưởng chạy lại / dryRun)
+-   3. topUpAll() / topUpProject(): BÙ phần còn thiếu của sản xuất.
+-        - Monitor gọi mỗi 10 phút
+-        - Luồng thi công gọi khi chủ xưởng nhập giờ thi công HÔM NAY, hoặc khi nhường thợ cho lịch hẹn khách
  *
- * KHÔNG CHIA CHẶNG: thợ cắt và thợ lắp khung cùng nhận khung [from, deadline].
- * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo.
+- KHÔNG CHIA CHẶNG: thợ cắt và thợ lắp khung cùng nhận khung [from, deadline].
+- Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo.
  *
- * NGUYÊN TẮC: sản xuất KHÔNG có lịch hẹn với khách, chia việc theo người đang ít việc nhất (load).
+- NGUYÊN TẮC: sản xuất KHÔNG có lịch hẹn với khách, chia việc theo người đang ít việc nhất (load).
  *
- * Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công).
+- Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công).
  */
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -27,7 +29,7 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common'
-import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
+import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { assertScheduleChain, fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
@@ -39,19 +41,30 @@ import { AssignFabricatorDto } from '../projects/dto/assign-fabricator.dto'
 import { ProjectsService } from '../projects/projects.service'
 import {
   WorkerCandidate,
+  getAssignWindow,
   isStaleUnstartedTask,
   pickLeastBusy,
   planFrameAssignmentsFlat,
 } from './production-assignment.planner'
-import { WorkHours, hhmmToMinutes, snapToWork } from './working-time.util'
+import { hhmmToMinutes } from './working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
 
 const MINUTE_MS = 60_000
 const MAX_DURATION_MINUTES = 43_200 // trần của AssignmentDurationDto
-/** Chốt sản xuất trong N phút trước giờ hết ca thì báo chủ xưởng (giờ hết ca lấy từ DB) */
-const SHIFT_END_WARNING_MINUTES = 60
+
+/** Thử lại khi đụng Serializable / xung đột ghi đồng thời */
+async function retryOnConflict<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (i >= tries - 1 || !(e instanceof ConflictException)) throw e
+      await new Promise((r) => setTimeout(r, 300 * (i + 1)))
+    }
+  }
+}
 
 export interface StepResult {
   step: 'CUTTER' | 'QC' | 'FRAME'
@@ -81,6 +94,10 @@ export class ProductionAssignmentService {
   private readonly logger = new Logger(ProductionAssignmentService.name)
   /** Khóa chung: monitor, trigger QC và đổi cấu hình cùng gọi topUpAll nên không được chạy chồng */
   private topUpRunning = false
+  /** Có yêu cầu bù đến lúc đang chạy: chạy lại ngay sau lượt hiện tại, không bỏ lượt */
+  private topUpQueued = false
+  /** Khóa theo dự án: không cho 2 lượt bù cùng 1 dự án chạy chồng nhau */
+  private projectLocks = new Map<string, Promise<unknown>>()
 
   constructor(
     private readonly prisma: PrismaService,
@@ -199,18 +216,15 @@ export class ProductionAssignmentService {
     }
 
     const cfg = await this.configService.get()
-    const wh: WorkHours = { workDayStart: cfg.workDayStart, workDayEnd: cfg.workDayEnd }
-    // Chốt ngoài giờ làm: xếp từ giờ vào ca kế tiếp. Nếu ca kế tiếp đã quá sát / quá hạn chót thì bắt đầu ngay.
-    let from = snapToWork(now, wh)
-    if (deadline.getTime() - from.getTime() < 2 * MINUTE_MS && deadline.getTime() - now.getTime() >= 2 * MINUTE_MS) {
-      from = now
-    }
-    if (deadline.getTime() - from.getTime() < 2 * MINUTE_MS) {
+    // Dùng chung getAssignWindow với diagnoseProduction để hai nơi luôn ra cùng khung giờ (theo giờ làm trong DB)
+    const win = getAssignWindow(now, deadline, cfg.workDayStart, cfg.workDayEnd)
+    if (!win) {
       throw new BadRequestException(
-        `Hạn chót ${fmtVn(deadline)} nằm ngoài giờ làm việc ${cfg.workDayStart} - ${cfg.workDayEnd} ` +
-          `(ca kế tiếp bắt đầu ${fmtVn(from)}), hãy giao tay.`,
+        `Hạn chót ${fmtVn(deadline)}${usesInstallLimit ? ' (đã lấy theo giờ thi công)' : ''} đã qua hoặc quá sát ` +
+          `(ca ${cfg.workDayStart} - ${cfg.workDayEnd}), hãy giao tay.`,
       )
     }
+    const from = win.start
     const shiftNotice = this.buildShiftNotice(now, from, cfg)
     const windowText = `${fmtVn(from)} - ${fmtVn(deadline)}`
     // Sản xuất không chia giờ từng khâu: mọi task cùng khung [from, deadline]
@@ -319,7 +333,7 @@ export class ProductionAssignmentService {
               plannedStartAt: a.start.toISOString(),
             })),
           } as AssignDoorsDto
-          await this.doorAssignments.assign(projectId, 'FRAME', dto, ownerId)
+          await retryOnConflict(() => this.doorAssignments.assign(projectId, 'FRAME', dto, ownerId))
           steps.push({
             step: 'FRAME',
             status: unassignedCodes.length > 0 ? 'UNASSIGNED' : 'ASSIGNED',
@@ -365,8 +379,8 @@ export class ProductionAssignmentService {
   }
 
   /**
-   * Chốt sản xuất ngoài giờ làm, hoặc trong SHIFT_END_WARNING_MINUTES phút trước giờ hết ca:
-   * trả lời để chủ xưởng biết việc xưởng bắt đầu lúc nào. Trong ca và còn dư thời gian thì null.
+- Chốt sản xuất ngoài giờ làm, hoặc trong shiftEndWarningMinutes (config). trước giờ hết ca:
+- trả lời để chủ xưởng biết việc xưởng bắt đầu lúc nào. Trong ca và còn dư thời gian thì null.
    */
   private buildShiftNotice(now: Date, from: Date, cfg: AutoAssignmentConfigValues) {
     const dayStart = startOfVnDay(now).getTime()
@@ -384,7 +398,7 @@ export class ProductionAssignmentService {
       }
     }
     const remainingMinutes = Math.floor((shiftEnd - t) / MINUTE_MS)
-    if (remainingMinutes <= SHIFT_END_WARNING_MINUTES) {
+    if (cfg.shiftEndWarningMinutes > 0 && remainingMinutes <= cfg.shiftEndWarningMinutes) {
       return {
         kind: 'NEAR_SHIFT_END' as const,
         shiftEndsAt: new Date(shiftEnd).toISOString(),
@@ -425,47 +439,242 @@ export class ProductionAssignmentService {
     return cutTasks === 0 || missingFrame || !project.productionQcId
   }
 
+  /** Ghi lý do bù thất bại vào report (FE hiện được) và báo chủ xưởng 1 lần khi lý do đổi */
+  private async recordTopUpIssue(projectId: string, message: string) {
+    const p = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { code: true, productionAssignmentReport: true },
+    })
+    if (!p) return
+    const prev =
+      p.productionAssignmentReport &&
+      typeof p.productionAssignmentReport === 'object' &&
+      !Array.isArray(p.productionAssignmentReport)
+        ? (p.productionAssignmentReport as Record<string, unknown>)
+        : {}
+    await this.prisma.project.update({
+      where: { id: projectId },
+      data: {
+        productionAssignmentReport: {
+          ...prev,
+          lastTopUpAt: new Date().toISOString(),
+          lastTopUpError: message,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    })
+    if (prev.lastTopUpError !== message) {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title: 'Chưa bổ sung được thợ cho dự án đang sản xuất',
+          content: `Dự án ${p.code}: ${message}`,
+          type: NotificationType.TASK_OVERDUE,
+          referenceType: 'Project',
+          referenceId: projectId,
+          metadata: { kind: 'AUTO_TOP_UP_FAILED', projectId, projectCode: p.code },
+        })
+        .catch(() => undefined)
+    }
+  }
+
+  /** Khóa theo dự án: các lượt bù của cùng 1 dự án chạy lần lượt, không chồng nhau */
+  private withProjectLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.projectLocks.get(id) ?? Promise.resolve()
+    const next = prev.catch(() => undefined).then(fn)
+    this.projectLocks.set(id, next)
+    void next
+      .finally(() => {
+        if (this.projectLocks.get(id) === next) this.projectLocks.delete(id)
+      })
+      .catch(() => undefined)
+    return next
+  }
+
+  /** Xóa cảnh báo bù lỗi cũ khi dự án đã đủ người */
+  private async clearTopUpIssue(projectId: string) {
+    const p = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { productionAssignmentReport: true },
+    })
+    const r = p?.productionAssignmentReport
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !('lastTopUpError' in r)) return
+    const { lastTopUpError: _removed, ...rest } = r as Record<string, unknown>
+    await this.prisma.project.update({
+      where: { id: projectId },
+      data: { productionAssignmentReport: rest as Prisma.InputJsonValue },
+    })
+  }
+
   /**
-   * Kiểm tra 1 dự án: đã phân công sản xuất đủ chưa? Chưa đủ thì giao bù cho thợ rảnh (chạy ngầm, không spam thông báo).
-   * Luồng thi công gọi hàm này khi chủ xưởng nhập giờ thi công hôm nay.
+- Kiểm tra 1 dự án: đã phân công sản xuất đủ chưa? Chưa đủ thì giao bù cho thợ rảnh.
+- Lỗi KHÔNG còn bị nuốt: ghi vào productionAssignmentReport.lastTopUpError và báo chủ xưởng.
    */
-  async topUpProject(projectId: string, ownerId: string) {
+  topUpProject(projectId: string, ownerId: string) {
+    return this.withProjectLock(projectId, () => this.topUpProjectInner(projectId, ownerId))
+  }
+
+  private async topUpProjectInner(projectId: string, ownerId: string) {
     if (!(await this.needsTopUp(projectId))) {
+      await this.clearTopUpIssue(projectId)
       return { skipped: true as const, message: 'Sản xuất đã được phân công đủ, không cần xếp thêm.' }
     }
     try {
       const report = await this.run(projectId, ownerId, false, { quiet: true })
+      if (!report.success) {
+        const msg = report.steps
+          .filter((s) => s.status === 'UNASSIGNED')
+          .map((s) => `[${s.step}] ${s.message}`)
+          .join(' | ')
+        await this.recordTopUpIssue(projectId, msg)
+      } else {
+        await this.clearTopUpIssue(projectId)
+      }
       return { skipped: false as const, report }
     } catch (error) {
-      return { skipped: false as const, error: this.errorText(error) }
+      const msg = this.errorText(error)
+      await this.recordTopUpIssue(projectId, msg)
+      return { skipped: false as const, error: msg }
     }
   }
 
-  /** Monitor gọi mỗi 10 phút: quét mọi dự án đang sản xuất, điền thợ rảnh vào chỗ còn thiếu */
-  async topUpAll(now = new Date()) {
-    // Monitor, trigger QC và đổi cấu hình cùng gọi hàm này: đang chạy thì bỏ lượt, lần quét 10 phút sau sẽ bù
-    if (this.topUpRunning) return { checked: 0, filled: 0, skipped: true as const }
+  /**
+- Quét mọi dự án đang sản xuất, điền thợ rảnh vào chỗ còn thiếu.
+- Gọi từ: monitor 10 phút, QC khung đạt, thợ báo ráp xong, markReadyToShip, đổi config, API chạy tay.
+   */
+  async topUpAll(_now = new Date()): Promise<{
+    checked: number
+    filled: number
+    skipped: boolean
+    queued?: boolean
+    results: { projectCode: string; status: 'OK' | 'NOT_NEEDED' | 'FAILED'; message?: string }[]
+  }> {
+    if (this.topUpRunning) {
+      this.topUpQueued = true
+      return { checked: 0, filled: 0, skipped: true, queued: true, results: [] }
+    }
     this.topUpRunning = true
     try {
+      // Không lọc hạn chót ở đây: run() mới biết hạn hiệu lực = min(hạn xưởng, giờ thi công)
       const projects = await this.prisma.project.findMany({
         where: {
           status: ProjectStatus.MANUFACTURING,
-          manufacturingDeadline: { gt: new Date(now.getTime() + 2 * MINUTE_MS) },
+          manufacturingDeadline: { not: null },
           productionConfirmedById: { not: null },
         },
-        select: { id: true, productionConfirmedById: true },
+        select: { id: true, code: true, productionConfirmedById: true },
       })
       let filled = 0
+      const results: { projectCode: string; status: 'OK' | 'NOT_NEEDED' | 'FAILED'; message?: string }[] = []
       for (const p of projects) {
         if (!p.productionConfirmedById) continue
         const r = await this.topUpProject(p.id, p.productionConfirmedById)
-        if ('error' in r && r.error) this.logger.warn(`Bù phân công dự án ${p.id} thất bại: ${r.error}`)
-        if (!r.skipped && 'report' in r && r.report.steps.some((s) => s.status === 'ASSIGNED')) filled += 1
+        if (r.skipped) {
+          results.push({ projectCode: p.code, status: 'NOT_NEEDED' })
+          continue
+        }
+        if ('error' in r && r.error) {
+          this.logger.warn(`Bù phân công dự án ${p.code} thất bại: ${r.error}`)
+          results.push({ projectCode: p.code, status: 'FAILED', message: r.error })
+          continue
+        }
+        if ('report' in r) {
+          if (r.report.steps.some((s) => s.status === 'ASSIGNED')) filled += 1
+          results.push({
+            projectCode: p.code,
+            status: r.report.success ? 'OK' : 'FAILED',
+            message: r.report.success
+              ? undefined
+              : r.report.steps
+                  .filter((s) => s.status === 'UNASSIGNED')
+                  .map((s) => s.message)
+                  .join(' | '),
+          })
+        }
       }
-      return { checked: projects.length, filled, skipped: false as const }
+      return { checked: projects.length, filled, skipped: false, results }
     } finally {
       this.topUpRunning = false
+      if (this.topUpQueued) {
+        this.topUpQueued = false
+        void this.topUpAll().catch((e: unknown) =>
+          this.logger.error('Top-up chạy lại thất bại', e instanceof Error ? e.stack : ''),
+        )
+      }
     }
+  }
+
+  /** API chạy tay (controller gọi) */
+  topUpAllNow() {
+    return this.topUpAll()
+  }
+
+  /**
+- Đổi giờ hành chính: việc xưởng CHƯA BẮT ĐẦU đang hẹn sang ca sau (do chốt ngoài giờ) mà giờ mới
+- cho làm sớm hơn thì dời lên. Lắp khung: gỡ để topUpAll xếp lại. Thợ cắt: dời giờ, giữ người.
+- Trả về số việc lắp khung đã gỡ.
+   */
+  async replanUnstarted(now = new Date()) {
+    const cfg = await this.configService.get()
+    const projects = await this.prisma.project.findMany({
+      where: {
+        status: ProjectStatus.MANUFACTURING,
+        manufacturingDeadline: { not: null },
+        productionConfirmedById: { not: null },
+      },
+      select: { id: true, manufacturingDeadline: true, installScheduledAt: true, productionConfirmedById: true },
+    })
+    let released = 0
+    for (const p of projects) {
+      if (!p.manufacturingDeadline || !p.productionConfirmedById) continue
+      const deadline =
+        p.installScheduledAt && p.installScheduledAt.getTime() < p.manufacturingDeadline.getTime()
+          ? p.installScheduledAt
+          : p.manufacturingDeadline
+      const win = getAssignWindow(now, deadline, cfg.workDayStart, cfg.workDayEnd)
+      if (!win) continue
+      const later = { gt: new Date(win.start.getTime() + MINUTE_MS) }
+
+      const frames = await this.prisma.task.deleteMany({
+        where: {
+          projectId: p.id,
+          taskType: TaskType.FRAME_ASSEMBLY,
+          doorId: { not: null },
+          status: TaskStatus.TODO,
+          startedAt: null,
+          plannedStartAt: later,
+        },
+      })
+      released += frames.count
+      if (frames.count > 0) await this.doorAssignments.syncInstallers(p.id)
+
+      const cut = await this.prisma.task.findFirst({
+        where: {
+          projectId: p.id,
+          taskType: TaskType.CUT_ALUMINUM,
+          status: TaskStatus.TODO,
+          startedAt: null,
+          plannedStartAt: later,
+        },
+        select: { assignedToId: true },
+      })
+      if (cut) {
+        const minutes = Math.min(
+          MAX_DURATION_MINUTES,
+          Math.max(1, Math.floor((deadline.getTime() - win.start.getTime()) / MINUTE_MS)),
+        )
+        await this.projectsService
+          .assignFabricator(
+            p.id,
+            {
+              fabricatorId: cut.assignedToId,
+              durationMinutes: minutes,
+              plannedStartAt: win.start.toISOString(),
+            } as AssignFabricatorDto,
+            p.productionConfirmedById,
+          )
+          .catch(() => undefined)
+      }
+    }
+    return released
   }
 
   // ===========================================================================
@@ -536,7 +745,7 @@ export class ProductionAssignmentService {
   // ===========================================================================
 
   /**
-   * Thợ theo role. Sản xuất KHÔNG xét trùng giờ (busy rỗng), chỉ xét số việc đang mở (load).
+- Thợ theo role. Sản xuất KHÔNG xét trùng giờ (busy rỗng), chỉ xét số việc đang mở (load).
    */
   private async loadCandidates(role: UserRole): Promise<WorkerCandidate[]> {
     const users = await this.prisma.user.findMany({

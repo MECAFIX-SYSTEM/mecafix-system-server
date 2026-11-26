@@ -30,9 +30,8 @@ export class ProductionAssignmentController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Chạy (lại) phân công tự động khi sản xuất: thợ cắt + QC + thợ lắp khung',
     description:
-      'Dự án phải ở MANUFACTURING và đã có hạn chót xưởng. Hệ thống chia quỹ giờ thành chặng cắt (kiểm tra nhôm + cắt) và chặng lắp khung, ' +
-      'chọn thợ rảnh ít việc nhất theo từng chặng, ưu tiên QC đã đi đo. Phần nào đã giao thì giữ nguyên. ' +
-      'Dùng khi lần tự động lúc chốt sản xuất thiếu người (xem productionAssignmentReport). `dryRun: true` chỉ xem kế hoạch.',
+      'Dự án phải ở MANUFACTURING và đã có hạn chót xưởng. Mọi thợ cắt và thợ lắp khung cùng nhận khung giờ [bắt đầu, hạn chót hiệu lực], chọn người ít việc nhất, ưu tiên QC đã đi đo. ' +
+      'Phần nào đã giao thì giữ nguyên. Dùng khi lần tự động lúc chốt sản xuất thiếu người (xem productionAssignmentReport). `dryRun: true` chỉ xem kế hoạch.',
   })
   run(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -40,5 +39,28 @@ export class ProductionAssignmentController {
     @CurrentUser() user: User,
   ) {
     return this.service.run(projectId, user.id, dto.dryRun ?? false)
+  }
+
+  @Post('top-up')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Chạy ngay: dự án sản xuất nào thiếu thợ cắt / QC / thợ lắp khung thì tự bổ sung',
+    description:
+      'Quét mọi dự án MANUFACTURING. Trả từng dự án: OK (đã đủ), NOT_NEEDED (không thiếu), FAILED (kèm lý do). ' +
+      'Nếu đang có lượt chạy khác thì trả skipped + queued và hệ thống chạy lại ngay sau lượt đó.',
+  })
+  topUpAll() {
+    return this.service.topUpAllNow()
+  }
+
+  @Post('projects/:projectId/top-up')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Bổ sung thợ còn thiếu cho MỘT dự án sản xuất',
+    description:
+      'Không thiếu gì thì trả skipped. Lỗi (hạn chót đã qua, hết ca...) được ghi vào productionAssignmentReport.lastTopUpError.',
+  })
+  topUpProject(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {
+    return this.service.topUpProject(projectId, user.id)
   }
 }
