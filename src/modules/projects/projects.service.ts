@@ -775,7 +775,8 @@ export class ProjectsService {
             ? Number(project.customerConfirmationPendingDepositPaid)
             : null
         const effectiveDeposit = depositPaid > 0 ? depositPaid : (pendingDepositPaid ?? 0)
-        const remainingAmount = Math.max(0, totalQuoted - effectiveDeposit)
+        const remainingAmount =
+          project.status === ProjectStatus.HANDED_OVER ? 0 : Math.max(0, totalQuoted - effectiveDeposit)
 
         // projectData đã gồm surveyScheduledAt, installScheduledAt, expectedDeliveryAt
         return {
@@ -1351,7 +1352,8 @@ export class ProjectsService {
         ? Number(project.customerConfirmationPendingDepositPaid)
         : null
     const effectiveDeposit = depositPaid > 0 ? depositPaid : (pendingDepositPaid ?? 0)
-    const remainingAmount = Math.max(0, effectiveTotalQuoted - effectiveDeposit)
+    const remainingAmount =
+      project.status === ProjectStatus.HANDED_OVER ? 0 : Math.max(0, effectiveTotalQuoted - effectiveDeposit)
 
     if (
       (project.status === ProjectStatus.SURVEYING || project.status === ProjectStatus.QUOTED) &&
@@ -4011,7 +4013,8 @@ export class ProjectsService {
     }
     const totalQuoted = Number(project.totalQuoted)
     const depositPaid = Number(project.depositPaid)
-    const finalReceivableAmount = Math.max(0, totalQuoted - depositPaid + clientExtraExpenses)
+    const finalReceivableAmount =
+      project.status === ProjectStatus.HANDED_OVER ? 0 : Math.max(0, totalQuoted - depositPaid + clientExtraExpenses)
 
     const isShopOwner = userRole === UserRole.SHOP_OWNER
     const materialCost = isShopOwner ? Number(project.materialCost) : undefined
@@ -4343,6 +4346,8 @@ export class ProjectsService {
         where: { id },
         data: {
           status: ProjectStatus.HANDED_OVER,
+          depositPaid: new Decimal(totalRevenue),
+          customerConfirmationPendingDepositPaid: null,
           siteExpenses: new Decimal(workshopExp),
           actualGrossProfit: new Decimal(actualGrossProfit),
           ...(finalPaymentEvidenceKey && {
@@ -4366,6 +4371,8 @@ export class ProjectsService {
             totalRevenue,
             actualGrossProfit,
             finalPaymentEvidenceKey,
+            depositPaid: totalRevenue,
+            remainingAmount: 0,
           },
         },
       })
@@ -4388,6 +4395,8 @@ export class ProjectsService {
         code: updatedProject.code,
         status: updatedProject.status,
         actualGrossProfit,
+        depositPaid: Number(updatedProject.depositPaid),
+        remainingAmount: 0,
       },
     }
   }
@@ -5555,9 +5564,34 @@ export class ProjectsService {
       })
     }
 
+    let handedOverExtraData: Prisma.ProjectUpdateInput = {}
+    if (nextStatus === ProjectStatus.HANDED_OVER) {
+      const expenses = await this.prisma.projectExpense.findMany({
+        where: { projectId: id },
+        select: { amount: true, payer: true },
+      })
+      let clientExtra = 0
+      let workshopExp = 0
+      for (const e of expenses) {
+        if (e.payer === 'CLIENT') clientExtra += Number(e.amount)
+        else workshopExp += Number(e.amount)
+      }
+      const totalRevenue = Number(project.totalQuoted) + clientExtra
+      const materialCost = Number(project.materialCost)
+      const laborCost = Number(project.laborCost)
+      const actualGrossProfit = totalRevenue - (materialCost + laborCost + workshopExp)
+
+      handedOverExtraData = {
+        depositPaid: new Decimal(totalRevenue),
+        customerConfirmationPendingDepositPaid: null,
+        siteExpenses: new Decimal(workshopExp),
+        actualGrossProfit: new Decimal(actualGrossProfit),
+      }
+    }
+
     const updated = await this.prisma.project.update({
       where: { id },
-      data: { status: nextStatus },
+      data: { status: nextStatus, ...handedOverExtraData },
       include: {
         assignedInstallers: { select: { id: true } },
       },
