@@ -55,6 +55,7 @@ import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { NotificationsService } from '../notifications/notifications.service'
 import { NotificationType } from '../notifications/schemas/notification.schema'
+import { loadWorkHours, workingSecondsBetween } from '../productionAssignment/working-time.util'
 
 import { buildCutItems } from './cut-item-builder'
 import {
@@ -2163,6 +2164,7 @@ export class CutListService {
       }
 
       const doneAt = new Date()
+      const wh = await loadWorkHours(tx)
       const updated = await tx.doorCutItem.updateMany({
         where: { projectId, doorId },
         data: { isAssembled: true, assembledAt: doneAt, assembledById: userId },
@@ -2183,7 +2185,7 @@ export class CutListService {
           completedAt: doneAt,
           completedQuota: 1,
           durationSeconds: frameTask.startedAt
-            ? Math.max(0, Math.floor((doneAt.getTime() - frameTask.startedAt.getTime()) / 1000))
+            ? frameTask.durationSeconds + workingSecondsBetween(frameTask.startedAt, doneAt, wh)
             : frameTask.durationSeconds,
         },
       })

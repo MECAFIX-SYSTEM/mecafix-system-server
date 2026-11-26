@@ -64,8 +64,8 @@ export class DoorAssignmentsController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Giai đoạn 1: giao từng bộ cửa cho thợ lắp khung (hạn chót = ngày hẹn thi công)',
     description:
-      'Dự án ở PRODUCTION_CONFIRMED hoặc MANUFACTURING (xếp lịch trước được; thợ chỉ bấm bắt đầu được khi dự án MANUFACTURING). ' +
-      'Bộ cửa chưa QC khung đạt. Việc phải kết thúc trước ngày hẹn thi công.' +
+      'Dự án phải ở MANUFACTURING (thợ chỉ bấm bắt đầu được khi dự án MANUFACTURING). ' +
+      'Bộ cửa chưa QC khung đạt. Việc phải kết thúc trước ngày hẹn thi công (nếu đã có mốc này).' +
       ASSIGN_DESCRIPTION,
   })
   assignFrame(
@@ -82,7 +82,7 @@ export class DoorAssignmentsController {
     summary:
       '[CHỦ XƯỞNG] Giai đoạn 2: giao từng bộ cửa (khung + kính) cho thợ thi công (từ ngày hẹn thi công đến ngày bàn giao)',
     description:
-      'Dự án từ PRODUCTION_CONFIRMED đến INSTALLING (thợ chỉ bấm bắt đầu được khi dự án INSTALLING). Bộ cửa chưa nghiệm thu lắp đặt đạt.' +
+      'Dự án ở MANUFACTURING / READY_TO_SHIP / INSTALLING (thợ bấm bắt đầu khi READY_TO_SHIP hoặc INSTALLING, và tới ngày hẹn thi công). Bộ cửa chưa nghiệm thu lắp đặt đạt.' +
       ASSIGN_DESCRIPTION,
   })
   assignSite(
@@ -99,8 +99,8 @@ export class DoorAssignmentsController {
     summary:
       '[QC / CHỦ XƯỞNG] Giai đoạn 3: giao từng bộ cửa cho thợ vệ sinh bàn giao (sau thi công, trước ngày bàn giao)',
     description:
-      'Dự án từ PRODUCTION_CONFIRMED đến HANDING_OVER. Nếu bộ cửa đã có task thi công chưa xong thì vệ sinh phải bắt đầu sau hạn thi công của bộ đó. ' +
-      'Dự án đang QC_PASSED sẽ tự chuyển HANDING_OVER sau lần giao đầu tiên. Thợ bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start rồi báo xong qua POST /door-assignments/tasks/{taskId}/complete-cleaning.' +
+      'Dự án ở MANUFACTURING / READY_TO_SHIP / INSTALLING (thợ chỉ bắt đầu và báo xong khi INSTALLING). Nếu bộ cửa đã có task thi công chưa xong thì vệ sinh phải bắt đầu sau hạn thi công của bộ đó. ' +
+      'Thợ bấm bắt đầu qua POST /projects/work-tasks/{taskId}/start rồi báo xong qua POST /door-assignments/tasks/{taskId}/complete-cleaning.' +
       ASSIGN_DESCRIPTION,
   })
   assignCleaning(

@@ -70,13 +70,24 @@ export class InstallationAssignmentController {
   myAppointments(@CurrentUser() user: User) {
     return this.service.myAppointments({ id: user.id, role: user.role })
   }
+  @Get('reschedule-needed')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Danh sách dự án đang chờ dời lịch thi công',
+    description:
+      'Dự án INSTALLING có installScheduledAt <= hiện tại và còn task thi công TODO chưa bắt đầu (thường sau khi chốt ca). ' +
+      'doorsNotPassed = số bộ chưa nghiệm thu lắp đặt. Chủ xưởng chọn ngày mới qua PATCH /install-assignment/projects/{id}/schedule.',
+  })
+  rescheduleNeeded() {
+    return this.service.rescheduleNeeded()
+  }
 
   @Patch('projects/:projectId/schedule')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Nhập ngày giờ thi công chính thức, hệ thống tự giao thợ thi công + QC',
     description:
-      'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP. Chặn cứng: giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút và đúng thứ tự các mốc. ' +
+      'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP / INSTALLING. Chặn cứng: .. giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút và đúng thứ tự các mốc. ' +
       'NGÀY TƯƠNG LAI: tự giao thợ thi công + QC ngay, chủ xưởng sửa tay qua POST /door-assignments/projects/{id}/site, thợ + QC xem ở GET /install-assignment/my-appointments, tới ngày task tự mở. ' +
       'HÔM NAY: ngoài giao thợ thi công còn kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh (productionCheck). ' +
       'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. ' +

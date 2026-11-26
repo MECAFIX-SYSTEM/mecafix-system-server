@@ -28,7 +28,7 @@ export const DEFAULT_AUTO_ASSIGNMENT_CONFIG: AutoAssignmentConfigValues = {
   minQcOnWorkshop: 1,
   nearDeadlinePercent: 25,
   workDayStart: '08:00',
-  workDayEnd: '17:30',
+  workDayEnd: '17:00',
 }
 
 export const AUTO_ASSIGNMENT_CONFIG_KEYS = Object.keys(

@@ -1,13 +1,16 @@
 /**
- * production-assignment.planner.ts - HÀM THUẦN (không đụng DB) cho luồng phân công tự động khi đi sản xuất.
+- production-assignment.planner.ts - HÀM THUẦN (không đụng DB) cho luồng phân công tự động khi đi sản xuất.
  *
- * Không chia chặng. Thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
- * Lắp khung: mọi bộ cửa nhận NGUYÊN khung đó (planFrameAssignmentsFlat), không chia lát giờ.
- * Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo, không dùng để chia việc.
+- Không chia chặng. Thợ cắt và thợ lắp khung cùng nhận khung [giờ bắt đầu, hạn chót] (getAssignWindow).
+- Lắp khung: mọi bộ cửa nhận NGUYÊN khung đó (planFrameAssignmentsFlat), không chia lát giờ.
+- Tỷ lệ 60/40 trong cấu hình chỉ dùng để ước tính hạn chót xưởng và cảnh báo, không dùng để chia việc.
  */
 
 import { TaskStatus } from '@prisma/client'
 import { startOfVnDay } from '../door-assignments/door-task.constants'
+import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
+import { getScaleRule } from '../system-config/auto-assignment.calculator'
+import { WorkHours, addWorkingMinutes, snapToWork } from './working-time.util'
 
 const MINUTE_MS = 60_000
 const DAY_MS = 86_400_000
@@ -20,7 +23,7 @@ export interface BusySlot {
 export interface WorkerCandidate {
   id: string
   fullName: string
-  /** Điểm độ bận: mỗi việc đang mở = 1, việc gặp khách (đo / thi công) = 2 */
+  /** Số việc đang mở có khung giờ giao với ngày đang xét (mỗi việc = 1) */
   load: number
   busy: BusySlot[]
 }
@@ -81,10 +84,10 @@ export function buildFrameSlots(
 }
 
 /**
- * (Cũ, còn dùng trong spec) Giao các bộ cửa cho thợ lắp khung theo từng lát giờ.
- *  - SINGLE: có 1 thợ rảnh ở MỌI khung giờ -> giao hết cho thợ ít việc nhất.
- *  - SPLIT : không ai rảnh trọn khung -> mỗi bộ giao cho thợ rảnh, ít việc nhất ở khung giờ của bộ đó.
- *  - Bộ nào không ai rảnh được trả về unassigned để chủ xưởng xử lý tay.
+- (Cũ, còn dùng trong spec) Giao các bộ cửa cho thợ lắp khung theo từng lát giờ.
+-  - SINGLE: có 1 thợ rảnh ở MỌI khung giờ -> giao hết cho thợ ít việc nhất.
+-  - SPLIT : không ai rảnh trọn khung -> mỗi bộ giao cho thợ rảnh, ít việc nhất ở khung giờ của bộ đó.
+-  - Bộ nào không ai rảnh được trả về unassigned để chủ xưởng xử lý tay.
  */
 export function planFrameAssignments(candidates: WorkerCandidate[], slots: FrameSlot[]): FramePlanResult {
   const full = candidates
@@ -115,10 +118,10 @@ export function planFrameAssignments(candidates: WorkerCandidate[], slots: Frame
 }
 
 /**
- * [MỚI] Lắp khung là việc xưởng: MỌI bộ cửa nhận NGUYÊN khung [start, end], không chia lát giờ.
- *  - Thợ "rảnh" = không có việc chặn (do caller đưa vào busy) chồng lên khung giờ.
- *  - Mỗi bộ giao cho thợ rảnh đang có ít việc nhất (tính cả các bộ vừa giao trong lần chạy này).
- *  - Không ai rảnh -> toàn bộ vào unassigned.
+- [MỚI] Lắp khung là việc xưởng: MỌI bộ cửa nhận NGUYÊN khung [start, end], không chia lát giờ.
+-  - Thợ "rảnh" = không có việc chặn (do caller đưa vào busy) chồng lên khung giờ.
+-  - Mỗi bộ giao cho thợ rảnh đang có ít việc nhất (tính cả các bộ vừa giao trong lần chạy này).
+-  - Không ai rảnh -> toàn bộ vào unassigned.
  */
 export function planFrameAssignmentsFlat(
   candidates: WorkerCandidate[],
@@ -160,11 +163,11 @@ const toMinutes = (hhmm: string) => {
 }
 
 /**
- * Khung giờ giao việc: [bắt đầu, hạn chót].
- *  - Đang trong ca: bắt đầu ngay.
- *  - Trước ca: giờ vào ca hôm nay. Sau ca: giờ vào ca ngày mai.
- *  - Nếu ca kế tiếp quá sát hạn chót thì bắt đầu ngay.
- * null nếu hạn chót còn dưới 2 phút.
+- Khung giờ giao việc: [bắt đầu, hạn chót].
+-  - Đang trong ca: bắt đầu ngay.
+-  - Trước ca: giờ vào ca hôm nay. Sau ca: giờ vào ca ngày mai.
+-  - Nếu ca kế tiếp quá sát hạn chót thì bắt đầu ngay.
+- null nếu hạn chót còn dưới 2 phút.
  */
 export function getAssignWindow(
   now: Date,
@@ -184,8 +187,8 @@ export function getAssignWindow(
 }
 
 /**
- * Việc CHƯA BẮT ĐẦU của các ngày trước (hết ca mà thợ chưa làm): coi như chưa giao,
- * ngày làm việc mới xếp lại cho thợ rảnh. Việc đã bắt đầu / đang làm lại thì giữ nguyên với thợ đó.
+- Việc CHƯA BẮT ĐẦU của các ngày trước (hết ca mà thợ chưa làm): coi như chưa giao,
+- ngày làm việc mới xếp lại cho thợ rảnh. Việc đã bắt đầu / đang làm lại thì giữ nguyên với thợ đó.
  */
 export const isStaleUnstartedTask = (
   t: { status: TaskStatus; startedAt: Date | null; dueAt: Date | null },
@@ -195,3 +198,119 @@ export const isStaleUnstartedTask = (
   t.startedAt === null &&
   t.dueAt !== null &&
   t.dueAt.getTime() < startOfVnDay(now).getTime()
+
+// ---------------------------------------------------------------------------
+// [MỚI] Chia quỹ giờ sản xuất theo quy mô đơn và xếp lịch nối tiếp theo GIỜ LÀM
+// ---------------------------------------------------------------------------
+/** Số giờ tối thiểu theo quy mô đơn (2-4-6 ngày), coi như giờ làm việc */
+export const pickOrderMinHours = (doorCount: number, cfg: AutoAssignmentConfigValues) =>
+  getScaleRule(doorCount, cfg).minHours
+
+/**
+- Tổng giờ sản xuất = minHours x manufacturingPercent%. Chia ~40% cắt, ~60% lắp khung.
+- perDoorMinutes = thời lượng MỖI bộ cửa khi lắp khung (tối thiểu 15 phút).
+ */
+export function splitProductionMinutes(doorCount: number, cfg: AutoAssignmentConfigValues) {
+  const minHours = pickOrderMinHours(doorCount, cfg)
+  const totalMinutes = Math.round((minHours * 60 * cfg.manufacturingPercent) / 100)
+  const cutMinutes = Math.round(totalMinutes * 0.4)
+  const frameTotalMinutes = totalMinutes - cutMinutes
+  const perDoorMinutes = Math.max(Math.round(frameTotalMinutes / Math.max(doorCount, 1)), 15)
+  return { minHours, totalMinutes, cutMinutes, frameTotalMinutes, perDoorMinutes }
+}
+
+export interface EarliestJob {
+  id: string
+  code: string
+  /** phút LÀM VIỆC */
+  minutes: number
+}
+
+export interface EarliestAssignment {
+  jobId: string
+  jobCode: string
+  workerId: string
+  workerName: string
+  start: Date
+  end: Date
+  minutes: number
+}
+
+export interface EarliestUnassigned {
+  jobId: string
+  jobCode: string
+  minutes: number
+  reason: string
+  /** Giờ sớm nhất có thợ rảnh (null nếu không có thợ nào) */
+  suggestedAt: Date | null
+}
+
+export interface EarliestResult {
+  assignments: EarliestAssignment[]
+  unassigned: EarliestUnassigned[]
+}
+
+/** Giờ bắt đầu sớm nhất >= from mà thợ rảnh trọn `minutes` phút làm việc */
+function earliestSlot(w: WorkerCandidate, minutes: number, from: Date, wh: WorkHours) {
+  let start = snapToWork(from, wh)
+  for (let i = 0; i < 200; i++) {
+    const end = addWorkingMinutes(start, minutes, wh)
+    const blockers = w.busy.filter((b) => overlaps(start, end, b.start, b.end))
+    if (blockers.length === 0) return { start, end }
+    start = snapToWork(new Date(Math.min(...blockers.map((b) => b.end.getTime()))), wh)
+  }
+  return { start, end: addWorkingMinutes(start, minutes, wh) }
+}
+
+/**
+- Mỗi việc giao cho thợ rảnh SỚM NHẤT, nối tiếp theo giờ làm, không chồng giờ.
+- end > ceiling thì vào unassigned kèm suggestedAt. Cũng dùng làm findEarliestFree() cho luồng thi công.
+ */
+export function scheduleEarliest(
+  workers: WorkerCandidate[],
+  jobs: EarliestJob[],
+  from: Date,
+  ceiling: Date | null,
+  wh: WorkHours,
+): EarliestResult {
+  const pool = workers.map((w) => ({ ...w, busy: [...w.busy] }))
+  const assignments: EarliestAssignment[] = []
+  const unassigned: EarliestUnassigned[] = []
+
+  for (const job of jobs) {
+    const miss = (reason: string, suggestedAt: Date | null) =>
+      unassigned.push({ jobId: job.id, jobCode: job.code, minutes: job.minutes, reason, suggestedAt })
+
+    let best: { w: WorkerCandidate; start: Date; end: Date } | null = null
+    for (const w of pool) {
+      const s = earliestSlot(w, job.minutes, from, wh)
+      const better =
+        !best ||
+        s.end.getTime() < best.end.getTime() ||
+        (s.end.getTime() === best.end.getTime() &&
+          (w.load - best.w.load || w.fullName.localeCompare(best.w.fullName) || w.id.localeCompare(best.w.id)) < 0)
+      if (better) best = { w, ...s }
+    }
+
+    if (!best) {
+      miss('Không có thợ nào đang hoạt động.', null)
+      continue
+    }
+    if (ceiling && best.end.getTime() > ceiling.getTime()) {
+      miss('Không thợ nào làm xong trước hạn chót.', best.start)
+      continue
+    }
+    best.w.busy.push({ start: best.start, end: best.end })
+    best.w.load += 1
+    assignments.push({
+      jobId: job.id,
+      jobCode: job.code,
+      workerId: best.w.id,
+      workerName: best.w.fullName,
+      start: best.start,
+      end: best.end,
+      minutes: job.minutes,
+    })
+  }
+  return { assignments, unassigned }
+}
