@@ -95,23 +95,31 @@ describe('ProjectsService.markProjectQcPassed', () => {
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-qc' })
 
-    // door.count: first call = totalDoors, second call = siteNotPassed=0, third call = handoverNotPassed=0
+    // door.count: first call = totalDoors, second call = rejectedDoors=0
     tx.door.count
       .mockResolvedValueOnce(TOTAL_DOORS) // totalDoors
-      .mockResolvedValueOnce(0) // siteNotPassed
-      .mockResolvedValueOnce(0) // handoverNotPassed
+      .mockResolvedValueOnce(0) // rejectedDoors = 0
   })
 
   // ─────────────────────────────────────────────────────────────────────────────
   // SUCCESS CASE
   // ─────────────────────────────────────────────────────────────────────────────
-  it('should transition project from INSTALLING to QC_PASSED when all doors pass both QC checks', async () => {
+  it('should transition project from INSTALLING to QC_PASSED and sync all doors to PASSED', async () => {
     const result = await service.markProjectQcPassed(PROJECT_ID, INSPECTOR_ID)
 
     expect(result).toMatchObject({
       message: expect.stringContaining('QC_PASSED'),
       project: { id: PROJECT_ID, code: PROJECT_CODE, status: ProjectStatus.QC_PASSED },
       totalDoors: TOTAL_DOORS,
+    })
+
+    // syncs doors to PASSED for both site and handover
+    expect(tx.door.updateMany).toHaveBeenCalledWith({
+      where: { projectId: PROJECT_ID },
+      data: expect.objectContaining({
+        siteQcStatus: QcItemStatus.PASSED,
+        handoverQcStatus: QcItemStatus.PASSED,
+      }),
     })
 
     // updateMany called with correct condition
@@ -170,13 +178,13 @@ describe('ProjectsService.markProjectQcPassed', () => {
   })
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // ERROR: Some doors have not passed site QC (siteQcStatus ≠ PASSED)
+  // ERROR: Some doors are REJECTED (siteQcStatus = REJECTED)
   // ─────────────────────────────────────────────────────────────────────────────
-  it('should throw BadRequestException when some doors have not passed site QC', async () => {
+  it('should throw BadRequestException when some doors are REJECTED', async () => {
     tx.door.count.mockReset()
     tx.door.count
       .mockResolvedValueOnce(TOTAL_DOORS) // totalDoors
-      .mockResolvedValueOnce(2) // siteNotPassed = 2
+      .mockResolvedValueOnce(2) // rejectedDoors = 2
 
     let caughtError: unknown
     try {
@@ -185,44 +193,14 @@ describe('ProjectsService.markProjectQcPassed', () => {
       caughtError = e
     }
     expect(caughtError).toBeInstanceOf(BadRequestException)
-    expect((caughtError as BadRequestException).message).toMatch(/siteQcStatus/)
+    expect((caughtError as BadRequestException).message).toMatch(/REJECTED/)
   })
 
-  it('should include the count of non-passing doors in site QC error message', async () => {
+  it('should include the count of rejected doors in error message', async () => {
     tx.door.count.mockReset()
-    tx.door.count.mockResolvedValueOnce(TOTAL_DOORS).mockResolvedValueOnce(3) // 3 doors not passed
+    tx.door.count.mockResolvedValueOnce(TOTAL_DOORS).mockResolvedValueOnce(3) // 3 doors rejected
 
     await expect(service.markProjectQcPassed(PROJECT_ID, INSPECTOR_ID)).rejects.toThrow(/3\/5/)
-  })
-
-  // ─────────────────────────────────────────────────────────────────────────────
-  // ERROR: All site QC passed but some handover QC not passed
-  // ─────────────────────────────────────────────────────────────────────────────
-  it('should throw BadRequestException when all site QC passed but some handover QC not passed', async () => {
-    tx.door.count.mockReset()
-    tx.door.count
-      .mockResolvedValueOnce(TOTAL_DOORS) // totalDoors
-      .mockResolvedValueOnce(0) // siteNotPassed = 0  ✓
-      .mockResolvedValueOnce(1) // handoverNotPassed = 1  ✗
-
-    let caughtError: unknown
-    try {
-      await service.markProjectQcPassed(PROJECT_ID, INSPECTOR_ID)
-    } catch (e) {
-      caughtError = e
-    }
-    expect(caughtError).toBeInstanceOf(BadRequestException)
-    expect((caughtError as BadRequestException).message).toMatch(/handoverQcStatus/)
-  })
-
-  it('should include the count of non-passing doors in handover QC error message', async () => {
-    tx.door.count.mockReset()
-    tx.door.count
-      .mockResolvedValueOnce(TOTAL_DOORS)
-      .mockResolvedValueOnce(0) // site all pass
-      .mockResolvedValueOnce(2) // handover: 2 not passed
-
-    await expect(service.markProjectQcPassed(PROJECT_ID, INSPECTOR_ID)).rejects.toThrow(/2\/5/)
   })
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -237,17 +215,13 @@ describe('ProjectsService.markProjectQcPassed', () => {
   // ─────────────────────────────────────────────────────────────────────────────
   // Verify door.count called with correct Prisma where clauses
   // ─────────────────────────────────────────────────────────────────────────────
-  it('should check siteQcStatus with { not: PASSED } filter', async () => {
+  it('should check siteQcStatus with REJECTED filter', async () => {
     await service.markProjectQcPassed(PROJECT_ID, INSPECTOR_ID)
 
     const doorCountCalls = tx.door.count.mock.calls
-    // 2nd call = siteNotPassed check
+    // 2nd call = rejected check
     expect(doorCountCalls[1][0]).toMatchObject({
-      where: { projectId: PROJECT_ID, siteQcStatus: { not: QcItemStatus.PASSED } },
-    })
-    // 3rd call = handoverNotPassed check
-    expect(doorCountCalls[2][0]).toMatchObject({
-      where: { projectId: PROJECT_ID, handoverQcStatus: { not: QcItemStatus.PASSED } },
+      where: { projectId: PROJECT_ID, siteQcStatus: QcItemStatus.REJECTED },
     })
   })
 })

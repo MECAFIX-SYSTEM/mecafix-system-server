@@ -5,7 +5,7 @@ import { GlassOrderStatus, ProjectStatus, QcItemStatus, QcStage, TaskStatus, Tas
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { PrismaService } from '../../../database/prisma.service'
 import { ProjectsService } from '../projects.service'
-import { QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
+import { QcEvidenceFile, QcEvidenceStorageService } from '../../qc/qc-evidence-storage.service'
 import { QcEvidenceCategory } from '../../qc/dto/qc-evidence-category.enum'
 import { QcOverviewTab } from '../dto/query-qc-overview.dto'
 
@@ -73,6 +73,9 @@ describe('ProjectsService production QC flow', () => {
   }
   const evidenceStorage = {
     assertEvidenceKeys: jest.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    upload: jest
+      .fn<(...args: unknown[]) => Promise<{ key: string }>>()
+      .mockResolvedValue({ key: 'final-evidence-key' }),
   }
   const service = new ProjectsService(
     prisma as unknown as PrismaService,
@@ -1079,9 +1082,21 @@ describe('ProjectsService production QC flow', () => {
       })
       tx.auditLog.create.mockResolvedValue({})
 
-      const result = await service.completeHandover('project-1', 'owner-1', {
-        note: 'Bàn giao sạch sẽ, đúng tiến độ',
-      })
+      const mockFile = {
+        buffer: Buffer.from('fake'),
+        originalname: 'receipt.png',
+        mimetype: 'image/png',
+        size: 1024,
+      } as unknown as QcEvidenceFile
+
+      const result = await service.completeHandover(
+        'project-1',
+        'owner-1',
+        {
+          note: 'Bàn giao sạch sẽ, đúng tiến độ',
+        },
+        mockFile,
+      )
 
       expect(result.project.status).toBe(ProjectStatus.HANDED_OVER)
       expect(result.message).toContain('HANDED_OVER')

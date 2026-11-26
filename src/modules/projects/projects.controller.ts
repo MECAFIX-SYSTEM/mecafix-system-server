@@ -871,13 +871,13 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   @Roles(UserRole.QC_INSPECTOR, UserRole.SHOP_OWNER)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @ApiOperation({
-    summary: '[QC] Chuyển dự án sang QC_PASSED khi tất cả cửa đạt lắp đặt và vệ sinh',
+    summary: '[QC] Chuyển dự án sang QC_PASSED (đồng bộ đạt cả lắp đặt và vệ sinh)',
     description:
-      'QC_INSPECTOR xác nhận toàn bộ bộ cửa đã đạt nghiệm thu lắp đặt (siteQcStatus = PASSED) và nghiệm thu vệ sinh bàn giao (handoverQcStatus = PASSED). Dự án chuyển từ INSTALLING sang QC_PASSED.',
+      'QC_INSPECTOR (hoặc SHOP_OWNER) xác nhận nghiệm thu công trình. Hệ thống tự động đồng bộ tất cả cửa sang PASSED (lắp đặt & vệ sinh bàn giao) nếu không có bộ cửa nào bị REJECTED. Dự án chuyển từ INSTALLING sang QC_PASSED.',
   })
   @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
   @ApiResponse({ status: 200, description: 'Dự án đã chuyển sang QC_PASSED thành công' })
-  @ApiResponse({ status: 400, description: 'Còn cửa chưa đạt QC lắp đặt hoặc vệ sinh' })
+  @ApiResponse({ status: 400, description: 'Còn cửa bị đánh giá không đạt (REJECTED)' })
   markProjectQcPassed(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.projectsService.markProjectQcPassed(id, user.sub)
   }
