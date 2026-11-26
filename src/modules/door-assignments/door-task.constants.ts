@@ -11,9 +11,9 @@ export const DOOR_TASK_TYPES: TaskType[] = [
 ]
 
 /**
- * Task sản xuất ở xưởng: KHÔNG có lịch hẹn với khách nên không khóa theo ngày/giờ hẹn.
- * Thợ được giao là thấy và bấm bắt đầu ngay (miễn trạng thái dự án cho phép, kiểm ở startWorkTask).
- * plannedStartAt của các task này chỉ dùng để chia khung giờ và tránh xếp trùng thợ.
+- Task sản xuất ở xưởng: KHÔNG có lịch hẹn với khách nên không khóa theo ngày/giờ hẹn.
+- Thợ được giao là thấy và bấm bắt đầu ngay (miễn trạng thái dự án cho phép, kiểm ở startWorkTask).
+- plannedStartAt của các task này chỉ dùng để chia khung giờ và tránh xếp trùng thợ.
  */
 export const NO_APPOINTMENT_TASK_TYPES: TaskType[] = [TaskType.CUT_ALUMINUM, TaskType.FRAME_ASSEMBLY]
 
@@ -24,11 +24,11 @@ export const ACTIVE_TASK_STATUSES: TaskStatus[] = [TaskStatus.TODO, TaskStatus.I
 export const CLEANING_PROJECT_STATUSES: ProjectStatus[] = [ProjectStatus.INSTALLING]
 
 /**
- * Trạng thái dự án cho phép XẾP LỊCH (giao việc) từng giai đoạn.
- * Từ PRODUCTION_CONFIRMED (đã nhận cọc, chốt làm) là xếp lịch trước được.
- * Việc BẮT ĐẦU làm vẫn bị chặn theo trạng thái ở projects.service.startWorkTask
- * (lắp khung: MANUFACTURING, thi công: INSTALLING, vệ sinh: CLEANING_PROJECT_STATUSES).
- * Muốn xếp lịch cả khi mới QUOTED thì thêm ProjectStatus.QUOTED vào các mảng bên dưới.
+- Trạng thái dự án cho phép XẾP LỊCH (giao việc) từng giai đoạn.
+- Từ MANUFACTURING (đã chốt sản xuất) là xếp lịch trước được.
+- Việc BẮT ĐẦU làm vẫn bị chặn theo trạng thái ở projects.service.startWorkTask
+- (lắp khung: MANUFACTURING, thi công: INSTALLING, vệ sinh: CLEANING_PROJECT_STATUSES).
+- Muốn xếp lịch cả khi mới QUOTED thì thêm ProjectStatus.QUOTED vào các mảng bên dưới.
  */
 export const DOOR_TASK_PLANNING_STATUSES: Record<AssignKind, ProjectStatus[]> = {
   FRAME: [ProjectStatus.MANUFACTURING],
@@ -56,9 +56,9 @@ export const isTaskOverdue = (
 ) => t.dueAt !== null && t.dueAt.getTime() < now.getTime() && t.completedAt === null && t.status !== TaskStatus.DONE
 
 /**
- * Đã tới giờ bắt đầu dự kiến mà thợ vẫn chưa bấm bắt đầu.
- * Việc sản xuất (cắt nhôm, lắp khung) không có lịch hẹn khách nên KHÔNG BAO GIỜ "trễ giờ bắt đầu"
- * (truyền taskType để được miễn, giống getStartGate).
+- Đã tới giờ bắt đầu dự kiến mà thợ vẫn chưa bấm bắt đầu.
+- Việc sản xuất (cắt nhôm, lắp khung) không có lịch hẹn khách nên KHÔNG BAO GIỜ "trễ giờ bắt đầu"
+- (truyền taskType để được miễn, giống getStartGate).
  */
 export const isTaskLateStart = (
   t: { plannedStartAt: Date | null; startedAt: Date | null; status: TaskStatus; taskType?: TaskType },
@@ -81,11 +81,11 @@ export const startOfVnDay = (d: Date) =>
   new Date(Math.floor((d.getTime() + VN_OFFSET_MS) / DAY_MS) * DAY_MS - VN_OFFSET_MS)
 
 /**
- * Cổng bắt đầu của task TODO:
- *  - isBeforeStartDay: chưa tới NGÀY hẹn (theo giờ VN) -> không được thấy / không được nhận
- *  - canStartNow: đã tới GIỜ hẹn (trừ sai lệch đồng hồ) -> được bấm bắt đầu
+- Cổng bắt đầu của task TODO:
+-  - isBeforeStartDay: chưa tới NGÀY hẹn (theo giờ VN) -> không được thấy / không được nhận
+-  - canStartNow: đã tới GIỜ hẹn (trừ sai lệch đồng hồ) -> được bấm bắt đầu
  *
- * Task sản xuất (cắt nhôm, lắp khung) không có hẹn khách nên LUÔN mở: truyền taskType để được miễn cổng.
+- Task sản xuất (cắt nhôm, lắp khung) không có hẹn khách nên LUÔN mở: truyền taskType để được miễn cổng.
  */
 export function getStartGate(
   t: { status: TaskStatus; plannedStartAt: Date | null; taskType?: TaskType },

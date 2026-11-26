@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import {
   BadRequestException,
@@ -27,7 +28,6 @@ import { PreviewSurveySlotDto } from './dto/preview-survey-slot.dto'
 type Db = Prisma.TransactionClient | PrismaService
 
 const MINUTE_MS = 60_000
-const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
 /** Quét các ca đo của thợ trong N ngày tới để gợi ý mốc giờ trống */
 const SUGGEST_LOOKAHEAD_DAYS = 14
@@ -160,29 +160,10 @@ export class SurveyAssignmentService {
     }
   }
 
-  private deliveryWarnings(surveyAt: Date, deliveryAt: Date, cfg: AutoAssignmentConfigValues): string[] {
-    const gapHours = (deliveryAt.getTime() - surveyAt.getTime()) / HOUR_MS
-    const gap = Math.round(gapHours * 10) / 10
-    const days = (h: number) => `${Math.round((h / 24) * 10) / 10} ngày`
-
-    if (gapHours < cfg.smallOrderMinHours) {
-      return [
-        `Từ lúc đo đến lúc bàn giao chỉ còn ${gap}h, thấp hơn mức tối thiểu ${cfg.smallOrderMinHours}h (${days(cfg.smallOrderMinHours)}) của đơn nhỏ. Đơn rất dễ bị ĐƠN GẤP.`,
-      ]
-    }
-    if (gapHours < cfg.mediumOrderMinHours) {
-      return [
-        `Khoảng cách ${gap}h chỉ đủ cho đơn nhỏ (tối đa ${cfg.smallOrderMaxDoors} bộ cửa). Đơn vừa cần tối thiểu ${cfg.mediumOrderMinHours}h (${days(cfg.mediumOrderMinHours)}).`,
-      ]
-    }
-    if (gapHours < cfg.largeOrderMinHours) {
-      return [
-        `Khoảng cách ${gap}h chỉ đủ cho đơn vừa (tối đa ${cfg.mediumOrderMaxDoors} bộ cửa). Đơn lớn cần tối thiểu ${cfg.largeOrderMinHours}h (${days(cfg.largeOrderMinHours)}).`,
-      ]
-    }
+  /** [A4] Tạm tắt cảnh báo định mức 2-4-6 ngày (giữ chữ ký hàm để planSlot không phải sửa) */
+  private deliveryWarnings(_surveyAt: Date, _deliveryAt: Date, _cfg: AutoAssignmentConfigValues): string[] {
     return []
   }
-
   /**
    * Với mỗi dự án, lấy lockMinutes của lần TỰ ĐỘNG phân công gần nhất (từ audit log).
    * Dùng để nhận ra task khảo sát do hệ thống tự xếp (dueAt = giờ đo + lock cũ),
