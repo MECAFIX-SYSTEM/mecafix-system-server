@@ -2991,6 +2991,9 @@ export class ProjectsService {
       })
       .catch(() => undefined)
 
+    // QC khung đạt = một bộ xong, thợ rảnh tay: quét các dự án còn thiếu thợ để giao bù
+    if (dto.isPassed) void this.productionAssignment?.topUpAll().catch(() => undefined)
+
     return {
       message: result.message,
       doorId: result.doorId,
@@ -4689,10 +4692,12 @@ export class ProjectsService {
         installerIds: project.assignedInstallers?.map((i) => i.id) ?? [],
       }
     })
-
     void this.notificationsService
       ?.notifyReadyToShip(result.project.code, id, result.installerIds)
       .catch(() => undefined)
+
+    // Dự án xong khâu sản xuất: thợ được giải phóng, giao bù cho dự án khác còn thiếu
+    void this.productionAssignment?.topUpAll().catch(() => undefined)
 
     return {
       message: result.message,

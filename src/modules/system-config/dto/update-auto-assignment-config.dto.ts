@@ -105,7 +105,7 @@ export class UpdateAutoAssignmentConfigDto {
   @Matches(HHMM, { message: 'workDayStart phải có dạng HH:mm (00:00 - 23:59)' })
   workDayStart?: string
 
-  @ApiPropertyOptional({ example: '17:30', description: 'Giờ kết thúc ca (HH:mm)' })
+  @ApiPropertyOptional({ example: '17:00', description: 'Giờ kết thúc ca (HH:mm)' })
   @IsOptional()
   @IsString()
   @Matches(HHMM, { message: 'workDayEnd phải có dạng HH:mm (00:00 - 23:59)' })

@@ -18,11 +18,19 @@
  *
  * Hạn chót hiệu lực = min(hạn chót xưởng, giờ thi công).
  */
-import { BadRequestException, Inject, Injectable, NotFoundException, Optional, forwardRef } from '@nestjs/common'
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+  forwardRef,
+} from '@nestjs/common'
 import { Prisma, ProjectStatus, QcItemStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { assertScheduleChain, fmtVn } from '../door-assignments/door-assignment-schedule.util'
-import { ACTIVE_TASK_STATUSES } from '../door-assignments/door-task.constants'
+import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
 import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
 import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
 import { NotificationsService } from '../notifications/notifications.service'
@@ -35,12 +43,15 @@ import {
   pickLeastBusy,
   planFrameAssignmentsFlat,
 } from './production-assignment.planner'
-import { WorkHours, snapToWork } from './working-time.util'
+import { WorkHours, hhmmToMinutes, snapToWork } from './working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
+import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
 
 const MINUTE_MS = 60_000
 const MAX_DURATION_MINUTES = 43_200 // trần của AssignmentDurationDto
+/** Chốt sản xuất trong N phút trước giờ hết ca thì báo chủ xưởng (giờ hết ca lấy từ DB) */
+const SHIFT_END_WARNING_MINUTES = 60
 
 export interface StepResult {
   step: 'CUTTER' | 'QC' | 'FRAME'
@@ -67,6 +78,10 @@ export interface RunOptions {
 
 @Injectable()
 export class ProductionAssignmentService {
+  private readonly logger = new Logger(ProductionAssignmentService.name)
+  /** Khóa chung: monitor, trigger QC và đổi cấu hình cùng gọi topUpAll nên không được chạy chồng */
+  private topUpRunning = false
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: AutoAssignmentConfigService,
@@ -185,13 +200,18 @@ export class ProductionAssignmentService {
 
     const cfg = await this.configService.get()
     const wh: WorkHours = { workDayStart: cfg.workDayStart, workDayEnd: cfg.workDayEnd }
-    const from = snapToWork(now, wh)
+    // Chốt ngoài giờ làm: xếp từ giờ vào ca kế tiếp. Nếu ca kế tiếp đã quá sát / quá hạn chót thì bắt đầu ngay.
+    let from = snapToWork(now, wh)
+    if (deadline.getTime() - from.getTime() < 2 * MINUTE_MS && deadline.getTime() - now.getTime() >= 2 * MINUTE_MS) {
+      from = now
+    }
     if (deadline.getTime() - from.getTime() < 2 * MINUTE_MS) {
       throw new BadRequestException(
         `Hạn chót ${fmtVn(deadline)} nằm ngoài giờ làm việc ${cfg.workDayStart} - ${cfg.workDayEnd} ` +
           `(ca kế tiếp bắt đầu ${fmtVn(from)}), hãy giao tay.`,
       )
     }
+    const shiftNotice = this.buildShiftNotice(now, from, cfg)
     const windowText = `${fmtVn(from)} - ${fmtVn(deadline)}`
     // Sản xuất không chia giờ từng khâu: mọi task cùng khung [from, deadline]
     const rawMinutes = (s: Date, e: Date) =>
@@ -322,11 +342,57 @@ export class ProductionAssignmentService {
         manufacturingDeadline: factoryDeadline.toISOString(),
         effectiveDeadline: deadline.toISOString(),
       },
+      shiftNotice,
       steps,
     }
 
     if (!dryRun) await this.persistAndNotify(project, ownerId, report, success, opts.quiet ?? false)
+    // Chỉ báo khi chủ xưởng chủ động chốt / chạy tay, không báo khi chạy ngầm (monitor, bù)
+    if (!dryRun && !opts.quiet && shiftNotice) {
+      void this.notificationsService
+        ?.sendToRoles([UserRole.SHOP_OWNER], {
+          title:
+            shiftNotice.kind === 'OUTSIDE_HOURS' ? 'Chốt sản xuất ngoài giờ làm việc' : 'Sắp hết ca khi chốt sản xuất',
+          content: `Dự án ${project.code}: ${shiftNotice.message}`,
+          type: NotificationType.TASK_OVERDUE,
+          referenceType: 'Project',
+          referenceId: project.id,
+          metadata: { kind: `SHIFT_${shiftNotice.kind}`, projectId: project.id, projectCode: project.code },
+        })
+        .catch(() => undefined)
+    }
     return report
+  }
+
+  /**
+   * Chốt sản xuất ngoài giờ làm, hoặc trong SHIFT_END_WARNING_MINUTES phút trước giờ hết ca:
+   * trả lời để chủ xưởng biết việc xưởng bắt đầu lúc nào. Trong ca và còn dư thời gian thì null.
+   */
+  private buildShiftNotice(now: Date, from: Date, cfg: AutoAssignmentConfigValues) {
+    const dayStart = startOfVnDay(now).getTime()
+    const shiftStart = dayStart + hhmmToMinutes(cfg.workDayStart) * MINUTE_MS
+    const shiftEnd = dayStart + hhmmToMinutes(cfg.workDayEnd) * MINUTE_MS
+    const t = now.getTime()
+    const startText = fmtVn(from)
+
+    if (t < shiftStart || t >= shiftEnd) {
+      return {
+        kind: 'OUTSIDE_HOURS' as const,
+        shiftEndsAt: new Date(shiftEnd).toISOString(),
+        startsAt: from.toISOString(),
+        message: `chốt lúc ngoài giờ làm việc (${cfg.workDayStart} - ${cfg.workDayEnd}), việc xưởng bắt đầu từ ${startText}.`,
+      }
+    }
+    const remainingMinutes = Math.floor((shiftEnd - t) / MINUTE_MS)
+    if (remainingMinutes <= SHIFT_END_WARNING_MINUTES) {
+      return {
+        kind: 'NEAR_SHIFT_END' as const,
+        shiftEndsAt: new Date(shiftEnd).toISOString(),
+        startsAt: from.toISOString(),
+        message: `chốt khi chỉ còn ${remainingMinutes} phút tới hết ca (${cfg.workDayEnd}), phần lớn việc sẽ làm từ ca kế tiếp.`,
+      }
+    }
+    return null
   }
 
   // ===========================================================================
@@ -377,21 +443,29 @@ export class ProductionAssignmentService {
 
   /** Monitor gọi mỗi 10 phút: quét mọi dự án đang sản xuất, điền thợ rảnh vào chỗ còn thiếu */
   async topUpAll(now = new Date()) {
-    const projects = await this.prisma.project.findMany({
-      where: {
-        status: ProjectStatus.MANUFACTURING,
-        manufacturingDeadline: { gt: new Date(now.getTime() + 2 * MINUTE_MS) },
-        productionConfirmedById: { not: null },
-      },
-      select: { id: true, productionConfirmedById: true },
-    })
-    let filled = 0
-    for (const p of projects) {
-      if (!p.productionConfirmedById) continue
-      const r = await this.topUpProject(p.id, p.productionConfirmedById)
-      if (!r.skipped && 'report' in r && r.report.steps.some((s) => s.status === 'ASSIGNED')) filled += 1
+    // Monitor, trigger QC và đổi cấu hình cùng gọi hàm này: đang chạy thì bỏ lượt, lần quét 10 phút sau sẽ bù
+    if (this.topUpRunning) return { checked: 0, filled: 0, skipped: true as const }
+    this.topUpRunning = true
+    try {
+      const projects = await this.prisma.project.findMany({
+        where: {
+          status: ProjectStatus.MANUFACTURING,
+          manufacturingDeadline: { gt: new Date(now.getTime() + 2 * MINUTE_MS) },
+          productionConfirmedById: { not: null },
+        },
+        select: { id: true, productionConfirmedById: true },
+      })
+      let filled = 0
+      for (const p of projects) {
+        if (!p.productionConfirmedById) continue
+        const r = await this.topUpProject(p.id, p.productionConfirmedById)
+        if ('error' in r && r.error) this.logger.warn(`Bù phân công dự án ${p.id} thất bại: ${r.error}`)
+        if (!r.skipped && 'report' in r && r.report.steps.some((s) => s.status === 'ASSIGNED')) filled += 1
+      }
+      return { checked: projects.length, filled, skipped: false as const }
+    } finally {
+      this.topUpRunning = false
     }
-    return { checked: projects.length, filled }
   }
 
   // ===========================================================================
