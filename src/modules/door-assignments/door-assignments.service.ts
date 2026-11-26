@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import {
   BadRequestException,
   ConflictException,
@@ -29,6 +30,7 @@ import {
 import {
   ProjectSchedule,
   assertScheduleChain,
+  assertWithinWorkHours,
   fmtVn,
   getKindWindow,
   rangesOverlap,
@@ -111,8 +113,8 @@ export class DoorAssignmentsService {
   ) {}
 
   /**
-   * project.assignedInstallers = các thợ đang có task theo bộ cửa.
-   * Luôn suy ra từ Task, không giao tay, để các API xem theo project vẫn chạy đúng.
+- project.assignedInstallers = các thợ đang có task theo bộ cửa.
+- Luôn suy ra từ Task, không giao tay, để các API xem theo project vẫn chạy đúng.
    */
   private async syncProjectInstallers(tx: Prisma.TransactionClient, projectId: string) {
     const rows = await tx.task.findMany({
@@ -191,6 +193,10 @@ export class DoorAssignmentsService {
             expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
           }
           assertScheduleChain(next)
+
+          const wh = await loadWorkHours(tx)
+          if (dto.surveyScheduledAt) assertWithinWorkHours(next.surveyScheduledAt as Date, wh, 'Giờ hẹn đo')
+          if (dto.installScheduledAt) assertWithinWorkHours(next.installScheduledAt as Date, wh, 'Giờ hẹn thi công')
 
           // Mốc mới không được làm các việc ĐÃ xếp lịch rơi ra ngoài khung giờ của giai đoạn
           // (task cũ chưa có plannedStartAt được bỏ qua)

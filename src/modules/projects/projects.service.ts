@@ -31,6 +31,7 @@ import { PrismaService } from '../../database/prisma.service'
 import {
   ProjectSchedule,
   assertScheduleChain,
+  assertWithinWorkHours,
   fmtVn,
   getKindWindow,
   rangesOverlap,
@@ -304,6 +305,14 @@ export class ProjectsService {
     if (!project) {
       throw new NotFoundException('Không tìm thấy hồ sơ công trình')
     }
+  }
+
+  /** Chặn cứng: giờ hẹn đo / hẹn thi công phải nằm trong giờ hành chính (chỉ kiểm mốc đang được gửi lên) */
+  private async assertAppointmentsInWorkHours(dto: { surveyScheduledAt?: string; installScheduledAt?: string }) {
+    if (!dto.surveyScheduledAt && !dto.installScheduledAt) return
+    const wh = await loadWorkHours(this.prisma)
+    if (dto.surveyScheduledAt) assertWithinWorkHours(new Date(dto.surveyScheduledAt), wh, 'Giờ hẹn đo')
+    if (dto.installScheduledAt) assertWithinWorkHours(new Date(dto.installScheduledAt), wh, 'Giờ hẹn thi công')
   }
 
   /**
@@ -640,11 +649,11 @@ export class ProjectsService {
       installScheduledAt: installAt,
       expectedDeliveryAt: deliveryAt,
     })
+    await this.assertAppointmentsInWorkHours(dto) // THÊM: chặn giờ hẹn ngoài giờ hành chính
     // Chặn cứng: bàn giao phải sau giờ hẹn đo + thời gian khóa ca đo
     if (surveyAt && deliveryAt && this.surveyAssignment) {
       await this.surveyAssignment.assertDeliveryAfterSurvey(surveyAt, deliveryAt)
     }
-
     const project = await this.prisma.project.create({
       data: {
         code: dto.code ?? `PRJ-${new Date().getFullYear()}-${randomUUID().toUpperCase()}`,
@@ -1519,6 +1528,7 @@ export class ProjectsService {
     }
     if (dto.surveyScheduledAt || dto.installScheduledAt || dto.expectedDeliveryAt) {
       assertScheduleChain(nextSchedule)
+      await this.assertAppointmentsInWorkHours(dto) // THÊM
     }
     // Task khảo sát bắt đầu theo ngày hẹn đo (nếu còn ở tương lai), ngược lại bắt đầu ngay
     const plannedStartAt = this.resolvePlannedStart(undefined, new Date(), nextSchedule.surveyScheduledAt)
@@ -5622,7 +5632,6 @@ export class ProjectsService {
         throw new ConflictException(`Mã công trình '${dto.code}' đã được sử dụng`)
       }
     }
-
     // Đổi mốc thời gian: kiểm tra thứ tự cả chuỗi và không làm lệch các việc theo bộ cửa đã xếp lịch
     const scheduleTouched =
       dto.surveyScheduledAt !== undefined ||
@@ -5639,6 +5648,7 @@ export class ProjectsService {
         expectedDeliveryAt: dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt,
       }
       assertScheduleChain(nextSchedule)
+      await this.assertAppointmentsInWorkHours(dto) // THÊM: chặn giờ hẹn ngoài giờ hành chính
       if (nextSchedule.surveyScheduledAt && nextSchedule.expectedDeliveryAt && this.surveyAssignment) {
         await this.surveyAssignment.assertDeliveryAfterSurvey(
           nextSchedule.surveyScheduledAt,
