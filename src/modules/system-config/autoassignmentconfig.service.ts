@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common'
+import { BadRequestException, Injectable, Logger } from '@nestjs/common'
+import { ModuleRef } from '@nestjs/core'
 import { PrismaService } from '../../database/prisma.service'
 import {
   AUTO_ASSIGNMENT_CONFIG_ID,
@@ -13,9 +14,18 @@ const toMinutes = (hhmm: string) => {
   return h * 60 + m
 }
 
+/** Đổi các thông số này thì phải chạy lại phân công sản xuất cho dự án còn thiếu */
+const HOURS_KEYS: (keyof AutoAssignmentConfigValues)[] = ['workDayStart', 'workDayEnd']
+
 @Injectable()
 export class AutoAssignmentConfigService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(AutoAssignmentConfigService.name)
+
+  constructor(
+    private readonly prisma: PrismaService,
+    /** Lấy ProductionAssignmentService lười (lúc cần) để không bị vòng phụ thuộc giữa 2 module */
+    private readonly moduleRef: ModuleRef,
+  ) {}
 
   private pick(row: Record<string, unknown>): AutoAssignmentConfigValues {
     const out: Record<string, unknown> = {}
@@ -90,6 +100,26 @@ export class AutoAssignmentConfigService {
     if (errors.length > 0) throw new BadRequestException(errors)
   }
 
+  /**
+   * Chạy lại phân công sản xuất cho các dự án còn thiếu thợ (thợ cắt / QC / thợ lắp khung).
+   * Dùng sau khi đổi giờ hành chính hoặc khôi phục mặc định. Lỗi không làm hỏng việc lưu cấu hình.
+   */
+  private async reopenProduction() {
+    try {
+      // import động: tránh vòng import file với productionassignment.service
+      const { ProductionAssignmentService } = await import('../productionAssignment/productionassignment.service')
+      const production = this.moduleRef.get(ProductionAssignmentService, { strict: false })
+      const result = await production.topUpAll()
+      return { triggered: true as const, ...result }
+    } catch (error) {
+      this.logger.error(
+        'Không chạy lại được phân công sản xuất sau khi đổi cấu hình',
+        error instanceof Error ? error.stack : '',
+      )
+      return { triggered: false as const, error: error instanceof Error ? error.message : 'Lỗi không xác định' }
+    }
+  }
+
   async update(dto: UpdateAutoAssignmentConfigDto, userId: string) {
     const current = await this.get()
     const merged = this.merge(current, dto)
@@ -120,11 +150,19 @@ export class AutoAssignmentConfigService {
       })
     })
 
+    // Đổi giờ hành chính: dự án nào đang thiếu thợ (do chốt lúc ngoài giờ / cấu hình cũ) thì giao bù ngay
+    const hoursChanged = changes.some((c) => HOURS_KEYS.includes(c.field))
+    const reopen = hoursChanged ? await this.reopenProduction() : null
+
     return {
       message:
         'Đã lưu cấu hình. Áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất. ' +
         'Thời gian khóa ca đo mới cũng được áp dụng ngay khi kiểm tra trùng lịch, kể cả với các ca đo tự động chưa bắt đầu; ' +
-        'ca đã bắt đầu và ca giao tay có thời hạn riêng giữ nguyên.',
+        'ca đã bắt đầu và ca giao tay có thời hạn riêng giữ nguyên.' +
+        (hoursChanged
+          ? ' Giờ hành chính thay đổi nên hệ thống đã chạy lại phân công cho các dự án sản xuất còn thiếu thợ.'
+          : ''),
+      reopenProduction: reopen,
       ...(await this.view()),
     }
   }
@@ -147,6 +185,7 @@ export class AutoAssignmentConfigService {
         },
       })
     })
-    return { message: 'Đã khôi phục cấu hình mặc định.', ...(await this.view()) }
+    const reopen = await this.reopenProduction()
+    return { message: 'Đã khôi phục cấu hình mặc định.', reopenProduction: reopen, ...(await this.view()) }
   }
 }
