@@ -635,9 +635,10 @@ model AutoAssignmentConfig {
   largeOrderMinHours  Int @default(144)
 
   // 3. Đo đạc, nhân sự, cảnh báo
-  surveySlotLockMinutes Int @default(180)
-  minQcOnWorkshop       Int @default(1)
-  nearDeadlinePercent   Int @default(25)
+  surveySlotLockMinutes  Int @default(180)
+  installSlotLockMinutes Int @default(240) // thời gian khóa 1 ca thi công
+  minQcOnWorkshop        Int @default(1)
+  nearDeadlinePercent    Int @default(25)
 
   // 4. Khung giờ hành chính (HH:mm)
   workDayStart           String @default("08:00")

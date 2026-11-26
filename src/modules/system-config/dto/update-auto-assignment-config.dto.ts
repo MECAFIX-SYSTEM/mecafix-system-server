@@ -5,8 +5,8 @@ import { IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator'
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/
 
 /**
- * Chỉ gửi field cần đổi. main.ts bật whitelist + forbidNonWhitelisted nên field lạ sẽ bị 400.
- * Hai tỷ lệ phần trăm: gửi 1 bên thì bên còn lại tự bù cho đủ 100%.
+- Chỉ gửi field cần đổi. main.ts bật whitelist + forbidNonWhitelisted nên field lạ sẽ bị 400.
+- Hai tỷ lệ phần trăm: gửi 1 bên thì bên còn lại tự bù cho đủ 100%.
  */
 export class UpdateAutoAssignmentConfigDto {
   // ---- 1. Tỷ lệ chia quỹ thời gian ----
@@ -81,6 +81,17 @@ export class UpdateAutoAssignmentConfigDto {
   @Min(15)
   @Max(720)
   surveySlotLockMinutes?: number
+
+  @ApiPropertyOptional({
+    example: 240,
+    description: 'Thời gian khóa 1 ca thi công (phút), mặc định 240 = 4 tiếng. Dùng để cảnh báo trùng ca.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(15)
+  @Max(720)
+  installSlotLockMinutes?: number
 
   @ApiPropertyOptional({ example: 1, description: 'Số QC tối thiểu trực tại xưởng khi có dự án MANUFACTURING' })
   @IsOptional()

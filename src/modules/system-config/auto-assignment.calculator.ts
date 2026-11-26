@@ -1,9 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /**
- * auto-assignment.calculator.ts - HÀM THUẦN (không đụng DB) áp dụng cấu hình vào luồng phân công tự động.
- * Service phân công lấy config bằng AutoAssignmentConfigService.get() (hoặc snapshot lưu trên dự án) rồi gọi các hàm này.
+- auto-assignment.calculator.ts - HÀM THUẦN (không đụng DB) áp dụng cấu hình vào luồng phân công tự động.
+- Service phân công lấy config bằng AutoAssignmentConfigService.get() (hoặc snapshot lưu trên dự án) rồi gọi các hàm này.
  */
 import { AutoAssignmentConfigValues } from './auto-assignment-config.defaults'
+import { snapToWork } from '../productionAssignment/working-time.util'
 
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
@@ -82,11 +83,11 @@ export function isSurveyConflict(a: Date, b: Date, cfg: AutoAssignmentConfigValu
 }
 
 /**
- * Tìm thợ đo rảnh quanh giờ hẹn.
- * @param busyStarts surveyorId -> giờ bắt đầu các ca đo đang giữ của thợ đó
- * - Có thợ rảnh: trả danh sách thợ rảnh.
- * - Tất cả kín lịch: gợi ý giờ trống tiếp theo = mốc kết thúc sớm nhất của các ca đang chặn.
- *   Nếu chủ xưởng vẫn lưu giờ trùng thì đơn được đánh dấu "Chưa có người đo (Trùng lịch)" để xử lý thủ công.
+- Tìm thợ đo rảnh quanh giờ hẹn.
+- @param busyStarts surveyorId -> giờ bắt đầu các ca đo đang giữ của thợ đó
+- - Có thợ rảnh: trả danh sách thợ rảnh.
+- - Tất cả kín lịch: gợi ý giờ trống tiếp theo = mốc kết thúc sớm nhất của các ca đang chặn.
+-   Nếu chủ xưởng vẫn lưu giờ trùng thì đơn được đánh dấu "Chưa có người đo (Trùng lịch)" để xử lý thủ công.
  */
 export function findSurveyorsForSlot(
   requestedAt: Date,
@@ -110,6 +111,39 @@ export function findSurveyorsForSlot(
     suggestedAt: new Date(Math.min(...blockingEnds)),
     needsManualAssign: true,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 3a'. Ca thi công: cảnh báo trùng lịch giữa các dự án
+// ---------------------------------------------------------------------------
+const MAX_INSTALL_SUGGEST_ITERATIONS = 20
+
+/**
+ * Các dự án khác có giờ hẹn thi công cách giờ mới < installSlotLockMinutes là trùng ca.
+ * Trùng thì gợi ý giờ gần nhất trống ca (đã đẩy vào giờ làm việc).
+ */
+export function planInstallSlot(
+  installAt: Date,
+  others: { code: string; at: Date }[],
+  cfg: AutoAssignmentConfigValues,
+) {
+  const lockMs = cfg.installSlotLockMinutes * MINUTE_MS
+  const conflicts = others.filter((o) => Math.abs(o.at.getTime() - installAt.getTime()) < lockMs)
+
+  let suggestedAt: Date | null = null
+  if (conflicts.length > 0) {
+    let t = installAt.getTime()
+    for (let i = 0; i < MAX_INSTALL_SUGGEST_ITERATIONS; i++) {
+      const blockers = others.filter((o) => Math.abs(o.at.getTime() - t) < lockMs)
+      if (blockers.length === 0) {
+        suggestedAt = new Date(t)
+        break
+      }
+      const next = Math.max(...blockers.map((b) => b.at.getTime())) + lockMs
+      t = snapToWork(new Date(next), cfg).getTime()
+    }
+  }
+  return { conflicts, suggestedAt }
 }
 
 // ---------------------------------------------------------------------------

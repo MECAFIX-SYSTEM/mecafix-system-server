@@ -1,10 +1,11 @@
 import { BadRequestException } from '@nestjs/common'
 import { AssignKind } from './door-task.constants'
+import { WorkHours, hhmmToMinutes } from '../productionAssignment/working-time.util'
 
 /**
- * 4 mốc thời gian của dự án:
- *   createdAt (ngày tạo) <= surveyScheduledAt (ngày hẹn đo) < installScheduledAt (ngày hẹn thi công)
- *   < expectedDeliveryAt (ngày bàn giao)
+- 4 mốc thời gian của dự án:
+-   createdAt (ngày tạo) <= surveyScheduledAt (ngày hẹn đo) < installScheduledAt (ngày hẹn thi công)
+-   < expectedDeliveryAt (ngày bàn giao)
  */
 export interface ProjectSchedule {
   createdAt: Date
@@ -23,6 +24,18 @@ export interface KindWindow {
 }
 
 export const fmtVn = (d: Date) => d.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false })
+
+/** Chặn cứng: giờ hẹn (đo / thi công) phải nằm trong giờ hành chính, thợ không làm ngoài giờ */
+export function assertWithinWorkHours(at: Date, wh: WorkHours, label: string) {
+  const vn = new Date(at.getTime() + 7 * 3_600_000) // Asia/Ho_Chi_Minh
+  const minutes = vn.getUTCHours() * 60 + vn.getUTCMinutes()
+  if (minutes < hhmmToMinutes(wh.workDayStart) || minutes >= hhmmToMinutes(wh.workDayEnd)) {
+    throw new BadRequestException(
+      `${label} (${fmtVn(at)}) nằm ngoài giờ hành chính ${wh.workDayStart} - ${wh.workDayEnd}. ` +
+        'Thợ không làm việc ngoài giờ, hãy chọn giờ trong ca.',
+    )
+  }
+}
 
 /** Kiểm tra thứ tự các mốc. Mốc nào chưa có thì bỏ qua. */
 export function assertScheduleChain(s: ProjectSchedule) {
@@ -46,12 +59,12 @@ export function assertScheduleChain(s: ProjectSchedule) {
 }
 
 /**
- * Khung giờ cho phép của từng giai đoạn:
- *   FRAME    (lắp khung)  : việc xưởng, KHÔNG bắt buộc có ngày hẹn thi công.
- *                           Có mốc thì làm hạn trên, không có thì không giới hạn
- *                           (hạn chót thực tế do ProductionAssignmentService.run() tính).
- *   SITE     (thi công)   : ngày hẹn thi công -> ngày bàn giao (bắt buộc đủ 2 mốc)
- *   CLEANING (vệ sinh)    : ngày hẹn thi công -> ngày bàn giao (và sau khi bộ đó thi công xong, kiểm ở service)
+- Khung giờ cho phép của từng giai đoạn:
+-   FRAME    (lắp khung)  : việc xưởng, KHÔNG bắt buộc có ngày hẹn thi công.
+-                           Có mốc thì làm hạn trên, không có thì không giới hạn
+-                           (hạn chót thực tế do ProductionAssignmentService.run() tính).
+-   SITE     (thi công)   : ngày hẹn thi công -> ngày bàn giao (bắt buộc đủ 2 mốc)
+-   CLEANING (vệ sinh)    : ngày hẹn thi công -> ngày bàn giao (và sau khi bộ đó thi công xong, kiểm ở service)
  */
 export function getKindWindow(kind: AssignKind, s: ProjectSchedule): KindWindow {
   if (kind === 'FRAME') {
