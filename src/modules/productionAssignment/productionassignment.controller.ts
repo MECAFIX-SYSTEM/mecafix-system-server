@@ -1,4 +1,4 @@
-import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger'
 import { User, UserRole } from '@prisma/client'
 import { IsBoolean, IsOptional } from 'class-validator'
@@ -24,6 +24,19 @@ export class RunProductionAssignDto {
 @ApiBearerAuth('JWT-auth')
 export class ProductionAssignmentController {
   constructor(private readonly service: ProductionAssignmentService) {}
+
+  @Get('projects/:projectId/preview-confirm')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xem trước cảnh báo TRƯỚC KHI bấm chốt sản xuất (không ghi DB)',
+    description:
+      'Dự án QUOTED (hoặc MANUFACTURING để xem lại). Trả canConfirm / errors (thiếu ngày bàn giao, giờ lắp đặt cố định sai thứ tự...), ' +
+      'warnings (chốt ngoài giờ làm / trong ngưỡng cuối ca, quỹ giờ LÀM VIỆC thật thấp hơn mức chuẩn, ĐƠN GẤP, mỗi bộ cửa dưới 15 phút), ' +
+      'shiftNotice, khung giờ giao việc dự kiến, hạn chót xưởng, số giờ làm việc thật còn lại. FE gọi trước khi gọi POST /projects/{id}/confirm-production.',
+  })
+  previewConfirm(@Param('projectId', ParseUUIDPipe) projectId: string) {
+    return this.service.previewConfirmation(projectId)
+  }
 
   @Post('projects/:projectId/run')
   @Roles(UserRole.SHOP_OWNER)

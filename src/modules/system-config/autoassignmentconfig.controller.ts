@@ -27,6 +27,29 @@ export class AutoAssignmentConfigController {
     return this.service.view()
   }
 
+  @Post('preview')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xem trước tác động của cấu hình mới (KHÔNG ghi DB)',
+    description:
+      'Gửi cùng body với PATCH. Trả valid / errors (lỗi chặn cứng), changes, warnings (cảnh báo mềm: ca đo / thi công dài hơn hoặc bằng cả ngày làm, ngưỡng cuối ca quá lớn, ' +
+      'bây giờ đang ngoài giờ / trong ngưỡng cuối ca theo cấu hình mới...) và impact (các lịch hẹn đo / thi công tương lai không còn nằm gọn trong giờ hành chính, số việc xưởng sẽ bị dời). ' +
+      'FE gọi API này khi chủ xưởng sửa form, hiện cảnh báo rồi mới cho bấm Lưu (PATCH).',
+  })
+  @ApiBody({
+    type: UpdateAutoAssignmentConfigDto,
+    examples: {
+      'Giờ làm 08:00-11:00, cảnh báo cuối ca 60 phút': {
+        value: { workDayStart: '08:00', workDayEnd: '11:00', shiftEndWarningMinutes: 60 },
+      },
+      'Ca đo 4 tiếng': { value: { surveySlotLockMinutes: 240 } },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Kết quả xem trước, không ghi dữ liệu' })
+  preview(@Body() dto: UpdateAutoAssignmentConfigDto) {
+    return this.service.preview(dto)
+  }
+
   @Patch()
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
@@ -34,7 +57,8 @@ export class AutoAssignmentConfigController {
     description:
       'Chỉ gửi thông số cần đổi. Tỷ lệ Sản xuất/Thi công luôn đủ 100% (gửi 1 bên thì bên kia tự bù). ' +
       'Không hồi tố: chỉ áp dụng cho đơn mới đặt lịch đo hoặc mới xác nhận sản xuất từ lúc lưu; đơn đang chạy giữ nguyên mốc thời gian và nhân sự. ' +
-      'Riêng giờ hành chính (workDayStart, workDayEnd) và shiftEndWarningMinutes: đổi xong hệ thống dời việc xưởng chưa bắt đầu và giao bù ngay cho dự án còn thiếu thợ.',
+      'Riêng giờ hành chính (workDayStart, workDayEnd) và shiftEndWarningMinutes: đổi xong hệ thống dời việc xưởng chưa bắt đầu và giao bù ngay cho dự án còn thiếu thợ. ' +
+      'Response có thêm `warnings` (cảnh báo mềm). Nên gọi POST /system-config/auto-assignment/preview trước.',
   })
   @ApiBody({
     type: UpdateAutoAssignmentConfigDto,
