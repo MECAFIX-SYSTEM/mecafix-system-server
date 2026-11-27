@@ -77,6 +77,8 @@ import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
 import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
 import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
 import { CheckInEvidenceSourceType, QueryCheckInEvidenceDto } from './dto/query-check-in-evidence.dto'
+import { QueryMaterialUsageStatisticsDto } from './dto/query-material-usage-statistics.dto'
+import { DoorVariantImageStorageService } from '../door-variants/door-variant-image-storage.service'
 import { QcOverviewTab, QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
@@ -159,6 +161,8 @@ export class ProjectsService {
     private readonly cutListService?: CutListService,
     @Inject(forwardRef(() => ProductionAssignmentService))
     private readonly productionAssignment?: ProductionAssignmentService,
+    @Optional()
+    private readonly variantImageStorage?: DoorVariantImageStorageService,
   ) {}
 
   private async getFabricatorStageProgress(
@@ -3154,6 +3158,217 @@ export class ProjectsService {
         totalPages: Math.ceil(total / limit) || 1,
       },
       items,
+    }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Thống kê mức độ sử dụng Hệ nhôm, Loại kính và Kiểu biến thể cửa phổ biến nhất.
+   */
+  async getMaterialUsageStatistics(query: QueryMaterialUsageStatisticsDto) {
+    const top = query.top ?? 20
+    const excludeCancelled = query.excludeCancelled ?? true
+    const fromDate = query.fromDate ? new Date(query.fromDate) : undefined
+    const toDate = query.toDate ? new Date(query.toDate) : undefined
+
+    const createdAtFilter =
+      fromDate || toDate
+        ? {
+            ...(fromDate && { gte: fromDate }),
+            ...(toDate && { lte: toDate }),
+          }
+        : undefined
+
+    const [doors, systemCatalogs, glassCatalogs] = await Promise.all([
+      this.prisma.door.findMany({
+        where: {
+          project: {
+            ...(excludeCancelled && { status: { not: ProjectStatus.CANCELLED } }),
+            ...(createdAtFilter && { createdAt: createdAtFilter }),
+          },
+        },
+        select: {
+          id: true,
+          projectId: true,
+          system: true,
+          systemNameSnapshot: true,
+          glassType: true,
+          glassNameSnapshot: true,
+          variantRuleId: true,
+          doorType: true,
+          quantity: true,
+          rawWidth: true,
+          rawHeight: true,
+          componentMeasurements: true,
+          variantRule: {
+            select: {
+              id: true,
+              variantKey: true,
+              name: true,
+              imageKey: true,
+            },
+          },
+        },
+      }),
+      this.prisma.aluminumSystemCatalog.findMany({
+        select: { system: true, name: true },
+      }),
+      this.prisma.glassTypeCatalog.findMany({
+        select: { glassType: true, name: true },
+      }),
+    ])
+
+    const systemNameMap = new Map(systemCatalogs.map((s) => [s.system, s.name]))
+    const glassNameMap = new Map(glassCatalogs.map((g) => [g.glassType, g.name]))
+
+    type BucketMeta = Record<string, string | null>
+    type Bucket = {
+      key: string
+      name: string
+      meta: BucketMeta
+      doorLineCount: number
+      totalQuantity: number
+      projectIds: Set<string>
+      totalAreaM2: number
+    }
+
+    const addToBucket = (
+      map: Map<string, Bucket>,
+      key: string,
+      name: string,
+      meta: BucketMeta,
+      projectId: string,
+      qty: number,
+      areaM2: number,
+    ) => {
+      const existing = map.get(key)
+      if (existing) {
+        existing.doorLineCount += 1
+        existing.totalQuantity += qty
+        existing.projectIds.add(projectId)
+        existing.totalAreaM2 += areaM2
+      } else {
+        map.set(key, {
+          key,
+          name,
+          meta,
+          doorLineCount: 1,
+          totalQuantity: qty,
+          projectIds: new Set([projectId]),
+          totalAreaM2: areaM2,
+        })
+      }
+    }
+
+    const systemMap = new Map<string, Bucket>()
+    const glassMap = new Map<string, Bucket>()
+    const variantMap = new Map<string, Bucket>()
+    const allProjectIds = new Set<string>()
+    let totalDoorQuantity = 0
+    let totalAreaM2 = 0
+
+    for (const door of doors) {
+      const qty = Math.max(1, door.quantity || 1)
+      const areaM2 = calculateDoorAreaM2(door) * qty
+      allProjectIds.add(door.projectId)
+      totalDoorQuantity += qty
+      totalAreaM2 += areaM2
+
+      const systemName = systemNameMap.get(door.system) ?? door.systemNameSnapshot ?? door.system
+      addToBucket(systemMap, door.system, systemName, { system: door.system }, door.projectId, qty, areaM2)
+
+      const glassName = glassNameMap.get(door.glassType) ?? door.glassNameSnapshot ?? door.glassType
+      addToBucket(glassMap, door.glassType, glassName, { glassType: door.glassType }, door.projectId, qty, areaM2)
+
+      const variantKey = door.variantRule?.variantKey ?? door.doorType
+      const variantName = door.variantRule?.name ?? door.doorType
+      const variantGroupKey = door.variantRuleId ?? `TYPE:${door.doorType}`
+      addToBucket(
+        variantMap,
+        variantGroupKey,
+        variantName,
+        {
+          variantRuleId: door.variantRuleId ?? null,
+          variantKey,
+          doorType: door.doorType,
+          imageKey: door.variantRule?.imageKey ?? null,
+        },
+        door.projectId,
+        qty,
+        areaM2,
+      )
+    }
+
+    const finalizeRanking = (map: Map<string, Bucket>) => {
+      const sorted = [...map.values()]
+        .sort((a, b) => b.totalQuantity - a.totalQuantity || b.projectIds.size - a.projectIds.size)
+        .slice(0, top)
+      const maxQuantity = sorted[0]?.totalQuantity ?? 0
+
+      return sorted.map((b, index) => {
+        const rank = index + 1
+        const ratio = maxQuantity > 0 ? b.totalQuantity / maxQuantity : 0
+        let popularityLevel: 'MOST_POPULAR' | 'HIGH' | 'MEDIUM' | 'LOW'
+        let popularityLabel: string
+        if (rank === 1) {
+          popularityLevel = 'MOST_POPULAR'
+          popularityLabel = 'Dùng nhiều nhất'
+        } else if (ratio >= 0.6) {
+          popularityLevel = 'HIGH'
+          popularityLabel = 'Phổ biến'
+        } else if (ratio >= 0.25) {
+          popularityLevel = 'MEDIUM'
+          popularityLabel = 'Trung bình'
+        } else {
+          popularityLevel = 'LOW'
+          popularityLabel = 'Ít dùng'
+        }
+
+        return {
+          rank,
+          ...b.meta,
+          name: b.name,
+          popularityLevel,
+          popularityLabel,
+          isTopChoice: rank === 1,
+        }
+      })
+    }
+
+    const aluminumSystems = finalizeRanking(systemMap)
+    const glassTypes = finalizeRanking(glassMap)
+    const rawVariants = finalizeRanking(variantMap) as Array<
+      ReturnType<typeof finalizeRanking>[number] & { imageKey?: string | null }
+    >
+    const doorVariants = await Promise.all(
+      rawVariants.map(async (item) => ({
+        ...item,
+        imageUrl:
+          item.imageKey && this.variantImageStorage
+            ? await this.variantImageStorage.createDownloadUrl(item.imageKey)
+            : null,
+      })),
+    )
+
+    const topAluminumSystem = aluminumSystems[0] ?? null
+    const topGlassType = glassTypes[0] ?? null
+    const topDoorVariant = doorVariants[0] ?? null
+    const hasData = Boolean(topAluminumSystem || topGlassType || topDoorVariant)
+
+    const headline = hasData
+      ? `Xu hướng chủ lực của xưởng: hệ nhôm "${topAluminumSystem?.name ?? '—'}", loại kính "${topGlassType?.name ?? '—'}" và kiểu cửa "${topDoorVariant?.name ?? '—'}".`
+      : 'Chưa có dữ liệu sử dụng vật tư trong khoảng thời gian đã chọn.'
+
+    return {
+      summary: {
+        hasData,
+        headline,
+        topAluminumSystem,
+        topGlassType,
+        topDoorVariant,
+      },
+      aluminumSystems,
+      glassTypes,
+      doorVariants,
     }
   }
 
