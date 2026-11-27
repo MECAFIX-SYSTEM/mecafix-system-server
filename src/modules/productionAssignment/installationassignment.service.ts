@@ -134,6 +134,30 @@ interface YieldTask {
   end: Date
 }
 
+/** 1 bộ cửa trong bản xem trước phân công thi công */
+export interface SuggestedDoor {
+  doorId: string
+  doorCode: string
+  /** Người dự kiến (hoặc người đang giữ bộ này). null = chưa xếp được */
+  installer: { id: string; fullName: string } | null
+  /** CURRENT = đã có task, SUGGESTED = hệ thống sẽ giao, UNASSIGNED = chưa có người */
+  source: 'CURRENT' | 'SUGGESTED' | 'UNASSIGNED'
+  /** true = chủ xưởng được đổi người (bộ chưa bắt đầu / đang REWORK / chưa giao) */
+  canEdit: boolean
+  plannedStartAt: Date | null
+  dueAt: Date | null
+  /** Thợ có thể thay cho bộ này, đã xếp ít việc nhất trước. null = dùng availableInstallers */
+  candidates: { id: string; fullName: string; activeTasks: number }[] | null
+  reason: string | null
+}
+
+export interface InstallSuggestion {
+  doors: SuggestedDoor[]
+  qc: { id: string; fullName: string; source: 'CURRENT' | 'SUGGESTED'; reason: string } | null
+  mode: 'SINGLE' | 'SPLIT' | null
+  warnings: string[]
+}
+
 @Injectable()
 export class InstallationAssignmentService {
   private readonly logger = new Logger(InstallationAssignmentService.name)
@@ -452,14 +476,28 @@ export class InstallationAssignmentService {
     }
   }
 
-  /** [CHỦ XƯỞNG] Xem trước ca thi công, không ghi DB */
-  async previewSlot(q: { installAt: string; projectId?: string }) {
+  /**
+   * [CHỦ XƯỞNG] Xem trước ca thi công, không ghi DB.
+   * Có projectId thì trả luôn người DỰ KIẾN (suggestedDoors, suggestedQc) theo đúng thuật toán của run(),
+   * để chủ xưởng sửa trước khi lưu lịch.
+   */
+  async previewSlot(q: { installAt: string; projectId?: string; expectedDeliveryAt?: string }) {
     const installAt = new Date(q.installAt)
     const cfg = await this.configService.get()
     const slot = await this.computeInstallSlot(this.prisma, installAt, q.projectId, cfg)
     const working = checkWorkingHours(installAt, cfg)
     // Ngoài giờ thì dùng cảnh báo ngoài giờ; trong giờ thì kiểm ca có đủ phút tới hết ca không
     const slotFit = checkSlotFitsWorkDay(installAt, cfg.installSlotLockMinutes, cfg, 'Ca thi công')
+
+    const suggestion = q.projectId
+      ? await this.suggestAssignments(
+          q.projectId,
+          installAt,
+          q.expectedDeliveryAt ? new Date(q.expectedDeliveryAt) : null,
+          cfg,
+        )
+      : null
+
     return {
       installAt,
       isToday: isSameVnDay(installAt, new Date()),
@@ -467,9 +505,157 @@ export class InstallationAssignmentService {
       ...slot,
       slotFit,
       warnings: [working.warning ?? slotFit.warning].filter((w): w is string => !!w),
+      // ---- Người dự kiến để FE hiển thị sẵn và cho chủ xưởng sửa ----
+      suggestedQc: suggestion?.qc ?? null,
+      suggestedDoors: suggestion?.doors ?? [],
+      suggestedMode: suggestion?.mode ?? null,
+      suggestionWarnings: suggestion?.warnings ?? [],
     }
   }
 
+  /**
+   * Tính người dự kiến cho từng bộ cửa + QC hiện trường (KHÔNG ghi DB).
+   * Dùng đúng planInstallAssignments / pickInstallQc như run() nên kết quả khớp lúc lưu lịch thật.
+   */
+  private async suggestAssignments(
+    projectId: string,
+    installAt: Date,
+    handoverInput: Date | null,
+    live: AutoAssignmentConfigValues,
+  ): Promise<InstallSuggestion> {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        status: true,
+        expectedDeliveryAt: true,
+        surveyQcId: true,
+        productionQcId: true,
+        installQcId: true,
+        autoAssignmentConfigSnapshot: true,
+        doors: { select: { id: true, code: true, siteQcStatus: true }, orderBy: { code: 'asc' } },
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+
+    const warnings: string[] = []
+    const end = handoverInput ?? project.expectedDeliveryAt
+    if (!end) {
+      return {
+        doors: [],
+        qc: null,
+        mode: null,
+        warnings: ['Dự án chưa có ngày giờ hẹn bàn giao nên chưa gợi ý được người.'],
+      }
+    }
+    const start = new Date(Math.max(Date.now(), installAt.getTime()))
+    if (end.getTime() - start.getTime() < 2 * MINUTE_MS) {
+      return {
+        doors: [],
+        qc: null,
+        mode: null,
+        warnings: [`Khung giờ thi công (${fmtVn(start)} - ${fmtVn(end)}) quá ngắn, hãy giao tay.`],
+      }
+    }
+    const cfg = this.resolveConfig(live, project.autoAssignmentConfigSnapshot)
+
+    // Task thi công hiện có của từng bộ cửa
+    const tasks = await this.prisma.task.findMany({
+      where: { projectId, taskType: TaskType.ON_SITE_INSTALLATION, doorId: { not: null } },
+      orderBy: { assignedAt: 'desc' },
+      select: {
+        doorId: true,
+        status: true,
+        startedAt: true,
+        plannedStartAt: true,
+        dueAt: true,
+        assignedTo: { select: { id: true, fullName: true } },
+      },
+    })
+    const latest = new Map<string, (typeof tasks)[number]>()
+    for (const t of tasks) if (t.doorId && !latest.has(t.doorId)) latest.set(t.doorId, t)
+
+    // Bộ chưa nghiệm thu và chưa có task: lập kế hoạch như run()
+    const toAssign = project.doors.filter((d) => d.siteQcStatus !== QcItemStatus.PASSED && !latest.has(d.id))
+    let workers: InstallWorker[] = []
+    let plan: ReturnType<typeof planInstallAssignments> | null = null
+    if (toAssign.length > 0) {
+      workers = (await this.loadInstallers(projectId)).workers
+      plan = planInstallAssignments(workers, toAssign, start, end, getScaleRule(project.doors.length, cfg).scale)
+      for (const reason of new Set(plan.unassigned.map((u) => u.reason))) warnings.push(reason)
+    }
+    const assignments = plan?.assignments ?? []
+    const plannedByDoor = new Map(assignments.map((a) => [a.doorId, a]))
+    const unassignedByDoor = new Map((plan?.unassigned ?? []).map((u) => [u.doorId, u.reason]))
+
+    // Thợ có thể thay cho 1 bộ: rảnh đúng khung giờ của bộ đó, không trùng bộ khác trong kế hoạch, ít việc nhất trước
+    const candidatesFor = (a: { doorId: string; start: Date; end: Date }) =>
+      workers
+        .filter(
+          (w) =>
+            !w.busy.some((b) => rangesOverlap(a.start, a.end, b.start, b.end)) &&
+            !w.customerBusy.some((b) => rangesOverlap(a.start, a.end, b.start, b.end)) &&
+            !assignments.some(
+              (o) => o.workerId === w.id && o.doorId !== a.doorId && rangesOverlap(a.start, a.end, o.start, o.end),
+            ),
+        )
+        .sort((x, y) => x.load - y.load || x.fullName.localeCompare(y.fullName))
+        .map((w) => ({ id: w.id, fullName: w.fullName, activeTasks: w.load }))
+
+    const doors: SuggestedDoor[] = project.doors.map((d): SuggestedDoor => {
+      const t = latest.get(d.id)
+      if (t) {
+        const editable =
+          d.siteQcStatus !== QcItemStatus.PASSED &&
+          ((t.status === TaskStatus.TODO && t.startedAt === null) || t.status === TaskStatus.REWORK)
+        return {
+          doorId: d.id,
+          doorCode: d.code,
+          installer: t.assignedTo,
+          source: 'CURRENT',
+          canEdit: editable,
+          plannedStartAt: t.plannedStartAt,
+          dueAt: t.dueAt,
+          candidates: null,
+          reason: null,
+        }
+      }
+      const a = plannedByDoor.get(d.id)
+      if (a) {
+        return {
+          doorId: d.id,
+          doorCode: d.code,
+          installer: { id: a.workerId, fullName: a.workerName },
+          source: 'SUGGESTED',
+          canEdit: true,
+          plannedStartAt: a.start,
+          dueAt: a.end,
+          candidates: candidatesFor(a),
+          reason: null,
+        }
+      }
+      return {
+        doorId: d.id,
+        doorCode: d.code,
+        installer: null,
+        source: 'UNASSIGNED',
+        canEdit: d.siteQcStatus !== QcItemStatus.PASSED,
+        plannedStartAt: null,
+        dueAt: null,
+        candidates: null,
+        reason: unassignedByDoor.get(d.id) ?? null,
+      }
+    })
+
+    // QC hiện trường dự kiến
+    const choice = await this.chooseQc(project, cfg, start, end)
+    const qc = choice.qc
+      ? { ...choice.qc, source: choice.keep ? ('CURRENT' as const) : ('SUGGESTED' as const), reason: choice.reason }
+      : null
+    if (!choice.qc) warnings.push(`QC: ${choice.reason}`)
+
+    return { doors, qc, mode: plan && assignments.length > 0 ? plan.mode : null, warnings }
+  }
   /**
    * [CHỦ XƯỞNG] Đổi thợ thi công (theo bộ cửa) và/hoặc QC hiện trường sau khi đã có lịch thi công.
    * Kiểm tra người mới còn rảnh ca TRƯỚC khi ghi; không rảnh thì 409 và không đổi gì.
@@ -946,7 +1132,7 @@ export class InstallationAssignmentService {
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'INSTALLER', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ thi công.' })
     } else {
-      const { workers, yieldable } = await this.loadInstallers(projectId, start)
+      const { workers, yieldable } = await this.loadInstallers(projectId)
       const scale = getScaleRule(project.doors.length, cfg).scale
       const plan = planInstallAssignments(workers, doorsToAssign, start, end, scale)
       const unassignedCodes = plan.unassigned.map((u) => u.doorCode)
@@ -1091,11 +1277,10 @@ export class InstallationAssignmentService {
       .catch(() => undefined)
   }
 
-  // ---------------------------------------------------------------------------
-  private async assignQc(
+  /** Chọn QC hiện trường (không ghi DB). Dùng chung cho preview và run() để hai bên luôn khớp */
+  private async chooseQc(
     project: {
       id: string
-      code: string
       status: ProjectStatus
       surveyQcId: string | null
       productionQcId: string | null
@@ -1104,19 +1289,17 @@ export class InstallationAssignmentService {
     cfg: AutoAssignmentConfigValues,
     start: Date,
     end: Date,
-    dryRun: boolean,
-  ): Promise<InstallStepResult> {
+  ): Promise<{ qc?: { id: string; fullName: string }; keep: boolean; reason: string }> {
     const qcUsers = await this.prisma.user.findMany({
       where: { role: UserRole.QC_INSPECTOR, isActive: true },
       select: { id: true, fullName: true },
       orderBy: { fullName: 'asc' },
     })
-    if (qcUsers.length === 0) {
-      return { step: 'QC', status: 'UNASSIGNED', message: 'Không có tài khoản QC nào đang hoạt động.' }
-    }
+    if (qcUsers.length === 0) return { keep: false, reason: 'Không có tài khoản QC nào đang hoạt động.' }
+
     const current = project.installQcId ? qcUsers.find((q) => q.id === project.installQcId) : undefined
     if (current) {
-      return { step: 'QC', status: 'SKIPPED', message: `Dự án đã có QC hiện trường ${current.fullName}, giữ nguyên.` }
+      return { qc: current, keep: true, reason: `Dự án đã có QC hiện trường ${current.fullName}, giữ nguyên.` }
     }
 
     const ids = qcUsers.map((q) => q.id)
@@ -1139,7 +1322,8 @@ export class InstallationAssignmentService {
     ])
 
     const candidates: InstallQcCandidate[] = qcUsers.map((q) => {
-      const site = related.filter((p) => p.installQcId === q.id)
+      // Chỉ tính công trình ĐANG chạy (không tính dự án đã QC_PASSED) để tải phản ánh đúng việc còn dở
+      const site = related.filter((p) => p.installQcId === q.id && QC_BUSY_STATUSES.includes(p.status))
       const production = related.filter((p) => p.productionQcId === q.id && p.status === ProjectStatus.MANUFACTURING)
       return {
         id: q.id,
@@ -1147,7 +1331,7 @@ export class InstallationAssignmentService {
         load: site.length + production.length,
         productionLoad: production.length,
         busy: site.flatMap((p) =>
-          QC_BUSY_STATUSES.includes(p.status) && p.installScheduledAt && p.expectedDeliveryAt
+          p.installScheduledAt && p.expectedDeliveryAt
             ? [{ start: p.installScheduledAt, end: p.expectedDeliveryAt }]
             : [],
         ),
@@ -1163,20 +1347,40 @@ export class InstallationAssignmentService {
       start,
       end,
     )
-    if (!pick.qc) return { step: 'QC', status: 'UNASSIGNED', message: pick.reason }
+    if (!pick.qc) return { keep: false, reason: pick.reason }
+    return { qc: { id: pick.qc.id, fullName: pick.qc.fullName }, keep: false, reason: pick.reason }
+  }
+
+  private async assignQc(
+    project: {
+      id: string
+      code: string
+      status: ProjectStatus
+      surveyQcId: string | null
+      productionQcId: string | null
+      installQcId: string | null
+    },
+    cfg: AutoAssignmentConfigValues,
+    start: Date,
+    end: Date,
+    dryRun: boolean,
+  ): Promise<InstallStepResult> {
+    const c = await this.chooseQc(project, cfg, start, end)
+    if (!c.qc) return { step: 'QC', status: 'UNASSIGNED', message: c.reason }
+    if (c.keep) return { step: 'QC', status: 'SKIPPED', message: c.reason }
     if (dryRun) {
       return {
         step: 'QC',
         status: 'PLANNED',
-        message: `Sẽ giao QC ${pick.qc.fullName} (${pick.reason}).`,
-        detail: { qcId: pick.qc.id },
+        message: `Sẽ giao QC ${c.qc.fullName} (${c.reason}).`,
+        detail: { qcId: c.qc.id },
       }
     }
 
-    await this.prisma.project.update({ where: { id: project.id }, data: { installQcId: pick.qc.id } })
+    await this.prisma.project.update({ where: { id: project.id }, data: { installQcId: c.qc.id } })
     void this.notificationsService
       ?.notifyProjectAssigned({
-        userId: pick.qc.id,
+        userId: c.qc.id,
         role: UserRole.QC_INSPECTOR,
         projectCode: project.code,
         projectId: project.id,
@@ -1185,8 +1389,8 @@ export class InstallationAssignmentService {
     return {
       step: 'QC',
       status: 'ASSIGNED',
-      message: `Đã giao QC hiện trường ${pick.qc.fullName} (${pick.reason}).`,
-      detail: { qcId: pick.qc.id },
+      message: `Đã giao QC hiện trường ${c.qc.fullName} (${c.reason}).`,
+      detail: { qcId: c.qc.id },
     }
   }
 
@@ -1194,7 +1398,7 @@ export class InstallationAssignmentService {
    * Thợ thi công kèm điểm bận, các khung giờ đang giữ và cờ "đã lắp khung dự án này".
    * Việc sản xuất không có lịch hẹn khách nên không tính là việc bận.
    */
-  private async loadInstallers(projectId: string, day: Date) {
+  private async loadInstallers(projectId: string) {
     const yieldable = new Map<string, YieldTask[]>()
     const users = await this.prisma.user.findMany({
       where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
@@ -1227,8 +1431,6 @@ export class InstallationAssignmentService {
       }),
     ])
     const builders = new Set(frameTasks.map((t) => t.assignedToId))
-    const dayStart = startOfVnDay(day)
-    const dayEnd = new Date(dayStart.getTime() + DAY_MS)
     type TaskRow = (typeof tasks)[number]
 
     const workers = users.map((u): InstallWorker => {
@@ -1252,7 +1454,7 @@ export class InstallationAssignmentService {
       return {
         id: u.id,
         fullName: u.fullName,
-        load: mine.filter((t) => !!t.dueAt && rangesOverlap(dayStart, dayEnd, taskStart(t), t.dueAt)).length,
+        load: mine.length,
         busy: hard.flatMap(slot),
         // Việc gặp khách ở dự án KHÁC. Việc cùng dự án (chạy lại) không loại thợ
         customerBusy: hard.filter((t) => CUSTOMER_FACING.has(t.taskType) && t.projectId !== projectId).flatMap(slot),

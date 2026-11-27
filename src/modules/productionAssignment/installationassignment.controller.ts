@@ -20,6 +20,19 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { InstallationAssignmentService } from './installationassignment.service'
 
+export class ChangeInstallDoorAssigneeDto {
+  @ApiProperty({ description: 'ID bộ cửa cần giao / đổi thợ thi công' })
+  @IsUUID('all')
+  doorId: string
+
+  @ApiProperty({
+    description:
+      'Thợ thi công mới (nằm trong suggestedDoors[].candidates hoặc availableInstallers của GET /install-assignment/preview-slot)',
+  })
+  @IsUUID('4')
+  installerId: string
+}
+
 export class UpdateInstallScheduleDto {
   @ApiProperty({
     example: '2026-12-05T08:00:00+07:00',
@@ -45,7 +58,7 @@ export class UpdateInstallScheduleDto {
   @ApiPropertyOptional({
     type: () => [ChangeInstallDoorAssigneeDto],
     description:
-      'Thợ chủ xưởng chọn tay theo từng bộ cửa sau khi xem preview-slot (phải nằm trong editableInstallers). Bỏ trống = hệ thống tự chia.',
+      'Thợ chủ xưởng đã sửa tay theo từng bộ cửa sau khi xem preview-slot (lấy từ suggestedDoors[].candidates hoặc availableInstallers). Chỉ gửi các bộ đã đổi. Bỏ trống = giữ nguyên người hệ thống tự chia.',
   })
   @IsOptional()
   @IsArray()
@@ -57,7 +70,8 @@ export class UpdateInstallScheduleDto {
 
   @ApiPropertyOptional({
     nullable: true,
-    description: 'QC hiện trường chủ xưởng chọn (phải nằm trong availableQcs của preview-slot). Bỏ trống = tự chọn.',
+    description:
+      'QC hiện trường chủ xưởng chọn (phải nằm trong availableQcs của preview-slot). Bỏ trống = giữ QC hệ thống tự chọn.',
   })
   @IsOptional()
   @IsUUID('4')
@@ -72,10 +86,21 @@ export class PreviewInstallSlotDto {
   @IsDateString({ strict: true })
   installAt: string
 
-  @ApiPropertyOptional({ description: 'ID dự án đang đặt lịch: bỏ qua chính dự án này khi quét trùng.' })
+  @ApiPropertyOptional({
+    description:
+      'ID dự án đang đặt lịch: bỏ qua chính dự án này khi quét trùng, và trả thêm người dự kiến (suggestedDoors, suggestedQc).',
+  })
   @IsOptional()
   @IsUUID('all')
   projectId?: string
+
+  @ApiPropertyOptional({
+    example: '2026-12-12T17:00:00+07:00',
+    description: 'Giờ bàn giao mới nếu chủ xưởng đang định dời (bỏ trống = dùng giờ bàn giao đã lưu).',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expectedDeliveryAt?: string
 }
 
 export class RunInstallAssignDto {
@@ -97,16 +122,6 @@ export class EndShiftDto {
   @IsString()
   @MaxLength(500)
   note?: string
-}
-
-export class ChangeInstallDoorAssigneeDto {
-  @ApiProperty({ description: 'ID bộ cửa đã được giao thợ thi công' })
-  @IsUUID('all')
-  doorId: string
-
-  @ApiProperty({ description: 'Thợ thi công mới (phải nằm trong availableInstallers của preview-slot)' })
-  @IsUUID('4')
-  installerId: string
 }
 
 export class ChangeInstallAssigneesDto {
@@ -153,12 +168,16 @@ export class InstallationAssignmentController {
   @Get('preview-slot')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
-    summary: '[CHỦ XƯỞNG] Xem trước ca thi công: thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý (không ghi DB)',
+    summary:
+      '[CHỦ XƯỞNG] Xem trước ca thi công: người dự kiến, thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý (không ghi DB)',
     description:
       'Gọi trước khi lưu lịch. hasConflict = true nghĩa là lưu lịch sẽ bị chặn (409). ' +
       'availableInstallers: thợ rảnh trong ca, mỗi thợ kèm appointmentsThatDay (các lịch gặp khách khác trong NGÀY) và isFreeAllDay. ' +
       'freeAllDayInstallers = số thợ cả ngày chưa có hẹn; canEditInstallers / canEditQc = true nghĩa là chủ xưởng được chọn người. ' +
-      'availableQcs là QC rảnh; suggestedAt là giờ trống gần nhất. Chọn người xong gọi PATCH /install-assignment/projects/{id}/assignees.',
+      'availableQcs là QC rảnh; suggestedAt là giờ trống gần nhất. ' +
+      'Truyền projectId thì trả thêm suggestedDoors (người dự kiến từng bộ cửa: installer, source, canEdit, plannedStartAt, dueAt, candidates), suggestedQc, suggestedMode và suggestionWarnings, ' +
+      'tính đúng theo thuật toán tự phân công (thợ ít task chưa làm nhất được xếp trước) để FE hiển thị sẵn cho chủ xưởng sửa TRƯỚC khi lưu lịch. ' +
+      'Sửa xong gửi doors / qcId kèm PATCH /install-assignment/projects/{id}/schedule.',
   })
   previewSlot(@Query() query: PreviewInstallSlotDto) {
     return this.service.previewSlot(query)
@@ -183,9 +202,10 @@ export class InstallationAssignmentController {
     description:
       'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP / INSTALLING. Chặn cứng: giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút, đúng thứ tự các mốc. ' +
       'CHẶN CỨNG TRÙNG CA: nếu giờ thi công trùng ca (mỗi ca khóa installSlotLockMinutes) với dự án khác, hoặc không còn thợ thi công rảnh trong ca, trả 409 và KHÔNG lưu gì (không đổi lịch, không gỡ / giao lại nhân sự). Dùng GET /install-assignment/preview-slot để chọn giờ khác. ' +
-      'Lưu thành công: NGÀY TƯƠNG LAI tự giao thợ thi công + QC ngay; muốn đổi người dùng PATCH /install-assignment/projects/{id}/assignees. ' +
+      'Lưu thành công: tự giao thợ thi công + QC theo thuật toán (thợ ít task chưa làm nhất trước), sau đó áp các lựa chọn tay `doors` / `qcId` của chủ xưởng (nếu có) lên trên. ' +
+      'Muốn đổi người sau khi đã lưu dùng PATCH /install-assignment/projects/{id}/assignees. ' +
       'HÔM NAY: ngoài giao thợ thi công còn kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh (productionCheck). ' +
-      'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. Thiếu người vẫn lưu thành công, xem `installAssignment`.',
+      'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. Thiếu người vẫn lưu thành công, xem `installAssignment`; lỗi phần chọn tay xem `manualPick`.',
   })
   updateSchedule(
     @Param('projectId', ParseUUIDPipe) projectId: string,
