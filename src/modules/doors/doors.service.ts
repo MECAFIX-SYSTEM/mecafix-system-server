@@ -8,8 +8,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service'
+import { QcEvidenceStorageService, type QcEvidenceFile } from '../qc/qc-evidence-storage.service'
+import { QcEvidenceCategory } from '../qc/dto/qc-evidence-category.enum'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
 import { UpdateDoorPricingConfigDto } from './dto/update-door-pricing-config.dto'
@@ -172,7 +175,10 @@ function getComponentEnvelope(components: DoorRuleComponent[], measurements: Doo
 
 @Injectable()
 export class DoorsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly evidenceStorage?: QcEvidenceStorageService,
+  ) {}
 
   /**
    * Tạo bộ cửa với hệ nhôm, loại kính, công thức và giá snapshot riêng cho cửa đó.
@@ -760,7 +766,7 @@ export class DoorsService {
   /**
    * Cập nhật số đo cửa
    */
-  async update(id: string, dto: UpdateDoorDto, userId: string, userRole: UserRole) {
+  async update(id: string, dto: UpdateDoorDto, userId: string, userRole: UserRole, file?: QcEvidenceFile) {
     const door = await this.prisma.door.findUnique({
       where: { id },
       include: { project: true, variantRule: true },
@@ -786,6 +792,11 @@ export class DoorsService {
       })
       if (!activeSurveyTask) {
         throw new BadRequestException('Bạn cần bắt đầu task khảo sát trước khi gửi số đo.')
+      }
+      if (!file && !dto.surveyImageKey && !door.surveyImageKey) {
+        throw new BadRequestException(
+          'Thợ đo phải chụp hoặc tải lên ảnh hiện trường của bộ cửa này khi gửi số đo (field file).',
+        )
       }
     }
 
@@ -982,6 +993,18 @@ export class DoorsService {
       }),
     )
 
+    let nextSurveyImageKey: string | undefined
+    if (file) {
+      if (!this.evidenceStorage) {
+        throw new BadRequestException('Dịch vụ lưu trữ ảnh hiện chưa khả dụng.')
+      }
+      const uploaded = await this.evidenceStorage.upload(door.projectId, QcEvidenceCategory.SURVEY, file, userId)
+      nextSurveyImageKey = uploaded.key
+    } else if (dto.surveyImageKey !== undefined) {
+      await this.evidenceStorage?.assertEvidenceKeys(door.projectId, QcEvidenceCategory.SURVEY, [dto.surveyImageKey])
+      nextSurveyImageKey = dto.surveyImageKey
+    }
+
     const updateResult = await this.prisma.$transaction(async (tx) => {
       const availableDoor = await tx.door.updateMany({
         where: {
@@ -1012,6 +1035,7 @@ export class DoorsService {
           sashWidth: new Decimal(sashWidth),
           sashHeight: new Decimal(sashHeight),
           surveyQcStatus: SurveyQcStatus.PENDING,
+          ...(nextSurveyImageKey !== undefined && { surveyImageKey: nextSurveyImageKey }),
         },
       })
 
@@ -1065,8 +1089,13 @@ export class DoorsService {
 
     const exactAreaM2 = calculateDoorAreaM2(updatedDoor)
     const priceBreakdown = calculateDoorPriceBreakdown(updatedDoor, unitPrice)
+    const surveyImageUrl =
+      updatedDoor.surveyImageKey && this.evidenceStorage
+        ? await this.evidenceStorage.createDownloadUrl(door.projectId, updatedDoor.surveyImageKey)
+        : null
     return {
       ...updatedDoor,
+      surveyImageUrl,
       projectStatus: updateResult.projectStatus,
       costEstimation: {
         areaM2PerDoor: Math.round(exactAreaM2 * 10000) / 10000,
