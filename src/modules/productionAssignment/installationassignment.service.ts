@@ -425,6 +425,14 @@ export class InstallationAssignmentService {
     // Lịch gặp khách (đo / thi công) của từng thợ trong NGÀY (giờ VN) của ca thi công
     const dayStart = startOfVnDay(installAt)
     const dayEnd = new Date(dayStart.getTime() + DAY_MS)
+    // Số việc đang mở của từng thợ (giống availableSurveyors.activeTasks bên preview đo)
+    const loadRows = installers.length
+      ? await db.task.findMany({
+          where: { assignedToId: { in: installers.map((u) => u.id) }, status: { in: ACTIVE_TASK_STATUSES } },
+          select: { assignedToId: true },
+        })
+      : []
+    const loadOf = (id: string) => loadRows.filter((t) => t.assignedToId === id).length
     const availableInstallers = installers
       .filter((u) => !busyInstallerIds.has(u.id))
       .map((u) => {
@@ -433,8 +441,20 @@ export class InstallationAssignmentService {
             ? [{ projectCode: t.project.code, taskType: t.taskType, start: taskStart(t), end: t.dueAt }]
             : [],
         )
-        return { ...u, appointmentsThatDay, isFreeAllDay: appointmentsThatDay.length === 0 }
+        return {
+          ...u,
+          activeTasks: loadOf(u.id),
+          appointmentsThatDay,
+          isFreeAllDay: appointmentsThatDay.length === 0,
+        }
       })
+      // Rảnh cả ngày trước, rồi ít việc nhất, rồi theo tên
+      .sort(
+        (a, b) =>
+          Number(b.isFreeAllDay) - Number(a.isFreeAllDay) ||
+          a.activeTasks - b.activeTasks ||
+          a.fullName.localeCompare(b.fullName, 'vi'),
+      )
 
     // 3. QC hiện trường: loại người đang là QC của dự án khác chồng ca
     const qcs = await db.user.findMany({
@@ -470,6 +490,8 @@ export class InstallationAssignmentService {
       availableInstallers, // [{ id, fullName, appointmentsThatDay, isFreeAllDay }]: FE cho chủ xưởng chọn người
       freeAllDayInstallers: availableInstallers.filter((i) => i.isFreeAllDay).length,
       canEditInstallers: availableInstallers.length > 0,
+      /** true = có từ 2 thợ rảnh trở lên, chủ xưởng có thể chia bộ cửa cho nhiều thợ */
+      canSplitAcrossInstallers: availableInstallers.length >= 2,
       availableQcs: qcs.filter((q) => !busyQcIds.has(q.id)),
       canEditQc: qcs.some((q) => !busyQcIds.has(q.id)),
       suggestedAt: slotPlan.suggestedAt,
@@ -497,6 +519,67 @@ export class InstallationAssignmentService {
           cfg,
         )
       : null
+    const suggestionWarnings = [...(suggestion?.warnings ?? [])]
+
+    // Gắn thêm "rảnh cả ngày / lịch hẹn trong ngày" cho mọi thợ xuất hiện trong gợi ý
+    const freeInfo = new Map(slot.availableInstallers.map((i) => [i.id, i]))
+    const decorate = <T extends { id: string }>(p: T) => {
+      const f = freeInfo.get(p.id)
+      return { ...p, isFreeAllDay: f?.isFreeAllDay ?? false, appointmentsThatDay: f?.appointmentsThatDay ?? [] }
+    }
+
+    const suggestedDoors = (suggestion?.doors ?? []).map((d) => ({
+      ...d,
+      installer: d.installer ? decorate(d.installer) : null,
+      candidates: d.candidates ? d.candidates.map(decorate) : null,
+    }))
+
+    // Danh sách thợ tự phân công ở CẤP NGOÀI (giống `surveyor` bên preview đo)
+    const byInstaller = new Map<string, { id: string; fullName: string; doorCodes: string[] }>()
+    for (const d of suggestedDoors) {
+      if (!d.installer) continue
+      const cur = byInstaller.get(d.installer.id) ?? {
+        id: d.installer.id,
+        fullName: d.installer.fullName,
+        doorCodes: [] as string[],
+      }
+      cur.doorCodes.push(d.doorCode)
+      byInstaller.set(d.installer.id, cur)
+    }
+    const suggestedInstallers = [...byInstaller.values()].map((i) => ({ ...decorate(i), doors: i.doorCodes.length }))
+
+    // Không có gợi ý theo bộ cửa (không truyền projectId, hoặc thiếu giờ bàn giao, hoặc thợ trùng cả khung dài):
+    // vẫn đưa thợ rảnh nhất của ca để chủ xưởng có người chọn sẵn
+    let suggestionSource: 'PROJECT' | 'SLOT_ONLY' = 'PROJECT'
+    if (suggestedInstallers.length === 0 && slot.availableInstallers.length > 0) {
+      const best = slot.availableInstallers[0]
+      suggestedInstallers.push({
+        id: best.id,
+        fullName: best.fullName,
+        doorCodes: [],
+        doors: 0,
+        isFreeAllDay: best.isFreeAllDay,
+        appointmentsThatDay: best.appointmentsThatDay,
+      })
+      suggestionSource = 'SLOT_ONLY'
+      suggestionWarnings.push(
+        q.projectId
+          ? 'Chưa chia được theo từng bộ cửa, tạm gợi ý thợ rảnh nhất trong ca. Chủ xưởng chọn người cho từng bộ.'
+          : 'Chưa truyền projectId nên chưa chia theo bộ cửa, tạm gợi ý thợ rảnh nhất trong ca.',
+      )
+    }
+
+    const fallbackQc = slot.availableQcs[0]
+    const suggestedQc =
+      suggestion?.qc ??
+      (fallbackQc
+        ? {
+            id: fallbackQc.id,
+            fullName: fallbackQc.fullName,
+            source: 'SUGGESTED' as const,
+            reason: 'QC rảnh trong ca (chưa tính tải theo dự án)',
+          }
+        : null)
 
     return {
       installAt,
@@ -506,10 +589,12 @@ export class InstallationAssignmentService {
       slotFit,
       warnings: [working.warning ?? slotFit.warning].filter((w): w is string => !!w),
       // ---- Người dự kiến để FE hiển thị sẵn và cho chủ xưởng sửa ----
-      suggestedQc: suggestion?.qc ?? null,
-      suggestedDoors: suggestion?.doors ?? [],
-      suggestedMode: suggestion?.mode ?? null,
-      suggestionWarnings: suggestion?.warnings ?? [],
+      suggestionSource,
+      suggestedInstallers, // [{ id, fullName, doors, doorCodes, isFreeAllDay, appointmentsThatDay }]
+      suggestedQc,
+      suggestedDoors,
+      suggestedMode: suggestion?.mode ?? (suggestedInstallers.length > 1 ? 'SPLIT' : 'SINGLE'),
+      suggestionWarnings,
     }
   }
 
