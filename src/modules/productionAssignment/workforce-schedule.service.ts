@@ -38,6 +38,22 @@ const TASK_SELECT = {
 
 type TaskRow = Prisma.TaskGetPayload<{ select: typeof TASK_SELECT }>
 
+/** Task của chính người dùng kèm thông tin khách (dùng cho my-upcoming) */
+const MY_TASK_SELECT = {
+  ...TASK_SELECT,
+  project: {
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      status: true,
+      clientName: true,
+      clientPhone: true,
+      clientAddress: true,
+    },
+  },
+} satisfies Prisma.TaskSelect
+
 const QC_PROJECT_SELECT = {
   id: true,
   code: true,
@@ -587,6 +603,146 @@ export class WorkforceScheduleService {
           isToday: day === dayKey(now),
           items: items.sort((a, b) => a.at.getTime() - b.at.getTime()),
         })),
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1c. LỊCH SẮP TỚI CỦA CHÍNH MÌNH (thợ đo / thợ thi công / vệ sinh / QC), kể cả ngày tương lai
+  // ---------------------------------------------------------------------------
+  async myUpcoming(user: { id: string; role: UserRole }, q: Pick<WorkforceQuery, 'date' | 'from' | 'to'>) {
+    const now = new Date()
+    const todayStart = startOfVnDay(now)
+    const { from, to } =
+      q.date || q.from || q.to
+        ? this.resolveWindow(q)
+        : { from: todayStart, to: new Date(todayStart.getTime() + DEFAULT_OVERVIEW_DAYS * DAY_MS) }
+    const cfg = await this.configService.get()
+
+    // Việc có lịch hẹn của chính mình (cắt nhôm / lắp khung là việc xưởng, không có hẹn nên bỏ qua)
+    const tasks = await this.prisma.task.findMany({
+      where: {
+        assignedToId: user.id,
+        status: { in: ACTIVE_TASK_STATUSES },
+        taskType: { notIn: NO_APPOINTMENT_TASK_TYPES },
+        dueAt: { not: null, gt: from },
+        OR: [{ plannedStartAt: { lt: to } }, { plannedStartAt: null, assignedAt: { lt: to } }],
+      },
+      select: MY_TASK_SELECT,
+      orderBy: { plannedStartAt: 'asc' },
+    })
+
+    const dayMap = new Map<string, OverviewItem[]>()
+    const push = (date: Date, item: OverviewItem) => {
+      const key = dayKey(date.getTime() < from.getTime() ? from : date)
+      dayMap.set(key, [...(dayMap.get(key) ?? []), item])
+    }
+
+    for (const t of tasks) {
+      const start = taskStart(t)
+      const warnings: string[] = []
+      if (
+        t.taskType === TaskType.ON_SITE_INSTALLATION &&
+        t.project.status !== ProjectStatus.READY_TO_SHIP &&
+        t.project.status !== ProjectStatus.INSTALLING
+      ) {
+        warnings.push('Xưởng chưa xuất (chưa READY_TO_SHIP). Nếu lo không kịp lịch hãy báo chủ xưởng sớm.')
+      }
+      push(start, {
+        at: start,
+        kind: 'TASK',
+        ...this.mapTask(t),
+        client: {
+          name: t.project.clientName,
+          phone: t.project.clientPhone,
+          address: t.project.clientAddress,
+        },
+        warnings,
+      })
+    }
+
+    // QC: ca đo đi cùng + công trình nghiệm thu hiện trường
+    if (user.role === UserRole.QC_INSPECTOR) {
+      const projects = await this.prisma.project.findMany({
+        where: {
+          OR: [
+            {
+              surveyQcId: user.id,
+              status: { in: [ProjectStatus.PENDING, ProjectStatus.SURVEYING] },
+              surveyScheduledAt: { gte: from, lt: to },
+            },
+            {
+              installQcId: user.id,
+              status: { in: [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING] },
+              installScheduledAt: { lt: to },
+              expectedDeliveryAt: { gt: from },
+            },
+          ],
+        },
+        select: {
+          ...QC_PROJECT_SELECT,
+          clientName: true,
+          clientPhone: true,
+          clientAddress: true,
+        },
+      })
+      for (const p of projects) {
+        const client = { name: p.clientName, phone: p.clientPhone, address: p.clientAddress }
+        const base = { projectId: p.id, projectCode: p.code, projectName: p.name, projectStatus: p.status, client }
+
+        if (
+          p.surveyQcId === user.id &&
+          p.surveyScheduledAt &&
+          p.surveyScheduledAt >= from &&
+          p.surveyScheduledAt < to
+        ) {
+          const end = new Date(p.surveyScheduledAt.getTime() + cfg.surveySlotLockMinutes * MINUTE_MS)
+          push(p.surveyScheduledAt, {
+            at: p.surveyScheduledAt,
+            kind: 'QC_SURVEY',
+            ...base,
+            startText: fmtVn(p.surveyScheduledAt),
+            endText: fmtVn(end),
+            warnings: [],
+          })
+        }
+        if (p.installQcId === user.id && p.installScheduledAt && p.expectedDeliveryAt) {
+          const notReady =
+            p.status === ProjectStatus.MANUFACTURING
+              ? ['Xưởng chưa xuất (chưa READY_TO_SHIP). Nếu lo không kịp lịch hãy báo chủ xưởng sớm.']
+              : []
+          push(p.installScheduledAt, {
+            at: p.installScheduledAt,
+            kind: 'QC_INSTALL',
+            ...base,
+            startText: fmtVn(p.installScheduledAt),
+            endText: fmtVn(p.expectedDeliveryAt),
+            warnings: notReady,
+          })
+        }
+      }
+    }
+
+    // Số liên hệ chủ xưởng để gọi báo trước
+    const owners = await this.prisma.user.findMany({
+      where: { role: UserRole.SHOP_OWNER, isActive: true },
+      select: { id: true, fullName: true, phone: true },
+      orderBy: { fullName: 'asc' },
+    })
+
+    const days = [...dayMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, items]) => ({
+        day,
+        isToday: day === dayKey(now),
+        items: items.sort((a, b) => a.at.getTime() - b.at.getTime()),
+      }))
+
+    return {
+      window: { from, to, fromText: fmtVn(from), toText: fmtVn(to) },
+      generatedAt: now,
+      total: days.reduce((s, d) => s + d.items.length, 0),
+      owners,
+      days,
     }
   }
 
