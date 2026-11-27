@@ -4,19 +4,20 @@
  *
 -  1. scanScheduleReminders(): quét mỗi 30 phút
 -       - nhắc / vàng / đỏ khi chưa có lịch thi công chính thức
--       - [MỚI] đến NGÀY thi công mà dự án vẫn chưa READY_TO_SHIP thì báo chủ xưởng + QC
+-       - đến NGÀY thi công mà dự án vẫn chưa READY_TO_SHIP thì báo chủ xưởng + QC
 -  2. updateInstallSchedule(): chủ xưởng nhập giờ thi công
--       - [MỚI] hạn lắp khung muộn hơn giờ thi công mới: gỡ việc chưa bắt đầu để xếp lại
--       - [MỚI] nhập ngày HÔM NAY: kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh
+-       - [CHẶN CỨNG] trùng ca / hết thợ rảnh: ném 409, KHÔNG lưu, KHÔNG gỡ / giao lại nhân sự
+-       - hạn lắp khung muộn hơn giờ thi công mới: gỡ việc chưa bắt đầu để xếp lại
+-       - nhập ngày HÔM NAY: kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh
 -       - nhập ngày TƯƠNG LAI: tự giao thợ thi công + QC ngay, chủ xưởng sửa tay được, thợ / QC xem ở my-appointments
 -  3. run(): tự giao thợ thi công (theo bộ cửa) + QC hiện trường
--       - [MỚI] thợ đang có việc lắp khung CHƯA BẮT ĐẦU ở dự án khác trùng giờ hẹn thì nhường: gỡ việc đó,
--         xếp lại cho thợ rảnh (sản xuất không có lịch hẹn khách nên luôn nhường lịch hẹn)
 -  4. endShift(): thợ chốt ca cuối ngày
--  5. [MỚI] myAppointments(): chủ xưởng / QC / thợ xem lịch hẹn thi công (kể cả chưa tới ngày)
+-  5. myAppointments(): chủ xưởng / QC / thợ xem lịch hẹn thi công (kể cả chưa tới ngày)
+-  6. previewSlot(): xem trước ca thi công (thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý)
  */
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -27,7 +28,12 @@ import {
 } from '@nestjs/common'
 import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { getScaleRule, planInstallSlot, requiredWorkshopQc } from '../system-config/auto-assignment.calculator'
+import {
+  checkWorkingHours,
+  getScaleRule,
+  planInstallSlot,
+  requiredWorkshopQc,
+} from '../system-config/auto-assignment.calculator'
 import {
   AUTO_ASSIGNMENT_CONFIG_KEYS,
   AutoAssignmentConfigValues,
@@ -103,6 +109,8 @@ const APPOINTMENT_STATUSES: ProjectStatus[] = [
 ]
 
 const isSameVnDay = (a: Date, b: Date) => startOfVnDay(a).getTime() === startOfVnDay(b).getTime()
+const isSerializationFailure = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034'
 
 export interface InstallStepResult {
   step: 'INSTALLER' | 'QC'
@@ -143,8 +151,8 @@ export class InstallationAssignmentService {
   ) {}
 
   /**
-- Gộp cấu hình hiện hành với snapshot lưu trên dự án (snapshot thắng).
-- Chỉ lấy key đúng kiểu để snapshot hỏng / thiếu không làm vỡ cấu hình.
+   * Gộp cấu hình hiện hành với snapshot lưu trên dự án (snapshot thắng).
+   * Chỉ lấy key đúng kiểu để snapshot hỏng / thiếu không làm vỡ cấu hình.
    */
   private resolveConfig(live: AutoAssignmentConfigValues, snapshot: unknown): AutoAssignmentConfigValues {
     if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) return live
@@ -239,9 +247,9 @@ export class InstallationAssignmentService {
   }
 
   /**
-- [MỚI] Đã tới NGÀY thi công (lịch chính thức) mà dự án vẫn MANUFACTURING (QC chưa chuyển READY_TO_SHIP):
-- thợ đã có task nhưng chưa bắt đầu được, báo chủ xưởng + QC một lần.
-- Với dự án lịch chính thức, installScheduleWarnedLevel dùng làm cờ đã báo (3 = đã báo), reset về 0 khi lưu lịch.
+   * Đã tới NGÀY thi công (lịch chính thức) mà dự án vẫn MANUFACTURING (QC chưa chuyển READY_TO_SHIP):
+   * thợ đã có task nhưng chưa bắt đầu được, báo chủ xưởng + QC một lần.
+   * Với dự án lịch chính thức, installScheduleWarnedLevel dùng làm cờ đã báo (3 = đã báo), reset về 0 khi lưu lịch.
    */
   private async scanInstallDayNotReady(now: Date) {
     const projects = await this.prisma.project.findMany({
@@ -325,6 +333,117 @@ export class InstallationAssignmentService {
     })
   }
 
+  /**
+   * Tính ca thi công (KHÔNG ghi DB): dự án khác trùng ca, thợ rảnh, QC rảnh, giờ gợi ý.
+   * Dùng chung cho previewSlot và chặn cứng trong updateInstallSchedule.
+   */
+  private async computeInstallSlot(
+    db: Prisma.TransactionClient | PrismaService,
+    installAt: Date,
+    excludeProjectId: string | undefined,
+    cfg: AutoAssignmentConfigValues,
+  ) {
+    const lockMs = cfg.installSlotLockMinutes * MINUTE_MS
+    const slotEndsAt = new Date(installAt.getTime() + lockMs)
+    const notSelf = excludeProjectId ? { id: { not: excludeProjectId } } : {}
+
+    // 1. Dự án khác đã có lịch thi công chính thức gần giờ này
+    const others = await db.project.findMany({
+      where: {
+        ...notSelf,
+        status: { in: APPOINTMENT_STATUSES },
+        OR: [
+          { hasFixedInstallTime: true },
+          { tasks: { some: { taskType: TaskType.ON_SITE_INSTALLATION, status: { in: ACTIVE_TASK_STATUSES } } } },
+        ],
+        installScheduledAt: {
+          gt: new Date(installAt.getTime() - lockMs),
+          lt: new Date(installAt.getTime() + 7 * DAY_MS),
+        },
+      },
+      select: { code: true, installScheduledAt: true },
+    })
+    const slotPlan = planInstallSlot(
+      installAt,
+      others.flatMap((p) => (p.installScheduledAt ? [{ code: p.code, at: p.installScheduledAt }] : [])),
+      cfg,
+    )
+
+    // 2. Thợ thi công: loại người có việc gặp khách (đo / thi công) của dự án khác chồng ca
+    const installers = await db.user.findMany({
+      where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
+      select: { id: true, fullName: true },
+      orderBy: { fullName: 'asc' },
+    })
+    const busyTasks = installers.length
+      ? await db.task.findMany({
+          where: {
+            assignedToId: { in: installers.map((u) => u.id) },
+            taskType: { in: Array.from(CUSTOMER_FACING) },
+            status: { in: ACTIVE_TASK_STATUSES },
+            dueAt: { not: null },
+            ...(excludeProjectId && { projectId: { not: excludeProjectId } }),
+          },
+          select: { assignedToId: true, plannedStartAt: true, assignedAt: true, dueAt: true },
+        })
+      : []
+    const busyInstallerIds = new Set(
+      busyTasks
+        .filter((t) => t.dueAt && rangesOverlap(installAt, slotEndsAt, taskStart(t), t.dueAt))
+        .map((t) => t.assignedToId),
+    )
+    const availableInstallers = installers.filter((u) => !busyInstallerIds.has(u.id))
+
+    // 3. QC hiện trường: loại người đang là QC của dự án khác chồng ca
+    const qcs = await db.user.findMany({
+      where: { role: UserRole.QC_INSPECTOR, isActive: true },
+      select: { id: true, fullName: true },
+      orderBy: { fullName: 'asc' },
+    })
+    const qcProjects = qcs.length
+      ? await db.project.findMany({
+          where: {
+            ...notSelf,
+            status: { in: QC_BUSY_STATUSES },
+            installQcId: { in: qcs.map((q) => q.id) },
+            installScheduledAt: { not: null },
+            expectedDeliveryAt: { not: null },
+          },
+          select: { installQcId: true, installScheduledAt: true, expectedDeliveryAt: true },
+        })
+      : []
+    const busyQcIds = new Set(
+      qcProjects
+        .filter((p) => rangesOverlap(installAt, slotEndsAt, p.installScheduledAt as Date, p.expectedDeliveryAt as Date))
+        .map((p) => p.installQcId),
+    )
+
+    return {
+      lockMinutes: cfg.installSlotLockMinutes,
+      slotEndsAt,
+      hasConflict: slotPlan.conflicts.length > 0 || (installers.length > 0 && availableInstallers.length === 0),
+      conflictingProjects: slotPlan.conflicts.map((c) => ({ projectCode: c.code, installScheduledAt: c.at })),
+      totalInstallers: installers.length,
+      freeInstallers: availableInstallers.length,
+      availableInstallers, // [{ id, fullName }]: FE cho chủ xưởng chọn người
+      availableQcs: qcs.filter((q) => !busyQcIds.has(q.id)),
+      suggestedAt: slotPlan.suggestedAt,
+    }
+  }
+
+  /** [CHỦ XƯỞNG] Xem trước ca thi công, không ghi DB */
+  async previewSlot(q: { installAt: string; projectId?: string }) {
+    const installAt = new Date(q.installAt)
+    const cfg = await this.configService.get()
+    const slot = await this.computeInstallSlot(this.prisma, installAt, q.projectId, cfg)
+    return {
+      installAt,
+      isToday: isSameVnDay(installAt, new Date()),
+      ...checkWorkingHours(installAt, cfg),
+      ...slot,
+    }
+  }
+
   // ===========================================================================
   // 2. CHỦ XƯỞNG NHẬP GIỜ THI CÔNG
   // ===========================================================================
@@ -334,208 +453,177 @@ export class InstallationAssignmentService {
     const cfg = await this.configService.get()
     const isToday = isSameVnDay(installAt, now)
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findUnique({
-        where: { id: projectId },
-        select: {
-          id: true,
-          code: true,
-          status: true,
-          createdAt: true,
-          surveyScheduledAt: true,
-          expectedDeliveryAt: true,
-          installScheduledAt: true,
-          manufacturingDeadline: true,
-        },
-      })
-      if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
-
-      // ---- Chặn cứng ----
-      if (!INSTALL_SCHEDULE_EDITABLE.includes(project.status)) {
-        throw new BadRequestException(
-          `Không sửa được lịch thi công khi công trình ở trạng thái ${project.status} ` +
-            '(đã nghiệm thu, đã bàn giao hoặc đã hủy). Chỉ sửa được khi MANUFACTURING / READY_TO_SHIP / INSTALLING.',
-        )
-      }
-      const handoverAt = dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt
-      if (!handoverAt) throw new BadRequestException('Dự án chưa có ngày giờ hẹn bàn giao.')
-      if (installAt.getTime() <= now.getTime()) {
-        throw new BadRequestException('Ngày giờ thi công phải lớn hơn thời điểm hiện tại.')
-      }
-      assertWithinWorkHours(installAt, cfg, 'Giờ hẹn thi công')
-      if (handoverAt.getTime() - installAt.getTime() < 2 * MINUTE_MS) {
-        throw new BadRequestException(
-          `Ngày giờ thi công (${fmtVn(installAt)}) phải trước ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}) ít nhất 2 phút.`,
-        )
-      }
-      assertScheduleChain({
-        createdAt: project.createdAt,
-        surveyScheduledAt: project.surveyScheduledAt,
-        installScheduledAt: installAt,
-        expectedDeliveryAt: handoverAt,
-      })
-
-      // ---- Cảnh báo mềm (vẫn cho lưu) ----
-      const warnings: string[] = []
-      if (project.manufacturingDeadline && installAt.getTime() < project.manufacturingDeadline.getTime()) {
-        warnings.push(
-          `Giờ thi công sớm hơn hạn chót hoàn thành tại xưởng (${fmtVn(project.manufacturingDeadline)}). ` +
-            'Hệ thống sẽ ép việc lắp khung xong trước giờ thi công.',
-        )
-      }
-
-      // ---- Cảnh báo trùng ca thi công với dự án khác (mềm, vẫn cho lưu) ----
-      const lockMs = cfg.installSlotLockMinutes * MINUTE_MS
-      const slotEndsAt = new Date(installAt.getTime() + lockMs)
-      const otherProjects = await tx.project.findMany({
-        where: {
-          id: { not: projectId },
-          status: { in: APPOINTMENT_STATUSES },
-          hasFixedInstallTime: true,
-          installScheduledAt: {
-            gt: new Date(installAt.getTime() - lockMs),
-            lt: new Date(installAt.getTime() + 7 * DAY_MS),
-          },
-        },
-        select: { code: true, installScheduledAt: true },
-      })
-      const slotPlan = planInstallSlot(
-        installAt,
-        otherProjects.flatMap((p) => (p.installScheduledAt ? [{ code: p.code, at: p.installScheduledAt }] : [])),
-        cfg,
-      )
-
-      const installerRows = await tx.user.findMany({
-        where: { role: UserRole.ON_SITE_INSTALLER, isActive: true },
-        select: { id: true },
-      })
-      const busyTasks = installerRows.length
-        ? await tx.task.findMany({
-            where: {
-              assignedToId: { in: installerRows.map((u) => u.id) },
-              taskType: TaskType.ON_SITE_INSTALLATION,
-              status: { in: ACTIVE_TASK_STATUSES },
-              projectId: { not: projectId },
-              dueAt: { not: null },
+    const result = await this.prisma
+      .$transaction(
+        async (tx) => {
+          const project = await tx.project.findUnique({
+            where: { id: projectId },
+            select: {
+              id: true,
+              code: true,
+              status: true,
+              createdAt: true,
+              surveyScheduledAt: true,
+              expectedDeliveryAt: true,
+              installScheduledAt: true,
+              manufacturingDeadline: true,
             },
-            select: { assignedToId: true, plannedStartAt: true, assignedAt: true, dueAt: true },
           })
-        : []
-      const busyIds = new Set(
-        busyTasks
-          .filter((t) => t.dueAt && rangesOverlap(installAt, slotEndsAt, taskStart(t), t.dueAt))
-          .map((t) => t.assignedToId),
-      )
-      const freeInstallers = installerRows.length - busyIds.size
+          if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
 
-      if (slotPlan.conflicts.length > 0) {
-        warnings.push(
-          `Trùng ca thi công: ${slotPlan.conflicts
-            .map((c) => `${c.code} (${fmtVn(c.at)})`)
-            .join(', ')} cũng hẹn thi công gần giờ này (mỗi ca khóa ${cfg.installSlotLockMinutes} phút).` +
-            (slotPlan.suggestedAt ? ` Gợi ý giờ trống gần nhất: ${fmtVn(slotPlan.suggestedAt)}.` : ''),
-        )
-      }
-      if (installerRows.length > 0 && freeInstallers === 0) {
-        warnings.push(
-          `Không còn thợ thi công nào rảnh trong ca ${fmtVn(installAt)} - ${fmtVn(slotEndsAt)}, tự phân công có thể thiếu người.`,
-        )
-      }
-      const installSlot = {
-        lockMinutes: cfg.installSlotLockMinutes,
-        slotEndsAt,
-        hasConflict: slotPlan.conflicts.length > 0 || (installerRows.length > 0 && freeInstallers === 0),
-        conflictingProjects: slotPlan.conflicts.map((c) => ({ projectCode: c.code, installScheduledAt: c.at })),
-        totalInstallers: installerRows.length,
-        freeInstallers,
-        suggestedAt: slotPlan.suggestedAt,
-      }
+          // ---- Chặn cứng ----
+          if (!INSTALL_SCHEDULE_EDITABLE.includes(project.status)) {
+            throw new BadRequestException(
+              `Không sửa được lịch thi công khi công trình ở trạng thái ${project.status} ` +
+                '(đã nghiệm thu, đã bàn giao hoặc đã hủy). Chỉ sửa được khi MANUFACTURING / READY_TO_SHIP / INSTALLING.',
+            )
+          }
+          const handoverAt = dto.expectedDeliveryAt ? new Date(dto.expectedDeliveryAt) : project.expectedDeliveryAt
+          if (!handoverAt) throw new BadRequestException('Dự án chưa có ngày giờ hẹn bàn giao.')
+          if (installAt.getTime() <= now.getTime()) {
+            throw new BadRequestException('Ngày giờ thi công phải lớn hơn thời điểm hiện tại.')
+          }
+          assertWithinWorkHours(installAt, cfg, 'Giờ hẹn thi công')
+          if (handoverAt.getTime() - installAt.getTime() < 2 * MINUTE_MS) {
+            throw new BadRequestException(
+              `Ngày giờ thi công (${fmtVn(installAt)}) phải trước ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}) ít nhất 2 phút.`,
+            )
+          }
+          assertScheduleChain({
+            createdAt: project.createdAt,
+            surveyScheduledAt: project.surveyScheduledAt,
+            installScheduledAt: installAt,
+            expectedDeliveryAt: handoverAt,
+          })
 
-      // [SỬA] Việc lắp khung có hạn muộn hơn giờ thi công mới:
-      //   - chưa bắt đầu (TODO): gỡ ra, sản xuất sẽ xếp lại trong khung giờ mới (sản xuất không có lịch hẹn khách)
-      //   - đã bắt đầu / đang làm lại: chỉ cảnh báo, không đụng vào
-      const lateFrames = await tx.task.findMany({
-        where: {
-          projectId,
-          taskType: TaskType.FRAME_ASSEMBLY,
-          doorId: { not: null },
-          status: { in: ACTIVE_TASK_STATUSES },
-          dueAt: { gt: installAt },
-        },
-        include: { door: { select: { code: true } } },
-      })
-      const releasable = lateFrames.filter((t) => t.status === TaskStatus.TODO && t.startedAt === null)
-      const running = lateFrames.filter((t) => !releasable.includes(t))
-      if (releasable.length > 0) {
-        await tx.task.deleteMany({
-          where: { id: { in: releasable.map((t) => t.id) }, status: TaskStatus.TODO, startedAt: null },
-        })
-        const codes = releasable
-          .slice(0, 5)
-          .map((t) => t.door?.code)
-          .join(', ')
-        warnings.push(
-          `Đã gỡ ${releasable.length} việc lắp khung chưa bắt đầu (${codes}${releasable.length > 5 ? '...' : ''}) ` +
-            'vì hạn muộn hơn giờ thi công mới. Hệ thống tự xếp lại cho thợ rảnh trong khung giờ mới.',
-        )
-      }
-      if (running.length > 0) {
-        const codes = running
-          .slice(0, 5)
-          .map((t) => t.door?.code)
-          .join(', ')
-        warnings.push(
-          `Có ${running.length} bộ lắp khung đã bắt đầu (${codes}${running.length > 5 ? '...' : ''}) ` +
-            'nhưng hạn hoàn thành muộn hơn giờ thi công mới. Hãy đôn đốc thợ.',
-        )
-      }
+          // ---- CHẶN CỨNG trùng ca thi công / hết thợ rảnh ----
+          // Phải nằm TRƯỚC mọi thao tác ghi (gỡ việc lắp khung, lưu lịch, đồng bộ task).
+          // Ném lỗi ở đây thì không có gì bị đổi, runSafely / topUpProject phía dưới cũng không chạy.
+          const installSlot = await this.computeInstallSlot(tx, installAt, projectId, cfg)
+          if (installSlot.hasConflict) {
+            const reasons: string[] = []
+            if (installSlot.conflictingProjects.length > 0) {
+              reasons.push(
+                `Trùng ca thi công với ${installSlot.conflictingProjects
+                  .map((c) => `${c.projectCode} (${fmtVn(c.installScheduledAt)})`)
+                  .join(', ')} (mỗi ca khóa ${cfg.installSlotLockMinutes} phút).`,
+              )
+            }
+            if (installSlot.totalInstallers > 0 && installSlot.freeInstallers === 0) {
+              reasons.push(
+                `Không còn thợ thi công nào rảnh trong ca ${fmtVn(installAt)} - ${fmtVn(installSlot.slotEndsAt)}.`,
+              )
+            }
+            throw new ConflictException({
+              message:
+                `Không lưu lịch thi công. ${reasons.join(' ')}` +
+                (installSlot.suggestedAt ? ` Gợi ý giờ trống gần nhất: ${fmtVn(installSlot.suggestedAt)}.` : ''),
+              installSlot,
+            })
+          }
 
-      // ---- Lưu lịch (khóa lạc quan theo trạng thái). Reset cờ cảnh báo "tới ngày mà chưa xuất xưởng" ----
-      const updated = await tx.project.updateMany({
-        where: { id: projectId, status: { in: INSTALL_SCHEDULE_EDITABLE } },
-        data: {
-          installScheduledAt: installAt,
-          expectedDeliveryAt: handoverAt,
-          hasFixedInstallTime: true,
-          installScheduleWarnedLevel: 0,
-        },
-      })
-      if (updated.count !== 1) {
-        throw new BadRequestException('Trạng thái công trình vừa thay đổi, hãy tải lại và thử lại.')
-      }
+          // ---- Cảnh báo mềm (vẫn cho lưu) ----
+          const warnings: string[] = []
+          if (project.manufacturingDeadline && installAt.getTime() < project.manufacturingDeadline.getTime()) {
+            warnings.push(
+              `Giờ thi công sớm hơn hạn chót hoàn thành tại xưởng (${fmtVn(project.manufacturingDeadline)}). ` +
+                'Hệ thống sẽ ép việc lắp khung xong trước giờ thi công.',
+            )
+          }
 
-      // ---- Đồng bộ các việc thi công đang chờ làm ----
-      const sync = await this.syncPendingSiteTasks(tx, projectId, project.installScheduledAt, installAt, handoverAt)
-      await this.syncInstallers(tx, projectId)
-
-      await tx.auditLog.create({
-        data: {
-          userId: ownerId,
-          action: 'UPDATE_INSTALL_SCHEDULE',
-          targetEntity: 'Project',
-          targetId: projectId,
-          metaData: {
-            before: {
-              installScheduledAt: project.installScheduledAt?.toISOString() ?? null,
-              expectedDeliveryAt: project.expectedDeliveryAt?.toISOString() ?? null,
+          // Việc lắp khung có hạn muộn hơn giờ thi công mới:
+          //   - chưa bắt đầu (TODO): gỡ ra, sản xuất sẽ xếp lại trong khung giờ mới (sản xuất không có lịch hẹn khách)
+          //   - đã bắt đầu / đang làm lại: chỉ cảnh báo, không đụng vào
+          const lateFrames = await tx.task.findMany({
+            where: {
+              projectId,
+              taskType: TaskType.FRAME_ASSEMBLY,
+              doorId: { not: null },
+              status: { in: ACTIVE_TASK_STATUSES },
+              dueAt: { gt: installAt },
             },
-            after: { installScheduledAt: installAt.toISOString(), expectedDeliveryAt: handoverAt.toISOString() },
-            isToday,
-            warnings,
-            syncedTasks: sync.synced,
-            removedTasks: sync.removed,
-            releasedFrameTasks: releasable.length,
-          } as unknown as Prisma.InputJsonValue,
-        },
-      })
+            include: { door: { select: { code: true } } },
+          })
+          const releasable = lateFrames.filter((t) => t.status === TaskStatus.TODO && t.startedAt === null)
+          const running = lateFrames.filter((t) => !releasable.includes(t))
+          if (releasable.length > 0) {
+            await tx.task.deleteMany({
+              where: { id: { in: releasable.map((t) => t.id) }, status: TaskStatus.TODO, startedAt: null },
+            })
+            const codes = releasable
+              .slice(0, 5)
+              .map((t) => t.door?.code)
+              .join(', ')
+            warnings.push(
+              `Đã gỡ ${releasable.length} việc lắp khung chưa bắt đầu (${codes}${releasable.length > 5 ? '...' : ''}) ` +
+                'vì hạn muộn hơn giờ thi công mới. Hệ thống tự xếp lại cho thợ rảnh trong khung giờ mới.',
+            )
+          }
+          if (running.length > 0) {
+            const codes = running
+              .slice(0, 5)
+              .map((t) => t.door?.code)
+              .join(', ')
+            warnings.push(
+              `Có ${running.length} bộ lắp khung đã bắt đầu (${codes}${running.length > 5 ? '...' : ''}) ` +
+                'nhưng hạn hoàn thành muộn hơn giờ thi công mới. Hãy đôn đốc thợ.',
+            )
+          }
 
-      return { warnings, handoverAt, sync, releasedFrames: releasable.length, installSlot }
-    })
+          // ---- Lưu lịch (khóa lạc quan theo trạng thái). Reset cờ cảnh báo "tới ngày mà chưa xuất xưởng" ----
+          const updated = await tx.project.updateMany({
+            where: { id: projectId, status: { in: INSTALL_SCHEDULE_EDITABLE } },
+            data: {
+              installScheduledAt: installAt,
+              expectedDeliveryAt: handoverAt,
+              hasFixedInstallTime: true,
+              installScheduleWarnedLevel: 0,
+            },
+          })
+          if (updated.count !== 1) {
+            throw new BadRequestException('Trạng thái công trình vừa thay đổi, hãy tải lại và thử lại.')
+          }
+
+          // ---- Đồng bộ các việc thi công đang chờ làm ----
+          const sync = await this.syncPendingSiteTasks(tx, projectId, project.installScheduledAt, installAt, handoverAt)
+          await this.syncInstallers(tx, projectId)
+
+          await tx.auditLog.create({
+            data: {
+              userId: ownerId,
+              action: 'UPDATE_INSTALL_SCHEDULE',
+              targetEntity: 'Project',
+              targetId: projectId,
+              metaData: {
+                before: {
+                  installScheduledAt: project.installScheduledAt?.toISOString() ?? null,
+                  expectedDeliveryAt: project.expectedDeliveryAt?.toISOString() ?? null,
+                },
+                after: { installScheduledAt: installAt.toISOString(), expectedDeliveryAt: handoverAt.toISOString() },
+                isToday,
+                warnings,
+                syncedTasks: sync.synced,
+                removedTasks: sync.removed,
+                releasedFrameTasks: releasable.length,
+              } as unknown as Prisma.InputJsonValue,
+            },
+          })
+
+          return { warnings, handoverAt, sync, releasedFrames: releasable.length, installSlot }
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+      .catch((error: unknown) => {
+        if (isSerializationFailure(error)) {
+          throw new ConflictException('Lịch vừa thay đổi, hãy tải lại và thử lại.')
+        }
+        throw error
+      })
 
     // ---- Tự giao thợ thi công + QC (ngày tương lai hay hôm nay đều giao ngay, chủ xưởng sửa tay được) ----
     const installAssignment = dto.skipAutoAssign ? null : await this.runSafely(projectId, ownerId)
 
-    // ---- [MỚI] Kiểm tra sản xuất: nhập ngày hôm nay, hoặc vừa gỡ việc lắp khung ----
+    // ---- Kiểm tra sản xuất: nhập ngày hôm nay, hoặc vừa gỡ việc lắp khung ----
     // Làm SAU khi giao thợ thi công để sản xuất tự né thợ vừa nhận lịch hẹn khách.
     const needProductionCheck = isToday || result.releasedFrames > 0
     const productionCheck = needProductionCheck ? await this.production.topUpProject(projectId, ownerId) : null
@@ -560,8 +648,8 @@ export class InstallationAssignmentService {
   }
 
   /**
-- Việc thi công còn TODO (chưa bắt đầu): dời theo giờ thi công mới, giữ vị trí tương đối và thời lượng.
-- Việc nào sau khi dời trùng giờ thợ với việc khác, hoặc không còn khung giờ, thì gỡ ra để phân công lại.
+   * Việc thi công còn TODO (chưa bắt đầu): dời theo giờ thi công mới, giữ vị trí tương đối và thời lượng.
+   * Việc nào sau khi dời trùng giờ thợ với việc khác, hoặc không còn khung giờ, thì gỡ ra để phân công lại.
    */
   private async syncPendingSiteTasks(
     tx: Prisma.TransactionClient,
@@ -947,8 +1035,8 @@ export class InstallationAssignmentService {
   }
 
   /**
-- Thợ thi công kèm điểm bận, các khung giờ đang giữ và cờ "đã lắp khung dự án này".
-- Việc sản xuất không có lịch hẹn khách nên không tính là việc bận.
+   * Thợ thi công kèm điểm bận, các khung giờ đang giữ và cờ "đã lắp khung dự án này".
+   * Việc sản xuất không có lịch hẹn khách nên không tính là việc bận.
    */
   private async loadInstallers(projectId: string, day: Date) {
     const yieldable = new Map<string, YieldTask[]>()
@@ -1173,13 +1261,13 @@ export class InstallationAssignmentService {
   }
 
   // ===========================================================================
-  // 5. [MỚI] LỊCH HẸN THI CÔNG: chủ xưởng / QC / thợ xem (kể cả chưa tới ngày)
+  // 5. LỊCH HẸN THI CÔNG: chủ xưởng / QC / thợ xem (kể cả chưa tới ngày)
   // ===========================================================================
   /**
-- - ON_SITE_INSTALLER: chỉ lịch có bộ cửa giao cho mình (và chỉ bộ cửa của mình)
-- - QC_INSPECTOR     : lịch dự án mình là QC hiện trường (installQcId)
-- - SHOP_OWNER       : mọi lịch, kể cả lịch dự kiến chưa chốt (isOfficialSchedule = false)
-- Task của thợ chỉ hiện trong my-tasks từ 00:00 (giờ VN) của ngày hẹn; API này cho xem trước.
+   * - ON_SITE_INSTALLER: chỉ lịch có bộ cửa giao cho mình (và chỉ bộ cửa của mình)
+   * - QC_INSPECTOR     : lịch dự án mình là QC hiện trường (installQcId)
+   * - SHOP_OWNER       : mọi lịch, kể cả lịch dự kiến chưa chốt (isOfficialSchedule = false)
+   * Task của thợ chỉ hiện trong my-tasks từ 00:00 (giờ VN) của ngày hẹn; API này cho xem trước.
    */
   async myAppointments(user: { id: string; role: UserRole }, now = new Date()) {
     const openFrom = startOfVnDay(now)
@@ -1292,8 +1380,9 @@ export class InstallationAssignmentService {
 
     return { total: appointments.length, today: appointments.filter((a) => a.isToday).length, appointments }
   }
+
   // ===========================================================================
-  // 6. [MỚI] CHỜ DỜI LỊCH THI CÔNG (thi công dở dang sau chốt ca)
+  // 6. CHỜ DỜI LỊCH THI CÔNG (thi công dở dang sau chốt ca)
   // ===========================================================================
   /** Dự án INSTALLING có giờ thi công <= now và còn task thi công TODO chưa bắt đầu */
   async rescheduleNeeded(now = new Date()) {
