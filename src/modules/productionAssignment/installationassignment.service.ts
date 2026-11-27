@@ -29,6 +29,7 @@ import {
 import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import {
+  checkSlotFitsWorkDay,
   checkWorkingHours,
   getScaleRule,
   planInstallSlot,
@@ -39,13 +40,7 @@ import {
   AutoAssignmentConfigValues,
 } from '../system-config/auto-assignment-config.defaults'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
-import {
-  assertScheduleChain,
-  assertWithinWorkHours,
-  fmtVn,
-  rangesOverlap,
-  taskStart,
-} from '../door-assignments/door-assignment-schedule.util'
+import { assertScheduleChain, fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import {
   ACTIVE_TASK_STATUSES,
   DOOR_TASK_TYPES,
@@ -123,6 +118,9 @@ export interface UpdateInstallScheduleInput {
   installScheduledAt: string
   expectedDeliveryAt?: string
   skipAutoAssign?: boolean
+  /** Thợ chọn tay theo bộ cửa (sau khi tự giao xong sẽ đổi sang người này) */
+  doors?: { doorId: string; installerId: string }[]
+  qcId?: string | null
 }
 
 /** Việc lắp khung CHƯA BẮT ĐẦU của dự án khác: nhường chỗ cho lịch hẹn thi công khách */
@@ -459,11 +457,16 @@ export class InstallationAssignmentService {
     const installAt = new Date(q.installAt)
     const cfg = await this.configService.get()
     const slot = await this.computeInstallSlot(this.prisma, installAt, q.projectId, cfg)
+    const working = checkWorkingHours(installAt, cfg)
+    // Ngoài giờ thì dùng cảnh báo ngoài giờ; trong giờ thì kiểm ca có đủ phút tới hết ca không
+    const slotFit = checkSlotFitsWorkDay(installAt, cfg.installSlotLockMinutes, cfg, 'Ca thi công')
     return {
       installAt,
       isToday: isSameVnDay(installAt, new Date()),
-      ...checkWorkingHours(installAt, cfg),
+      ...working,
       ...slot,
+      slotFit,
+      warnings: [working.warning ?? slotFit.warning].filter((w): w is string => !!w),
     }
   }
 
@@ -622,7 +625,6 @@ export class InstallationAssignmentService {
           if (installAt.getTime() <= now.getTime()) {
             throw new BadRequestException('Ngày giờ thi công phải lớn hơn thời điểm hiện tại.')
           }
-          assertWithinWorkHours(installAt, cfg, 'Giờ hẹn thi công')
           if (handoverAt.getTime() - installAt.getTime() < 2 * MINUTE_MS) {
             throw new BadRequestException(
               `Ngày giờ thi công (${fmtVn(installAt)}) phải trước ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}) ít nhất 2 phút.`,
@@ -663,6 +665,8 @@ export class InstallationAssignmentService {
 
           // ---- Cảnh báo mềm (vẫn cho lưu) ----
           const warnings: string[] = []
+          const installFit = checkSlotFitsWorkDay(installAt, cfg.installSlotLockMinutes, cfg, 'Ca thi công')
+          if (installFit.warning) warnings.push(installFit.warning)
           if (project.manufacturingDeadline && installAt.getTime() < project.manufacturingDeadline.getTime()) {
             warnings.push(
               `Giờ thi công sớm hơn hạn chót hoàn thành tại xưởng (${fmtVn(project.manufacturingDeadline)}). ` +
@@ -762,6 +766,18 @@ export class InstallationAssignmentService {
     // ---- Tự giao thợ thi công + QC (ngày tương lai hay hôm nay đều giao ngay, chủ xưởng sửa tay được) ----
     const installAssignment = dto.skipAutoAssign ? null : await this.runSafely(projectId, ownerId)
 
+    // ---- Chủ xưởng đã chọn sẵn người ở bước preview: đổi sang người đó (có kiểm tra rảnh / rảnh cả ngày) ----
+    let manualPick: { success: boolean; error?: string; result?: unknown } | null = null
+    if ((dto.doors && dto.doors.length > 0) || dto.qcId !== undefined) {
+      try {
+        const changed = await this.changeAssignees(projectId, { doors: dto.doors, qcId: dto.qcId }, ownerId)
+        manualPick = { success: true, result: changed }
+      } catch (error) {
+        // Lịch đã lưu và đã tự giao, chỉ báo lỗi phần chọn tay để FE cho chọn lại
+        manualPick = { success: false, error: this.errorText(error) }
+      }
+    }
+
     // ---- Kiểm tra sản xuất: nhập ngày hôm nay, hoặc vừa gỡ việc lắp khung ----
     // Làm SAU khi giao thợ thi công để sản xuất tự né thợ vừa nhận lịch hẹn khách.
     const needProductionCheck = isToday || result.releasedFrames > 0
@@ -779,6 +795,7 @@ export class InstallationAssignmentService {
       removedTasks: result.sync.removed,
       releasedFrameTasks: result.releasedFrames,
       installAssignment,
+      manualPick,
       productionCheck: productionCheck && {
         reason: isToday ? 'INSTALL_TODAY' : 'FRAME_TASKS_REPLANNED',
         ...productionCheck,

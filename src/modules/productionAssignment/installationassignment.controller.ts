@@ -41,6 +41,27 @@ export class UpdateInstallScheduleDto {
   @IsOptional()
   @IsBoolean()
   skipAutoAssign?: boolean
+
+  @ApiPropertyOptional({
+    type: () => [ChangeInstallDoorAssigneeDto],
+    description:
+      'Thợ chủ xưởng chọn tay theo từng bộ cửa sau khi xem preview-slot (phải nằm trong editableInstallers). Bỏ trống = hệ thống tự chia.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ChangeInstallDoorAssigneeDto)
+  doors?: ChangeInstallDoorAssigneeDto[]
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'QC hiện trường chủ xưởng chọn (phải nằm trong availableQcs của preview-slot). Bỏ trống = tự chọn.',
+  })
+  @IsOptional()
+  @IsUUID('4')
+  qcId?: string | null
 }
 
 export class PreviewInstallSlotDto {
