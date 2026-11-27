@@ -1504,9 +1504,12 @@ export class ProjectsService {
 
   /**
    * [CHỦ XƯỞNG] Giao việc cho thợ đo & Lưu cấu hình hệ nhôm, giá tiền cho công trình
-   */
-  async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
-    const durationMinutes = getAssignmentDurationMinutes(dto)
+   */ async assignSurveyor(id: string, dto: AssignSurveyorDto, shopOwnerId: string) {
+    const hasDuration = dto.durationHours !== undefined || dto.durationMinutes !== undefined
+    const durationMinutes = hasDuration
+      ? getAssignmentDurationMinutes(dto)
+      : ((await this.surveyAssignment?.getSlotLockMinutes()) ?? 180)
+
     const project = await this.prisma.project.findUnique({
       where: { id },
     })
