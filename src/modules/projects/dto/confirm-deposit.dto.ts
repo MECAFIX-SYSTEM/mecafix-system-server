@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger'
-import { Transform, Type } from 'class-transformer'
-import { IsArray, IsNumber, IsOptional, IsString, Min } from 'class-validator'
+import { Transform, Type, plainToInstance } from 'class-transformer'
+import { IsArray, IsNumber, IsOptional, IsString, Min, ValidateNested } from 'class-validator'
+import { ChangeProductionAssigneesDto } from '../../productionAssignment/dto/change-production-assignees.dto'
 
 function parseEvidenceKeys(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -10,6 +11,22 @@ function parseEvidenceKeys(value: unknown): unknown {
   } catch {
     return [value]
   }
+}
+
+/** multipart gửi `assignees` là chuỗi JSON: parse rồi dựng thành instance để ValidateNested chạy được */
+function parseAssignees(value: unknown): unknown {
+  let raw: unknown = value
+  if (typeof value === 'string') {
+    try {
+      raw = JSON.parse(value) as unknown
+    } catch {
+      return value
+    }
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return plainToInstance(ChangeProductionAssigneesDto, raw)
+  }
+  return raw
 }
 
 export class ConfirmDepositDto {
@@ -35,4 +52,16 @@ export class ConfirmDepositDto {
   @IsArray()
   @IsString({ each: true })
   evidenceKeys?: string[]
+
+  @ApiPropertyOptional({
+    type: ChangeProductionAssigneesDto,
+    example: '{"cutterId":"uuid","qcId":"uuid","doors":[{"doorId":"uuid","installerId":"uuid"}]}',
+    description:
+      'Người chủ xưởng đã sửa tay sau khi xem GET /production-assignment/projects/{id}/preview-confirm (suggestion). ' +
+      'Với multipart gửi chuỗi JSON. Hệ thống tự giao trước, rồi đổi sang người này; lỗi phần chọn tay được trả trong `manualPick`, việc chốt vẫn thành công.',
+  })
+  @Transform(({ value }: { value: unknown }) => parseAssignees(value))
+  @IsOptional()
+  @ValidateNested()
+  assignees?: ChangeProductionAssigneesDto
 }
