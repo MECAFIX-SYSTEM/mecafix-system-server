@@ -5641,6 +5641,17 @@ export class ProjectsService {
       if (project.status === ProjectStatus.HANDED_OVER) {
         throw new BadRequestException('Công trình đã bàn giao, không thể đổi mốc thời gian.')
       }
+
+      const productionStatuses: ProjectStatus[] = [
+        ProjectStatus.MANUFACTURING,
+        ProjectStatus.READY_TO_SHIP,
+        ProjectStatus.INSTALLING,
+      ]
+      if (dto.installScheduledAt !== undefined && productionStatuses.includes(project.status)) {
+        throw new BadRequestException(
+          'Dự án đã chốt sản xuất, đổi giờ thi công phải dùng PATCH /install-assignment/projects/{id}/schedule (có kiểm tra trùng ca).',
+        )
+      }
       const nextSchedule: ProjectSchedule = {
         createdAt: project.createdAt,
         surveyScheduledAt: dto.surveyScheduledAt ? new Date(dto.surveyScheduledAt) : project.surveyScheduledAt,
