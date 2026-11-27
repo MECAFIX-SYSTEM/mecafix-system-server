@@ -1,7 +1,19 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger'
 import { User, UserRole } from '@prisma/client'
-import { IsBoolean, IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator'
+import { Type } from 'class-transformer'
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsDateString,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  ValidateNested,
+} from 'class-validator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -66,6 +78,38 @@ export class EndShiftDto {
   note?: string
 }
 
+export class ChangeInstallDoorAssigneeDto {
+  @ApiProperty({ description: 'ID bộ cửa đã được giao thợ thi công' })
+  @IsUUID('all')
+  doorId: string
+
+  @ApiProperty({ description: 'Thợ thi công mới (phải nằm trong availableInstallers của preview-slot)' })
+  @IsUUID('4')
+  installerId: string
+}
+
+export class ChangeInstallAssigneesDto {
+  @ApiPropertyOptional({
+    type: [ChangeInstallDoorAssigneeDto],
+    description: 'Đổi thợ theo từng bộ cửa. Giữ nguyên khung giờ cũ của bộ đó, chỉ đổi người.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ChangeInstallDoorAssigneeDto)
+  doors?: ChangeInstallDoorAssigneeDto[]
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'QC nghiệm thu hiện trường mới (phải nằm trong availableQcs). Bỏ trống = giữ nguyên; null = bỏ QC.',
+  })
+  @IsOptional()
+  @IsUUID('4')
+  qcId?: string | null
+}
+
 @ApiTags('Luồng 4: Thi công & QC hiện trường')
 @Controller('install-assignment')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -91,7 +135,9 @@ export class InstallationAssignmentController {
     summary: '[CHỦ XƯỞNG] Xem trước ca thi công: thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý (không ghi DB)',
     description:
       'Gọi trước khi lưu lịch. hasConflict = true nghĩa là lưu lịch sẽ bị chặn (409). ' +
-      'availableInstallers / availableQcs là danh sách rảnh trong ca để chủ xưởng chọn người; suggestedAt là giờ trống gần nhất.',
+      'availableInstallers: thợ rảnh trong ca, mỗi thợ kèm appointmentsThatDay (các lịch gặp khách khác trong NGÀY) và isFreeAllDay. ' +
+      'freeAllDayInstallers = số thợ cả ngày chưa có hẹn; canEditInstallers / canEditQc = true nghĩa là chủ xưởng được chọn người. ' +
+      'availableQcs là QC rảnh; suggestedAt là giờ trống gần nhất. Chọn người xong gọi PATCH /install-assignment/projects/{id}/assignees.',
   })
   previewSlot(@Query() query: PreviewInstallSlotDto) {
     return this.service.previewSlot(query)
@@ -116,7 +162,7 @@ export class InstallationAssignmentController {
     description:
       'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP / INSTALLING. Chặn cứng: giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút, đúng thứ tự các mốc. ' +
       'CHẶN CỨNG TRÙNG CA: nếu giờ thi công trùng ca (mỗi ca khóa installSlotLockMinutes) với dự án khác, hoặc không còn thợ thi công rảnh trong ca, trả 409 và KHÔNG lưu gì (không đổi lịch, không gỡ / giao lại nhân sự). Dùng GET /install-assignment/preview-slot để chọn giờ khác. ' +
-      'Lưu thành công: NGÀY TƯƠNG LAI tự giao thợ thi công + QC ngay, chủ xưởng sửa tay qua POST /door-assignments/projects/{id}/site. ' +
+      'Lưu thành công: NGÀY TƯƠNG LAI tự giao thợ thi công + QC ngay; muốn đổi người dùng PATCH /install-assignment/projects/{id}/assignees. ' +
       'HÔM NAY: ngoài giao thợ thi công còn kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh (productionCheck). ' +
       'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. Thiếu người vẫn lưu thành công, xem `installAssignment`.',
   })
@@ -126,6 +172,23 @@ export class InstallationAssignmentController {
     @CurrentUser() user: User,
   ) {
     return this.service.updateInstallSchedule(projectId, dto, user.id)
+  }
+
+  @Patch('projects/:projectId/assignees')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Đổi thợ thi công (theo bộ cửa) và/hoặc QC hiện trường sau khi đã có lịch thi công',
+    description:
+      'Dự án phải có lịch thi công chính thức. Thợ mới phải nằm trong availableInstallers, QC mới phải nằm trong availableQcs của ca thi công ' +
+      '(không có lịch gặp khách / công trình khác trùng ca), nếu không trả 409 và KHÔNG ghi gì. ' +
+      'Đổi thợ giữ nguyên khung giờ cũ của bộ cửa, chỉ cho bộ chưa bắt đầu hoặc đang REWORK. Bộ cửa chưa có task thì dùng POST /door-assignments/projects/{id}/site.',
+  })
+  changeAssignees(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: ChangeInstallAssigneesDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.service.changeAssignees(projectId, dto, user.id)
   }
 
   @Post('projects/:projectId/run')

@@ -384,7 +384,15 @@ export class InstallationAssignmentService {
             dueAt: { not: null },
             ...(excludeProjectId && { projectId: { not: excludeProjectId } }),
           },
-          select: { assignedToId: true, plannedStartAt: true, assignedAt: true, dueAt: true },
+          // SAU
+          select: {
+            assignedToId: true,
+            plannedStartAt: true,
+            assignedAt: true,
+            dueAt: true,
+            taskType: true,
+            project: { select: { code: true } },
+          },
         })
       : []
     const busyInstallerIds = new Set(
@@ -392,7 +400,19 @@ export class InstallationAssignmentService {
         .filter((t) => t.dueAt && rangesOverlap(installAt, slotEndsAt, taskStart(t), t.dueAt))
         .map((t) => t.assignedToId),
     )
-    const availableInstallers = installers.filter((u) => !busyInstallerIds.has(u.id))
+    // Lịch gặp khách (đo / thi công) của từng thợ trong NGÀY (giờ VN) của ca thi công
+    const dayStart = startOfVnDay(installAt)
+    const dayEnd = new Date(dayStart.getTime() + DAY_MS)
+    const availableInstallers = installers
+      .filter((u) => !busyInstallerIds.has(u.id))
+      .map((u) => {
+        const appointmentsThatDay = busyTasks.flatMap((t) =>
+          t.assignedToId === u.id && t.dueAt && rangesOverlap(dayStart, dayEnd, taskStart(t), t.dueAt)
+            ? [{ projectCode: t.project.code, taskType: t.taskType, start: taskStart(t), end: t.dueAt }]
+            : [],
+        )
+        return { ...u, appointmentsThatDay, isFreeAllDay: appointmentsThatDay.length === 0 }
+      })
 
     // 3. QC hiện trường: loại người đang là QC của dự án khác chồng ca
     const qcs = await db.user.findMany({
@@ -425,8 +445,11 @@ export class InstallationAssignmentService {
       conflictingProjects: slotPlan.conflicts.map((c) => ({ projectCode: c.code, installScheduledAt: c.at })),
       totalInstallers: installers.length,
       freeInstallers: availableInstallers.length,
-      availableInstallers, // [{ id, fullName }]: FE cho chủ xưởng chọn người
+      availableInstallers, // [{ id, fullName, appointmentsThatDay, isFreeAllDay }]: FE cho chủ xưởng chọn người
+      freeAllDayInstallers: availableInstallers.filter((i) => i.isFreeAllDay).length,
+      canEditInstallers: availableInstallers.length > 0,
       availableQcs: qcs.filter((q) => !busyQcIds.has(q.id)),
+      canEditQc: qcs.some((q) => !busyQcIds.has(q.id)),
       suggestedAt: slotPlan.suggestedAt,
     }
   }
@@ -442,6 +465,122 @@ export class InstallationAssignmentService {
       ...checkWorkingHours(installAt, cfg),
       ...slot,
     }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Đổi thợ thi công (theo bộ cửa) và/hoặc QC hiện trường sau khi đã có lịch thi công.
+   * Kiểm tra người mới còn rảnh ca TRƯỚC khi ghi; không rảnh thì 409 và không đổi gì.
+   */
+  async changeAssignees(
+    projectId: string,
+    dto: { qcId?: string | null; doors?: { doorId: string; installerId: string }[] },
+    ownerId: string,
+  ) {
+    const doors = dto.doors ?? []
+    if (dto.qcId === undefined && doors.length === 0) {
+      throw new BadRequestException('Phải truyền qcId hoặc doors (đổi thợ theo bộ cửa).')
+    }
+    if (new Set(doors.map((d) => d.doorId)).size !== doors.length) {
+      throw new BadRequestException('Mỗi bộ cửa chỉ được đổi cho 1 thợ trong cùng một lần gửi.')
+    }
+
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        hasFixedInstallTime: true,
+        installScheduledAt: true,
+        installQcId: true,
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (!ASSIGN_RUNNABLE.includes(project.status)) {
+      throw new BadRequestException(`Không đổi người khi dự án ở ${project.status}.`)
+    }
+    if (!project.hasFixedInstallTime || !project.installScheduledAt) {
+      throw new BadRequestException('Dự án chưa có lịch thi công chính thức, hãy lưu lịch thi công trước.')
+    }
+
+    const cfg = await this.configService.get()
+    const slot = await this.computeInstallSlot(this.prisma, project.installScheduledAt, projectId, cfg)
+
+    // ---- Kiểm tra hết trước khi ghi ----
+    if (dto.qcId && dto.qcId !== project.installQcId && !slot.availableQcs.some((q) => q.id === dto.qcId)) {
+      throw new ConflictException(
+        'QC đang có lịch công trình khác trùng ca thi công hoặc không hoạt động. Chọn trong availableQcs của GET /install-assignment/preview-slot.',
+      )
+    }
+    const freeInstallerIds = new Set(slot.availableInstallers.map((i) => i.id))
+    const notFree = doors.filter((d) => !freeInstallerIds.has(d.installerId))
+    if (notFree.length > 0) {
+      throw new ConflictException(
+        `Có thợ không rảnh ca thi công ${fmtVn(project.installScheduledAt)} (đang có lịch gặp khách khác trùng ca) hoặc không hoạt động: ` +
+          `${[...new Set(notFree.map((d) => d.installerId))].join(', ')}. Chọn trong availableInstallers.`,
+      )
+    }
+
+    // ---- Đổi thợ: giữ nguyên khung giờ cũ của từng bộ cửa ----
+    let installers: unknown = null
+    if (doors.length > 0) {
+      const tasks = await this.prisma.task.findMany({
+        where: {
+          projectId,
+          taskType: TaskType.ON_SITE_INSTALLATION,
+          doorId: { in: doors.map((d) => d.doorId) },
+        },
+        orderBy: { assignedAt: 'desc' },
+        select: { doorId: true, plannedStartAt: true, dueAt: true },
+      })
+      const latestByDoor = new Map<string, (typeof tasks)[number]>()
+      for (const t of tasks) if (t.doorId && !latestByDoor.has(t.doorId)) latestByDoor.set(t.doorId, t)
+
+      const assignments = doors.map((d) => {
+        const t = latestByDoor.get(d.doorId)
+        if (!t?.plannedStartAt || !t.dueAt) {
+          throw new BadRequestException(
+            'Có bộ cửa chưa được giao thợ thi công. Dùng POST /door-assignments/projects/{id}/site để giao mới.',
+          )
+        }
+        const minutes = Math.round((t.dueAt.getTime() - t.plannedStartAt.getTime()) / MINUTE_MS)
+        return {
+          doorId: d.doorId,
+          installerId: d.installerId,
+          durationMinutes: Math.min(MAX_DURATION_MINUTES, Math.max(1, minutes)),
+          plannedStartAt: t.plannedStartAt.toISOString(),
+        }
+      })
+      installers = await this.doorAssignments.assign(projectId, 'SITE', { assignments } as AssignDoorsDto, ownerId)
+    }
+
+    // ---- Đổi QC ----
+    let installQcId = project.installQcId
+    if (dto.qcId !== undefined && dto.qcId !== project.installQcId) {
+      await this.prisma.project.update({ where: { id: projectId }, data: { installQcId: dto.qcId } })
+      await this.prisma.auditLog.create({
+        data: {
+          userId: ownerId,
+          action: 'CHANGE_INSTALL_QC',
+          targetEntity: 'Project',
+          targetId: projectId,
+          metaData: { projectCode: project.code, previousQcId: project.installQcId, qcId: dto.qcId },
+        },
+      })
+      installQcId = dto.qcId
+      if (dto.qcId) {
+        void this.notificationsService
+          ?.notifyProjectAssigned({
+            userId: dto.qcId,
+            role: UserRole.QC_INSPECTOR,
+            projectCode: project.code,
+            projectId,
+          })
+          .catch(() => undefined)
+      }
+    }
+
+    return { message: 'Đã đổi người phụ trách thi công.', installers, installQcId }
   }
 
   // ===========================================================================
