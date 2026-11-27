@@ -120,7 +120,22 @@ describe('ProjectsService work task tracking', () => {
     expect(task.updateMany).not.toHaveBeenCalled()
   })
 
-  it('does not require or upload a photo for non-survey tasks', async () => {
+  it('requires a photo when fabricator starts a CUT_ALUMINUM task and uploads cutting evidence', async () => {
+    task.findUnique.mockResolvedValueOnce({
+      id: 'task-1',
+      assignedToId: 'worker-1',
+      taskType: TaskType.CUT_ALUMINUM,
+      status: TaskStatus.TODO,
+      startedAt: null,
+      progressImages: null,
+      project: { id: 'project-1', status: 'MANUFACTURING' },
+    })
+
+    await expect(service.startWorkTask('task-1', 'worker-1', UserRole.WORKSHOP_FABRICATOR)).rejects.toThrow(
+      'Thợ cắt phải gửi ảnh minh chứng',
+    )
+    expect(evidenceStorage.upload).not.toHaveBeenCalled()
+
     task.findUnique
       .mockResolvedValueOnce({
         id: 'task-1',
@@ -129,15 +144,61 @@ describe('ProjectsService work task tracking', () => {
         status: TaskStatus.TODO,
         startedAt: null,
         progressImages: null,
-        project: { id: 'project-1', status: 'QUOTED' },
+        project: { id: 'project-1', status: 'MANUFACTURING' },
       })
       .mockResolvedValueOnce({ id: 'task-1', status: TaskStatus.IN_PROGRESS })
 
-    await service.startWorkTask('task-1', 'worker-1', UserRole.WORKSHOP_FABRICATOR)
+    await service.startWorkTask('task-1', 'worker-1', UserRole.WORKSHOP_FABRICATOR, surveyPhoto)
 
-    expect(evidenceStorage.upload).not.toHaveBeenCalled()
+    expect(evidenceStorage.upload).toHaveBeenCalledWith('project-1', 'cutting', surveyPhoto, 'worker-1')
     expect(task.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.not.objectContaining({ progressImages: expect.anything() }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: TaskStatus.IN_PROGRESS,
+          progressImages: ['projects/project-1/qc/survey/photo.jpg'],
+        }),
+      }),
+    )
+  })
+
+  it('requires a photo when installer starts an ON_SITE_INSTALLATION task and uploads evidence', async () => {
+    task.findUnique.mockResolvedValueOnce({
+      id: 'task-2',
+      assignedToId: 'installer-1',
+      taskType: TaskType.ON_SITE_INSTALLATION,
+      status: TaskStatus.TODO,
+      startedAt: null,
+      progressImages: null,
+      project: { id: 'project-1', status: 'INSTALLING' },
+    })
+
+    await expect(service.startWorkTask('task-2', 'installer-1', UserRole.ON_SITE_INSTALLER)).rejects.toThrow(
+      'Thợ lắp phải gửi ảnh hiện trường/minh chứng',
+    )
+    expect(evidenceStorage.upload).not.toHaveBeenCalled()
+
+    task.findUnique
+      .mockResolvedValueOnce({
+        id: 'task-2',
+        assignedToId: 'installer-1',
+        taskType: TaskType.ON_SITE_INSTALLATION,
+        status: TaskStatus.TODO,
+        startedAt: null,
+        progressImages: null,
+        project: { id: 'project-1', status: 'INSTALLING' },
+      })
+      .mockResolvedValueOnce({ id: 'task-2', status: TaskStatus.IN_PROGRESS })
+
+    await service.startWorkTask('task-2', 'installer-1', UserRole.ON_SITE_INSTALLER, surveyPhoto)
+
+    expect(evidenceStorage.upload).toHaveBeenCalledWith('project-1', 'on-site-installation', surveyPhoto, 'installer-1')
+    expect(task.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: TaskStatus.IN_PROGRESS,
+          progressImages: ['projects/project-1/qc/survey/photo.jpg'],
+        }),
+      }),
     )
   })
 })
