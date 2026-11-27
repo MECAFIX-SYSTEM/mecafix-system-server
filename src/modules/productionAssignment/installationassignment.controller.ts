@@ -172,11 +172,10 @@ export class InstallationAssignmentController {
       '[CHỦ XƯỞNG] Xem trước ca thi công: người dự kiến, thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý (không ghi DB)',
     description:
       'Gọi trước khi lưu lịch. hasConflict = true nghĩa là lưu lịch sẽ bị chặn (409). ' +
-      'availableInstallers: thợ rảnh trong ca, mỗi thợ kèm appointmentsThatDay (các lịch gặp khách khác trong NGÀY) và isFreeAllDay. ' +
-      'freeAllDayInstallers = số thợ cả ngày chưa có hẹn; canEditInstallers / canEditQc = true nghĩa là chủ xưởng được chọn người. ' +
-      'availableQcs là QC rảnh; suggestedAt là giờ trống gần nhất. ' +
-      'Truyền projectId thì trả thêm suggestedDoors (người dự kiến từng bộ cửa: installer, source, canEdit, plannedStartAt, dueAt, candidates), suggestedQc, suggestedMode và suggestionWarnings, ' +
-      'tính đúng theo thuật toán tự phân công (thợ ít task chưa làm nhất được xếp trước) để FE hiển thị sẵn cho chủ xưởng sửa TRƯỚC khi lưu lịch. ' +
+      'availableInstallers: thợ rảnh trong ca, đã sắp xếp (rảnh cả ngày trước, ít việc nhất trước), mỗi thợ kèm activeTasks, appointmentsThatDay và isFreeAllDay. ' +
+      'freeAllDayInstallers = số thợ cả ngày chưa có hẹn; canEditInstallers / canEditQc / canSplitAcrossInstallers (>= 2 thợ rảnh) cho FE biết chủ xưởng được chọn người. ' +
+      'LUÔN trả người hệ thống tự phân công: suggestedInstallers (thợ, số bộ, isFreeAllDay), suggestedQc, suggestionSource (PROJECT = chia theo bộ cửa, SLOT_ONLY = chỉ gợi ý thợ rảnh nhất vì chưa có projectId / chưa chia được). ' +
+      'Truyền projectId thì có thêm suggestedDoors (installer + candidates từng bộ cửa, mỗi người kèm isFreeAllDay / appointmentsThatDay), suggestedMode, suggestionWarnings. ' +
       'Sửa xong gửi doors / qcId kèm PATCH /install-assignment/projects/{id}/schedule.',
   })
   previewSlot(@Query() query: PreviewInstallSlotDto) {
