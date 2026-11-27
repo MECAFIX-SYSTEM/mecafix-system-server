@@ -1,8 +1,9 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger'
-import { UserRole } from '@prisma/client'
+import { User, UserRole } from '@prisma/client'
 import { Transform } from 'class-transformer'
 import { IsBoolean, IsDateString, IsEnum, IsOptional, Matches } from 'class-validator'
+import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -90,6 +91,20 @@ export class WorkforceScheduleController {
   })
   overview(@Query() query: QueryWorkforceOverviewDto) {
     return this.service.getOverview(query)
+  }
+
+  @Get('my-upcoming')
+  @Roles(UserRole.SURVEYOR, UserRole.ON_SITE_INSTALLER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[THỢ ĐO / THỢ THI CÔNG / QC] Xem trước lịch làm việc của MÌNH (hôm nay + các ngày tương lai)',
+    description:
+      'Gộp ca đo, thi công, vệ sinh bàn giao của chính người gọi; QC thêm ca đo đi cùng và công trình nghiệm thu hiện trường. ' +
+      'Không truyền gì = hôm nay + 7 ngày; hoặc `date` (YYYY-MM-DD), hoặc `from` + `to` (tối đa 31 ngày). ' +
+      'Trả: days[] (theo ngày giờ VN, mỗi item có giờ bắt đầu / hạn, mã dự án, khách + SĐT + địa chỉ, warnings), ' +
+      'owners[] (tên + SĐT chủ xưởng để gọi báo trước). Việc xưởng (cắt nhôm, lắp khung) không có lịch hẹn nên không nằm ở đây.',
+  })
+  myUpcoming(@Query() query: QueryWorkforceOverviewDto, @CurrentUser() user: User) {
+    return this.service.myUpcoming({ id: user.id, role: user.role }, query)
   }
 
   @Get('projects/:projectId/assignment-diagnosis')
