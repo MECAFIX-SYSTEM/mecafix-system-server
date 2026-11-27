@@ -5,6 +5,7 @@ import { PrismaService } from '../../database/prisma.service'
 import { CreateAluminumProfileDto } from './dto/create-aluminum-profile.dto'
 import { UpdateAluminumProfileDto } from './dto/update-aluminum-profile.dto'
 import { FilterAluminumProfileDto } from './dto/filter-aluminum-profile.dto'
+import { ProfileUsageSortBy, ProfileUsageStatisticsQueryDto } from './dto/profile-usage-statistics-query.dto'
 import { resolveProfileQuantities, resolveStandardLengthMm } from 'src/common/constant/aluminum.constants'
 import { buildCutItems } from '../doorCutItem/cut-item-builder'
 // Chỉnh đường dẫn cho đúng vị trí file cut-item-builder.ts trong project của bạn
@@ -99,6 +100,177 @@ export class AluminumProfilesService {
       where,
       orderBy: [{ system: 'asc' }, { doorType: 'asc' }, { role: 'asc' }, { profileCode: 'asc' }],
     })
+  }
+
+  /**
+   * Thống kê loại cây nhôm được dùng nhiều nhất trong các dự án ĐÃ CHỐT SẢN XUẤT
+   * (MANUFACTURING trở đi, không tính CANCELLED). Dữ liệu từ DoorCutItem + CutListPlan.
+   */
+  async getUsageStatistics(query: ProfileUsageStatisticsQueryDto) {
+    const sortBy = query.sortBy ?? ProfileUsageSortBy.STOCK_BARS
+    const limit = Math.min(100, Math.max(1, query.limit ?? 20))
+
+    const dateFilter: Prisma.DateTimeNullableFilter = {}
+    if (query.startDate) dateFilter.gte = new Date(query.startDate)
+    if (query.endDate) {
+      const end = new Date(query.endDate)
+      if (query.endDate.length <= 10) end.setHours(23, 59, 59, 999)
+      dateFilter.lte = end
+    }
+
+    const projects = await this.prisma.project.findMany({
+      where: {
+        status: {
+          in: [
+            ProjectStatus.MANUFACTURING,
+            ProjectStatus.READY_TO_SHIP,
+            ProjectStatus.INSTALLING,
+            ProjectStatus.QC_PASSED,
+            ProjectStatus.HANDED_OVER,
+          ],
+        },
+        ...(Object.keys(dateFilter).length > 0 && { productionConfirmedAt: dateFilter }),
+      },
+      select: { id: true, code: true },
+    })
+
+    const empty = {
+      sortBy,
+      summary: { totalProjects: 0, totalProfileTypes: 0, totalStockBars: 0, totalPieces: 0 },
+      mostUsed: null,
+      items: [],
+    }
+    if (projects.length === 0) return empty
+
+    const projectIds = projects.map((p) => p.id)
+    const codeById = new Map(projects.map((p) => [p.id, p.code]))
+
+    const [cutItems, plans] = await Promise.all([
+      this.prisma.doorCutItem.findMany({
+        where: { projectId: { in: projectIds } },
+        select: {
+          projectId: true,
+          ruleId: true,
+          profileCode: true,
+          profileName: true,
+          cutLengthMm: true,
+          quantity: true,
+        },
+      }),
+      this.prisma.cutListPlan.findMany({
+        where: { projectId: { in: projectIds } },
+        select: { projectId: true, ruleId: true, totalStockBars: true, wastePercentage: true },
+      }),
+    ])
+
+    interface Acc {
+      ruleId: string
+      profileCode: string
+      profileName: string
+      projectIds: Set<string>
+      totalPieces: number
+      totalCutLengthMm: number
+      totalStockBars: number
+      wasteSum: number
+      wasteCount: number
+    }
+    const stats = new Map<string, Acc>()
+    const getAcc = (ruleId: string, profileCode: string, profileName: string): Acc => {
+      let acc = stats.get(ruleId)
+      if (!acc) {
+        acc = {
+          ruleId,
+          profileCode,
+          profileName,
+          projectIds: new Set<string>(),
+          totalPieces: 0,
+          totalCutLengthMm: 0,
+          totalStockBars: 0,
+          wasteSum: 0,
+          wasteCount: 0,
+        }
+        stats.set(ruleId, acc)
+      }
+      return acc
+    }
+
+    for (const item of cutItems) {
+      const acc = getAcc(item.ruleId, item.profileCode, item.profileName)
+      acc.projectIds.add(item.projectId)
+      acc.totalPieces += item.quantity
+      acc.totalCutLengthMm += Number(item.cutLengthMm) * item.quantity
+    }
+    const planProfile = new Map(cutItems.map((i) => [i.ruleId, i]))
+    for (const plan of plans) {
+      const ref = planProfile.get(plan.ruleId)
+      const acc = getAcc(plan.ruleId, ref?.profileCode ?? plan.ruleId, ref?.profileName ?? '')
+      acc.projectIds.add(plan.projectId)
+      acc.totalStockBars += plan.totalStockBars
+      acc.wasteSum += Number(plan.wastePercentage)
+      acc.wasteCount += 1
+    }
+
+    // Thông tin phân loại (hệ nhôm, loại cửa, vai trò...) nếu loại cây còn trong danh mục
+    const rules = await this.prisma.profileProductionRule.findMany({
+      where: { id: { in: [...stats.keys()] } },
+      select: { id: true, system: true, customSystemName: true, doorType: true, role: true, supportedSwing: true },
+    })
+    const ruleMap = new Map(rules.map((r) => [r.id, r]))
+
+    const metric = (a: Acc) =>
+      sortBy === ProfileUsageSortBy.PIECES
+        ? a.totalPieces
+        : sortBy === ProfileUsageSortBy.PROJECTS
+          ? a.projectIds.size
+          : a.totalStockBars
+
+    const sorted = [...stats.values()].sort(
+      (a, b) =>
+        metric(b) - metric(a) ||
+        b.totalStockBars - a.totalStockBars ||
+        b.totalPieces - a.totalPieces ||
+        a.profileCode.localeCompare(b.profileCode),
+    )
+
+    const totalStockBars = sorted.reduce((s, a) => s + a.totalStockBars, 0)
+    const totalPieces = sorted.reduce((s, a) => s + a.totalPieces, 0)
+    const round2 = (n: number) => Math.round(n * 100) / 100
+
+    const items = sorted.slice(0, limit).map((a, index) => {
+      const rule = ruleMap.get(a.ruleId)
+      const codes = [...a.projectIds].map((id) => codeById.get(id) ?? id).sort()
+      return {
+        rank: index + 1,
+        ruleId: a.ruleId,
+        profileCode: a.profileCode,
+        profileName: a.profileName,
+        system: rule?.system ?? null,
+        customSystemName: rule?.customSystemName ?? null,
+        doorType: rule?.doorType ?? null,
+        role: rule?.role ?? null,
+        supportedSwing: rule?.supportedSwing ?? null,
+        isInCatalog: !!rule,
+        projectCount: a.projectIds.size,
+        projectCodes: codes.slice(0, MAX_PROJECT_CODES_IN_MESSAGE),
+        totalPieces: a.totalPieces,
+        totalCutLengthMm: round2(a.totalCutLengthMm),
+        totalStockBars: a.totalStockBars,
+        sharePercentOfStockBars: totalStockBars > 0 ? round2((a.totalStockBars / totalStockBars) * 100) : 0,
+        avgWastePercentage: a.wasteCount > 0 ? round2(a.wasteSum / a.wasteCount) : 0,
+      }
+    })
+
+    return {
+      sortBy,
+      summary: {
+        totalProjects: projects.length,
+        totalProfileTypes: sorted.length,
+        totalStockBars,
+        totalPieces,
+      },
+      mostUsed: items[0] ?? null,
+      items,
+    }
   }
 
   async findOne(id: string) {
