@@ -13,10 +13,17 @@ import { Prisma, ProjectStatus, TaskStatus, TaskType, UserRole } from '@prisma/c
 import { PrismaService } from '../../database/prisma.service'
 // [SỬA] thêm startOfVnDay
 import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
-import { assertWithinWorkHours, fmtVn } from '../door-assignments/door-assignment-schedule.util'
+import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import { NotificationsService } from '../notifications/notifications.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
-import { isSurveyConflict, qcAvailableForSurvey, requiredWorkshopQc } from '../system-config/auto-assignment.calculator'
+import {
+  SlotFitResult,
+  checkSlotFitsWorkDay,
+  isSurveyConflict,
+  qcAvailableForSurvey,
+  requiredWorkshopQc,
+} from '../system-config/auto-assignment.calculator'
+import { snapToWork } from '../productionAssignment/working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 
 import { ChangeSurveyAssigneeDto } from './dto/change-survey-assignee.dto'
@@ -108,6 +115,8 @@ export interface SurveySlotPlan {
   /** true = có thợ rảnh, chủ xưởng được chọn người khác */
   canEditSurveyor: boolean
   canEditQc: boolean
+  /** Ca đo có nằm gọn trong giờ hành chính không (fits = false thì đã có cảnh báo trong warnings) */
+  slotFit: SlotFitResult
   warnings: string[]
 }
 
@@ -218,8 +227,10 @@ export class SurveyAssignmentService {
         )
       }
     }
-    // Chặn cứng: thợ không đo ngoài giờ hành chính
-    assertWithinWorkHours(surveyAt, cfg, 'Giờ hẹn đo')
+    // Cảnh báo mềm (KHÔNG chặn): ngoài giờ hành chính hoặc ca không đủ phút tới hết ca
+    // (VD ca 08:00-11:00, hẹn 09:00, ca 180 phút -> thiếu 60 phút)
+    const slotFit = checkSlotFitsWorkDay(surveyAt, cfg.surveySlotLockMinutes, cfg, 'Ca đo')
+    if (slotFit.warning) warnings.push(slotFit.warning)
 
     // ---- Thợ đo ----
     const surveyors = await db.user.findMany({
@@ -313,7 +324,8 @@ export class SurveyAssignmentService {
       if (surveyors.length === 0) {
         warnings.unshift('Chưa có thợ đo nào đang hoạt động để phân công.')
       } else {
-        suggestedAt = found.suggestedAt
+        // Đẩy vào giờ làm việc (VD mốc kết thúc ca trước = 11:00 là hết ca -> sang 08:00 ngày mai)
+        suggestedAt = found.suggestedAt ? snapToWork(found.suggestedAt, cfg) : null
         warnings.unshift(
           `Chưa có người đo (Trùng lịch): mọi thợ đo đều có ca trong ±${cfg.surveySlotLockMinutes} phút quanh ${fmtVn(surveyAt)}.` +
             (suggestedAt ? ` Gợi ý giờ trống gần nhất: ${fmtVn(suggestedAt)}.` : ''),
@@ -382,6 +394,7 @@ export class SurveyAssignmentService {
       availableQcs,
       canEditSurveyor: available.length > 0,
       canEditQc: availableQcs.length > 0,
+      slotFit,
       warnings,
     }
   }

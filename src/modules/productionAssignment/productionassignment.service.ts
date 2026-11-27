@@ -45,8 +45,9 @@ import {
   isStaleUnstartedTask,
   pickLeastBusy,
   planFrameAssignmentsFlat,
+  splitProductionMinutes,
 } from './production-assignment.planner'
-import { hhmmToMinutes } from './working-time.util'
+import { hhmmToMinutes, workingMinutesBetween } from './working-time.util'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
 import { evaluateOrder } from '../system-config/auto-assignment.calculator'
@@ -160,6 +161,138 @@ export class ProductionAssignmentService {
         totalHours: evaluation.totalHours,
         manufacturingHours: evaluation.manufacturingHours,
         installationHours: evaluation.installationHours,
+        usedFixedInstall: evaluation.usedFixedInstall,
+      },
+    }
+  }
+
+  /**
+   * [PREVIEW] Xem trước cảnh báo TRƯỚC khi chủ xưởng bấm chốt sản xuất. KHÔNG ghi DB.
+   * Dùng đúng các hàm của lúc chốt thật: evaluateOrder, getAssignWindow, buildShiftNotice.
+   */
+  async previewConfirmation(projectId: string, now = new Date()) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        code: true,
+        status: true,
+        expectedDeliveryAt: true,
+        installScheduledAt: true,
+        hasFixedInstallTime: true,
+        manufacturingDeadline: true,
+        _count: { select: { doors: true } },
+      },
+    })
+    if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    if (project.status !== ProjectStatus.QUOTED && project.status !== ProjectStatus.MANUFACTURING) {
+      throw new BadRequestException(`Chỉ xem trước khi dự án ở QUOTED / MANUFACTURING (hiện tại: ${project.status}).`)
+    }
+
+    const cfg = await this.configService.get()
+    const errors: string[] = []
+    const warnings: string[] = []
+    const base = {
+      projectId: project.id,
+      projectCode: project.code,
+      projectStatus: project.status,
+      checkedAt: now,
+    }
+
+    const handoverAt = project.expectedDeliveryAt
+    if (!handoverAt) {
+      errors.push('Dự án chưa có ngày giờ hẹn bàn giao (expectedDeliveryAt).')
+    } else if (handoverAt.getTime() <= now.getTime()) {
+      errors.push(`Ngày giờ hẹn bàn giao (${fmtVn(handoverAt)}) phải lớn hơn thời điểm hiện tại.`)
+    }
+
+    let fixedInstallAt: Date | null = null
+    if (project.hasFixedInstallTime) {
+      const at = project.installScheduledAt
+      if (!at) {
+        errors.push('Công trình có giờ lắp đặt cố định nhưng chưa nhập ngày hẹn thi công.')
+      } else if (at.getTime() <= now.getTime() || (handoverAt && at.getTime() >= handoverAt.getTime())) {
+        errors.push(`Giờ lắp đặt cố định (${fmtVn(at)}) phải sau hiện tại và trước ngày bàn giao.`)
+      } else {
+        fixedInstallAt = at
+      }
+    }
+
+    if (errors.length > 0 || !handoverAt) {
+      return { ...base, canConfirm: false, errors, warnings, shiftNotice: null, plan: null, evaluation: null }
+    }
+
+    const doorCount = project._count.doors
+    const evaluation = evaluateOrder({ confirmedAt: now, handoverAt, fixedInstallAt, doorCount }, cfg)
+
+    // Đã chốt rồi (MANUFACTURING) thì dùng hạn đã lưu; chưa chốt thì tính như lúc bấm chốt bây giờ
+    const factoryDeadline =
+      project.status === ProjectStatus.MANUFACTURING && project.manufacturingDeadline
+        ? project.manufacturingDeadline
+        : evaluation.manufacturingDeadline
+    const usesInstallLimit =
+      !!project.installScheduledAt && project.installScheduledAt.getTime() < factoryDeadline.getTime()
+    const deadline = usesInstallLimit ? (project.installScheduledAt as Date) : factoryDeadline
+
+    const win = getAssignWindow(now, deadline, cfg.workDayStart, cfg.workDayEnd)
+    let shiftNotice: ReturnType<ProductionAssignmentService['buildShiftNotice']> = null
+    let workingMinutes = 0
+    let split: ReturnType<typeof splitProductionMinutes> | null = null
+
+    if (!win) {
+      warnings.push(
+        `Hạn chót ${fmtVn(deadline)}${usesInstallLimit ? ' (đã lấy theo giờ thi công)' : ''} đã qua hoặc còn dưới 2 phút: hệ thống sẽ không tự giao được thợ, phải giao tay.`,
+      )
+    } else {
+      shiftNotice = this.buildShiftNotice(now, win.start, cfg)
+      if (shiftNotice) warnings.push(`Lưu ý ca làm việc: ${shiftNotice.message}`)
+
+      // Quỹ giờ LÀM VIỆC thật (chỉ tính trong ${workDayStart}-${workDayEnd}), không phải giờ lịch
+      workingMinutes = workingMinutesBetween(win.start, deadline, cfg)
+      const standardMinutes = Math.round(evaluation.standardManufacturingHours * 60)
+      if (workingMinutes < standardMinutes) {
+        warnings.push(
+          `Quỹ giờ làm việc thật cho xưởng là ${Math.round(workingMinutes / 6) / 10}h (trong ca ${cfg.workDayStart} - ${cfg.workDayEnd}), ` +
+            `thấp hơn mức chuẩn ${evaluation.standardManufacturingHours}h của đơn ${evaluation.scale}.`,
+        )
+      }
+      split = splitProductionMinutes(doorCount, cfg, workingMinutes)
+      if (split.perDoorMinutes < 15) {
+        warnings.push(`Mỗi bộ cửa chỉ còn khoảng ${split.perDoorMinutes} phút làm việc để lắp khung, quá ít.`)
+      }
+    }
+
+    if (evaluation.isUrgent) {
+      warnings.push(...evaluation.urgentReasons, 'Đơn sẽ được gắn cờ ĐƠN GẤP.')
+    }
+
+    return {
+      ...base,
+      canConfirm: true,
+      errors,
+      warnings,
+      shiftNotice,
+      plan: win
+        ? {
+            start: win.start,
+            startText: fmtVn(win.start),
+            factoryDeadline,
+            effectiveDeadline: deadline,
+            effectiveDeadlineText: fmtVn(deadline),
+            usesInstallLimit,
+            workingHoursAvailable: Math.round(workingMinutes / 6) / 10,
+            cutMinutes: split?.cutMinutes ?? null,
+            perDoorMinutes: split?.perDoorMinutes ?? null,
+          }
+        : null,
+      evaluation: {
+        scale: evaluation.scale,
+        isUrgent: evaluation.isUrgent,
+        urgentReasons: evaluation.urgentReasons,
+        totalHours: evaluation.totalHours,
+        manufacturingHours: evaluation.manufacturingHours,
+        installationHours: evaluation.installationHours,
+        standardManufacturingHours: evaluation.standardManufacturingHours,
         usedFixedInstall: evaluation.usedFixedInstall,
       },
     }
