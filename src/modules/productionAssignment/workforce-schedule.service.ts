@@ -6,6 +6,8 @@ import {
   ACTIVE_TASK_STATUSES,
   DOOR_TASK_WORK_NAME,
   NO_APPOINTMENT_TASK_TYPES,
+  isTaskLateStart,
+  isTaskOverdue,
   startOfVnDay,
 } from '../door-assignments/door-task.constants'
 import { getAssignWindow, isStaleUnstartedTask } from './production-assignment.planner'
@@ -68,6 +70,43 @@ export interface WorkforceQuery {
   role?: UserRole
   onlyBusy?: boolean
 }
+
+// ---------------------------------------------------------------------------
+// OVERVIEW: tổng quan lịch phân công + việc cần xử lý
+// ---------------------------------------------------------------------------
+const VN_OFFSET_MS = 7 * 3_600_000
+const DEFAULT_OVERVIEW_DAYS = 7
+
+/** YYYY-MM-DD theo giờ VN */
+const dayKey = (d: Date) => new Date(startOfVnDay(d).getTime() + VN_OFFSET_MS).toISOString().slice(0, 10)
+
+const OVERVIEW_TASK_SELECT = {
+  ...TASK_SELECT,
+  completedAt: true,
+  assignedTo: { select: { id: true, fullName: true } },
+} satisfies Prisma.TaskSelect
+
+export type OverviewAlertType =
+  | 'SURVEY_NO_SURVEYOR'
+  | 'NO_CUTTER'
+  | 'NO_PRODUCTION_QC'
+  | 'FRAME_UNASSIGNED'
+  | 'PRODUCTION_TOP_UP_FAILED'
+  | 'NO_INSTALL_SCHEDULE'
+  | 'INSTALL_DAY_NOT_READY'
+  | 'SITE_UNASSIGNED'
+  | 'TASK_OVERDUE'
+  | 'TASK_LATE_START'
+
+export interface OverviewAlert {
+  level: 'RED' | 'YELLOW'
+  type: OverviewAlertType
+  projectId: string
+  projectCode: string
+  message: string
+}
+
+type OverviewItem = { at: Date } & Record<string, unknown>
 
 @Injectable()
 export class WorkforceScheduleService {
@@ -267,6 +306,287 @@ export class WorkforceScheduleService {
       window: { from, to, fromText: fmtVn(from), toText: fmtVn(to) },
       summary,
       workers: filtered,
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1b. TỔNG QUAN: lịch theo ngày (hôm nay + tương lai) và danh sách việc cần xử lý
+  // ---------------------------------------------------------------------------
+  async getOverview(q: Pick<WorkforceQuery, 'date' | 'from' | 'to'>) {
+    const now = new Date()
+    const todayStart = startOfVnDay(now)
+    const { from, to } =
+      q.date || q.from || q.to
+        ? this.resolveWindow(q)
+        : { from: todayStart, to: new Date(todayStart.getTime() + DEFAULT_OVERVIEW_DAYS * DAY_MS) }
+
+    const inWindow = { gte: from, lt: to }
+    const liveSiteStatuses = [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING]
+
+    const [tasks, surveyConflicts, manufacturing, siteProjects, handovers] = await Promise.all([
+      // Việc đang mở: nằm trong khoảng, hoặc đã quá hạn (dù nằm ngoài khoảng)
+      this.prisma.task.findMany({
+        where: {
+          status: { in: ACTIVE_TASK_STATUSES },
+          dueAt: { not: null },
+          OR: [
+            { dueAt: { lt: now } },
+            { dueAt: { gt: from }, plannedStartAt: { lt: to } },
+            { dueAt: { gt: from }, plannedStartAt: null, assignedAt: { lt: to } },
+          ],
+        },
+        select: OVERVIEW_TASK_SELECT,
+        orderBy: { plannedStartAt: 'asc' },
+      }),
+      // Ca đo chưa có người (không có task nên không nằm trong danh sách trên)
+      this.prisma.project.findMany({
+        where: {
+          surveyorConflict: true,
+          status: { in: [ProjectStatus.PENDING, ProjectStatus.SURVEYING] },
+          surveyScheduledAt: inWindow,
+        },
+        select: { id: true, code: true, surveyScheduledAt: true },
+      }),
+      // Sản xuất: thiếu thợ cắt / QC / thợ lắp khung
+      this.prisma.project.findMany({
+        where: { status: ProjectStatus.MANUFACTURING },
+        select: {
+          id: true,
+          code: true,
+          isUrgent: true,
+          productionQcId: true,
+          productionAssignmentReport: true,
+          doors: { select: { id: true, code: true, frameQcStatus: true } },
+          tasks: {
+            where: { taskType: { in: [TaskType.CUT_ALUMINUM, TaskType.FRAME_ASSEMBLY] } },
+            select: { taskType: true, doorId: true, status: true, startedAt: true, dueAt: true },
+          },
+        },
+      }),
+      // Thi công: chưa có lịch chính thức, bộ cửa chưa có thợ, tới ngày mà chưa xuất xưởng
+      this.prisma.project.findMany({
+        where: { status: { in: liveSiteStatuses } },
+        select: {
+          id: true,
+          code: true,
+          status: true,
+          hasFixedInstallTime: true,
+          installScheduledAt: true,
+          doors: { select: { id: true, code: true, siteQcStatus: true } },
+          tasks: { where: { taskType: TaskType.ON_SITE_INSTALLATION }, select: { doorId: true } },
+        },
+      }),
+      // Bàn giao trong khoảng
+      this.prisma.project.findMany({
+        where: {
+          status: { in: [...liveSiteStatuses, ProjectStatus.QC_PASSED] },
+          expectedDeliveryAt: inWindow,
+        },
+        select: { id: true, code: true, status: true, expectedDeliveryAt: true },
+      }),
+    ])
+
+    // ---------------- Việc cần xử lý ----------------
+    const alerts: OverviewAlert[] = []
+    const alert = (a: OverviewAlert) => alerts.push(a)
+
+    for (const p of surveyConflicts) {
+      alert({
+        level: 'RED',
+        type: 'SURVEY_NO_SURVEYOR',
+        projectId: p.id,
+        projectCode: p.code,
+        message: `Ca đo ${p.surveyScheduledAt ? fmtVn(p.surveyScheduledAt) : ''} chưa có người đo (trùng lịch).`,
+      })
+    }
+
+    for (const p of manufacturing) {
+      const cutTasks = p.tasks.filter((t) => t.taskType === TaskType.CUT_ALUMINUM)
+      const framedDoorIds = new Set(
+        p.tasks
+          .filter((t) => t.taskType === TaskType.FRAME_ASSEMBLY && !isStaleUnstartedTask(t, now))
+          .map((t) => t.doorId),
+      )
+      const missingFrame = p.doors
+        .filter((d) => d.frameQcStatus !== QcItemStatus.PASSED && !framedDoorIds.has(d.id))
+        .map((d) => d.code)
+      const base = { projectId: p.id, projectCode: p.code }
+
+      if (cutTasks.length === 0) alert({ ...base, level: 'RED', type: 'NO_CUTTER', message: 'Chưa có thợ cắt.' })
+      if (!p.productionQcId) {
+        alert({ ...base, level: 'YELLOW', type: 'NO_PRODUCTION_QC', message: 'Chưa có QC phụ trách sản xuất.' })
+      }
+      if (missingFrame.length > 0) {
+        alert({
+          ...base,
+          level: 'RED',
+          type: 'FRAME_UNASSIGNED',
+          message: `Bộ chưa có thợ lắp khung: ${missingFrame.join(', ')}.`,
+        })
+      }
+      const report = p.productionAssignmentReport
+      const topUpError =
+        report && typeof report === 'object' && !Array.isArray(report)
+          ? (report as Record<string, unknown>).lastTopUpError
+          : null
+      if (typeof topUpError === 'string' && topUpError) {
+        alert({ ...base, level: 'RED', type: 'PRODUCTION_TOP_UP_FAILED', message: `Tự bù thợ thất bại: ${topUpError}` })
+      }
+    }
+
+    for (const p of siteProjects) {
+      const base = { projectId: p.id, projectCode: p.code }
+      if (!p.hasFixedInstallTime) {
+        // Còn MANUFACTURING thì chưa cần lịch thi công; đã xong xưởng mà chưa có lịch là phải báo
+        if (p.status !== ProjectStatus.MANUFACTURING) {
+          alert({
+            ...base,
+            level: 'RED',
+            type: 'NO_INSTALL_SCHEDULE',
+            message: 'Đã xong xưởng nhưng chưa có lịch thi công chính thức.',
+          })
+        }
+        continue
+      }
+      if (p.status === ProjectStatus.MANUFACTURING && p.installScheduledAt && p.installScheduledAt <= now) {
+        alert({
+          ...base,
+          level: 'RED',
+          type: 'INSTALL_DAY_NOT_READY',
+          message: `Đã tới giờ thi công ${fmtVn(p.installScheduledAt)} nhưng xưởng chưa xuất (chưa READY_TO_SHIP).`,
+        })
+      }
+      const hasSiteTask = new Set(p.tasks.map((t) => t.doorId))
+      const missingSite = p.doors
+        .filter((d) => d.siteQcStatus !== QcItemStatus.PASSED && !hasSiteTask.has(d.id))
+        .map((d) => d.code)
+      if (missingSite.length > 0) {
+        alert({
+          ...base,
+          level: 'RED',
+          type: 'SITE_UNASSIGNED',
+          message: `Bộ chưa có thợ thi công: ${missingSite.join(', ')}.`,
+        })
+      }
+    }
+
+    // ---------------- Lịch theo ngày (giờ VN) ----------------
+    const dayMap = new Map<string, OverviewItem[]>()
+    const push = (date: Date, item: OverviewItem) => {
+      const key = dayKey(date)
+      dayMap.set(key, [...(dayMap.get(key) ?? []), item])
+    }
+
+    for (const t of tasks) {
+      const start = taskStart(t)
+      const overdue = isTaskOverdue(t, now)
+      const lateStart = !overdue && isTaskLateStart(t, now)
+      const doorPart = t.door ? ` bộ ${t.door.code}` : ''
+      const workName = this.workNameOf(t.taskType)
+
+      if (overdue) {
+        alert({
+          level: 'RED',
+          type: 'TASK_OVERDUE',
+          projectId: t.project.id,
+          projectCode: t.project.code,
+          message: `Việc ${workName}${doorPart} của ${t.assignedTo.fullName} đã quá hạn (${t.dueAt ? fmtVn(t.dueAt) : ''}).`,
+        })
+      } else if (lateStart) {
+        alert({
+          level: 'YELLOW',
+          type: 'TASK_LATE_START',
+          projectId: t.project.id,
+          projectCode: t.project.code,
+          message: `Việc ${workName}${doorPart} của ${t.assignedTo.fullName} đã quá giờ bắt đầu ${fmtVn(start)} mà chưa bắt đầu.`,
+        })
+      }
+
+      // Việc bắt đầu trước khoảng xem (thường là việc quá hạn) được gom vào ngày đầu tiên của khoảng
+      const carriedOver = start.getTime() < from.getTime()
+      push(carriedOver ? from : start, {
+        at: start,
+        kind: 'TASK',
+        taskId: t.id,
+        taskType: t.taskType,
+        workName,
+        projectId: t.project.id,
+        projectCode: t.project.code,
+        projectName: t.project.name,
+        projectStatus: t.project.status,
+        doorCode: t.door?.code ?? null,
+        worker: t.assignedTo,
+        status: t.status,
+        isCustomerFacing: CUSTOMER_FACING.has(t.taskType),
+        plannedStartAt: start,
+        dueAt: t.dueAt,
+        startText: fmtVn(start),
+        dueText: t.dueAt ? fmtVn(t.dueAt) : null,
+        isOverdue: overdue,
+        isLateStart: lateStart,
+        carriedOver,
+      })
+    }
+
+    for (const p of surveyConflicts) {
+      if (!p.surveyScheduledAt) continue
+      push(p.surveyScheduledAt, {
+        at: p.surveyScheduledAt,
+        kind: 'SURVEY_UNASSIGNED',
+        projectId: p.id,
+        projectCode: p.code,
+        startText: fmtVn(p.surveyScheduledAt),
+      })
+    }
+
+    for (const p of siteProjects) {
+      if (p.hasFixedInstallTime && p.installScheduledAt && p.installScheduledAt >= from && p.installScheduledAt < to) {
+        push(p.installScheduledAt, {
+          at: p.installScheduledAt,
+          kind: 'INSTALL_APPOINTMENT',
+          projectId: p.id,
+          projectCode: p.code,
+          projectStatus: p.status,
+          startText: fmtVn(p.installScheduledAt),
+        })
+      }
+    }
+
+    for (const p of handovers) {
+      if (!p.expectedDeliveryAt) continue
+      push(p.expectedDeliveryAt, {
+        at: p.expectedDeliveryAt,
+        kind: 'HANDOVER',
+        projectId: p.id,
+        projectCode: p.code,
+        projectStatus: p.status,
+        startText: fmtVn(p.expectedDeliveryAt),
+      })
+    }
+
+    // ---------------- Tổng hợp ----------------
+    const alertCounts: Partial<Record<OverviewAlertType, number>> = {}
+    for (const a of alerts) alertCounts[a.type] = (alertCounts[a.type] ?? 0) + 1
+    alerts.sort((a, b) => (a.level === b.level ? a.type.localeCompare(b.type) : a.level === 'RED' ? -1 : 1))
+
+    return {
+      window: { from, to, fromText: fmtVn(from), toText: fmtVn(to) },
+      generatedAt: now,
+      summary: {
+        openTasks: tasks.length,
+        redAlerts: alerts.filter((a) => a.level === 'RED').length,
+        yellowAlerts: alerts.filter((a) => a.level === 'YELLOW').length,
+        alertCounts,
+        urgentProjects: manufacturing.filter((p) => p.isUrgent).map((p) => ({ id: p.id, code: p.code })),
+      },
+      attention: alerts,
+      days: [...dayMap.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([day, items]) => ({
+          day,
+          isToday: day === dayKey(now),
+          items: items.sort((a, b) => a.at.getTime() - b.at.getTime()),
+        })),
     }
   }
 

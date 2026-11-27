@@ -38,6 +38,26 @@ export class QueryWorkforceScheduleDto {
   onlyBusy?: boolean
 }
 
+export class QueryWorkforceOverviewDto {
+  @ApiPropertyOptional({
+    example: '2026-11-27',
+    description: 'Xem đúng 1 ngày (giờ VN). Bỏ trống cả date/from/to = hôm nay + 7 ngày.',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date phải có dạng YYYY-MM-DD' })
+  date?: string
+
+  @ApiPropertyOptional({ example: '2026-11-27T00:00:00+07:00', description: 'Dùng cùng "to". Tối đa 31 ngày.' })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  from?: string
+
+  @ApiPropertyOptional({ example: '2026-12-04T00:00:00+07:00' })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  to?: string
+}
+
 @ApiTags('Luồng 3: Sản xuất & QC')
 @Controller('workforce')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -56,6 +76,20 @@ export class WorkforceScheduleController {
   })
   schedule(@Query() query: QueryWorkforceScheduleDto) {
     return this.service.getSchedule(query)
+  }
+
+  @Get('overview')
+  @Roles(UserRole.SHOP_OWNER, UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG / QC] Tổng quan lịch phân công hôm nay + tương lai và các việc cần xử lý',
+    description:
+      'Một API thay cho việc mở từng dự án. Không truyền gì = hôm nay + 7 ngày; hoặc `date`, hoặc `from` + `to` (tối đa 31 ngày). ' +
+      'Trả: summary (số liệu + đếm theo loại cảnh báo), attention (danh sách việc cần xử lý, RED trước YELLOW, kèm projectId), ' +
+      'days (lịch theo ngày giờ VN: việc của thợ, ca đo chưa có người, hẹn thi công, bàn giao). ' +
+      'Cảnh báo gồm: chưa có người đo, chưa có thợ cắt / QC / thợ lắp khung, bộ cửa chưa có thợ thi công, chưa có lịch thi công, tới ngày thi công mà chưa xuất xưởng, tự bù thợ thất bại, việc quá hạn, việc trễ giờ bắt đầu.',
+  })
+  overview(@Query() query: QueryWorkforceOverviewDto) {
+    return this.service.getOverview(query)
   }
 
   @Get('projects/:projectId/assignment-diagnosis')

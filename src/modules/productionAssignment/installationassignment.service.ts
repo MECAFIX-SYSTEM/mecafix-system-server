@@ -1427,9 +1427,11 @@ export class InstallationAssignmentService {
    */
   async myAppointments(user: { id: string; role: UserRole }, now = new Date()) {
     const openFrom = startOfVnDay(now)
+    // Thợ / QC chỉ thấy lịch chính thức; chủ xưởng thấy cả lịch dự kiến chưa chốt (isOfficialSchedule = false)
+    const officialOnly = user.role !== UserRole.SHOP_OWNER
     const base: Prisma.ProjectWhereInput = {
       status: { in: APPOINTMENT_STATUSES },
-      hasFixedInstallTime: true,
+      ...(officialOnly && { hasFixedInstallTime: true }),
       installScheduledAt: { not: null },
       OR: [{ status: ProjectStatus.INSTALLING }, { installScheduledAt: { gte: openFrom } }],
     }
