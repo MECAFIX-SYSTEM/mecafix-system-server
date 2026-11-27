@@ -5768,7 +5768,16 @@ export class ProjectsService {
 
     // Sau khi chốt xong mới tự giao thợ cắt + QC + thợ lắp khung (lỗi không làm hỏng việc chốt)
     const productionAssignment = await this.productionAssignment.runSafely(id, shopOwnerId)
-    return { ...confirmed, urgent: auto.evaluation, productionAssignment }
+
+    // Chủ xưởng đã sửa tay người ở bước preview: đổi sang người đó (lỗi chỉ báo trong manualPick)
+    const picked = dto.assignees
+    const hasManualPick =
+      !!picked && (picked.cutterId !== undefined || picked.qcId !== undefined || (picked.doors?.length ?? 0) > 0)
+    const manualPick = hasManualPick
+      ? await this.productionAssignment.changeAssigneesSafely(id, picked, shopOwnerId)
+      : null
+
+    return { ...confirmed, urgent: auto.evaluation, productionAssignment, manualPick }
   }
 
   async getCustomerConfirmation(id: string) {
