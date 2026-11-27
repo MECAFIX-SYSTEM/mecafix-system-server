@@ -50,6 +50,7 @@ import { CancelProjectDto } from './dto/cancel-project.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { QueryCheckInEvidenceDto } from './dto/query-check-in-evidence.dto'
+import { QueryMaterialUsageStatisticsDto } from './dto/query-material-usage-statistics.dto'
 import { StartQcStageDto } from './dto/start-qc-stage.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -333,6 +334,18 @@ Mỗi dự án trả về đầy đủ:
   @ApiResponse({ status: 200, description: 'Danh sách minh chứng check-in kèm summary và presigned imageUrls' })
   async getCheckInEvidences(@Query() query: QueryCheckInEvidenceDto) {
     return this.projectsService.getCheckInEvidences(query)
+  }
+
+  @Get('owner/material-usage-statistics')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Thống kê hệ nhôm, loại kính và kiểu biến thể cửa dùng nhiều nhất',
+    description:
+      'Xếp hạng các hệ nhôm, loại kính và kiểu biến thể cửa theo mức độ phổ biến (Dùng nhiều nhất / Phổ biến / Trung bình / Ít dùng) kèm nhận xét tổng hợp và ảnh biến thể cửa; không trả về số đếm thô. Mặc định loại trừ các công trình đã hủy (CANCELLED) và hỗ trợ lọc theo khoảng thời gian fromDate/toDate.',
+  })
+  @ApiResponse({ status: 200, description: 'Bảng xếp hạng hệ nhôm, loại kính và kiểu biến thể cửa' })
+  async getMaterialUsageStatistics(@Query() query: QueryMaterialUsageStatisticsDto) {
+    return this.projectsService.getMaterialUsageStatistics(query)
   }
 
   @Get(':id')
