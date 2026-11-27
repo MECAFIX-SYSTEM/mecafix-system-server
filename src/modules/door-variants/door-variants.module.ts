@@ -8,5 +8,6 @@ import { DoorVariantImageStorageService } from './door-variant-image-storage.ser
   imports: [PrismaModule],
   controllers: [DoorVariantsController],
   providers: [DoorVariantsService, DoorVariantImageStorageService],
+  exports: [DoorVariantImageStorageService],
 })
 export class DoorVariantsModule {}
