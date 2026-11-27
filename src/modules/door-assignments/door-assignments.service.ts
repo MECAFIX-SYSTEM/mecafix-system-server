@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import {
   BadRequestException,
@@ -876,7 +877,7 @@ export class DoorAssignmentsService {
         if (!row.door) return row
         const surveyImageUrl =
           row.door.surveyImageKey && this.evidenceStorage
-            ? await this.evidenceStorage.createDownloadUrl(row.projectId, row.door.surveyImageKey)
+            ? await this.evidenceStorage.createDownloadUrl(row.projectId, row.door.surveyImageKey).catch(() => null)
             : null
         return {
           ...row,

@@ -978,7 +978,7 @@ export class ProjectsService {
               Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
             )
             const surveyImageUrl = door.surveyImageKey
-              ? await this.evidenceStorage.createDownloadUrl(project.id, door.surveyImageKey)
+              ? await this.evidenceStorage.createDownloadUrl(project.id, door.surveyImageKey).catch(() => null)
               : null
             return {
               ...door,
@@ -3147,7 +3147,7 @@ export class ProjectsService {
       paged.map(async (item) => ({
         ...item,
         imageUrls: await Promise.all(
-          item.imageKeys.map((key) => this.evidenceStorage.createDownloadUrl(item.project.id, key)),
+          item.imageKeys.map((key) => this.evidenceStorage.createDownloadUrl(item.project.id, key).catch(() => null)),
         ),
       })),
     )
