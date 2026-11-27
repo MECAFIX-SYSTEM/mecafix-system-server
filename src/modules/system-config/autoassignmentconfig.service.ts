@@ -1,6 +1,9 @@
+/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 import { BadRequestException, Injectable, Logger } from '@nestjs/common'
 import { ModuleRef } from '@nestjs/core'
+import { ProjectStatus, TaskStatus, TaskType } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
+import { fmtVn } from '../door-assignments/door-assignment-schedule.util'
 import { hhmmToMinutes } from '../productionAssignment/working-time.util'
 import {
   AUTO_ASSIGNMENT_CONFIG_ID,
@@ -8,6 +11,7 @@ import {
   AutoAssignmentConfigValues,
   DEFAULT_AUTO_ASSIGNMENT_CONFIG,
 } from './auto-assignment-config.defaults'
+import { buildConfigWarnings, checkSlotFitsWorkDay, getShiftState } from './auto-assignment.calculator'
 import { UpdateAutoAssignmentConfigDto } from './dto/update-auto-assignment-config.dto'
 
 /** Đổi các thông số này thì phải dời việc chưa bắt đầu và chạy lại phân công cho dự án còn thiếu */
@@ -99,6 +103,167 @@ export class AutoAssignmentConfigService {
     if (errors.length > 0) throw new BadRequestException(errors)
   }
 
+  private errorMessages(error: unknown): string[] {
+    if (error instanceof BadRequestException) {
+      const res = error.getResponse()
+      if (typeof res === 'string') return [res]
+      if (res && typeof res === 'object' && 'message' in res) {
+        const m = (res as { message: unknown }).message
+        if (Array.isArray(m)) return m.filter((x): x is string => typeof x === 'string')
+        if (typeof m === 'string') return [m]
+      }
+    }
+    return [error instanceof Error ? error.message : 'Cấu hình không hợp lệ']
+  }
+
+  private diff(current: AutoAssignmentConfigValues, merged: AutoAssignmentConfigValues) {
+    return AUTO_ASSIGNMENT_CONFIG_KEYS.filter((k) => current[k] !== merged[k]).map((k) => ({
+      field: k,
+      before: current[k],
+      after: merged[k],
+    }))
+  }
+
+  /**
+   * [PREVIEW] Xem trước tác động của cấu hình mới, KHÔNG ghi DB.
+   *  - errors: lỗi chặn cứng (nếu có thì valid = false)
+   *  - warnings: cảnh báo mềm về chính bộ cấu hình + thời điểm hiện tại so với ca mới
+   *  - impact: các lịch hẹn đo / thi công trong tương lai không còn nằm gọn trong giờ hành chính theo cấu hình mới
+   */
+  async preview(dto: UpdateAutoAssignmentConfigDto) {
+    const current = await this.get()
+    let merged: AutoAssignmentConfigValues
+    try {
+      merged = this.merge(current, dto)
+      this.assertValid(merged)
+    } catch (error) {
+      return {
+        valid: false as const,
+        errors: this.errorMessages(error),
+        changes: [],
+        hoursChanged: false,
+        warnings: [] as string[],
+        impact: null,
+      }
+    }
+
+    const changes = this.diff(current, merged)
+    const hoursChanged = changes.some((c) => HOURS_KEYS.includes(c.field))
+    const warnings = buildConfigWarnings(merged)
+    const now = new Date()
+
+    // Thời điểm hiện tại so với ca / ngưỡng cuối ca mới
+    if (hoursChanged) {
+      const shift = getShiftState(now, merged)
+      if (!shift.insideShift) {
+        warnings.push(
+          `Theo cấu hình mới, bây giờ đang ngoài giờ hành chính (${merged.workDayStart} - ${merged.workDayEnd}): chốt sản xuất lúc này thì việc xưởng chỉ bắt đầu từ ca kế tiếp.`,
+        )
+      } else if (shift.nearShiftEnd) {
+        warnings.push(
+          `Theo cấu hình mới, bây giờ còn ${shift.remainingMinutes} phút tới hết ca (${merged.workDayEnd}), nằm trong ngưỡng cảnh báo ${merged.shiftEndWarningMinutes} phút: chốt sản xuất lúc này sẽ bị cảnh báo "sắp hết ca".`,
+        )
+      }
+    }
+
+    const [surveyProjects, installProjects, unstartedWorkshopTasks, manufacturingProjects] = await Promise.all([
+      this.prisma.project.findMany({
+        where: {
+          status: { in: [ProjectStatus.PENDING, ProjectStatus.SURVEYING] },
+          surveyScheduledAt: { gte: now },
+        },
+        select: { code: true, surveyScheduledAt: true },
+        orderBy: { surveyScheduledAt: 'asc' },
+      }),
+      this.prisma.project.findMany({
+        where: {
+          status: { in: [ProjectStatus.MANUFACTURING, ProjectStatus.READY_TO_SHIP, ProjectStatus.INSTALLING] },
+          hasFixedInstallTime: true,
+          installScheduledAt: { gte: now },
+        },
+        select: { code: true, installScheduledAt: true },
+        orderBy: { installScheduledAt: 'asc' },
+      }),
+      this.prisma.task.count({
+        where: {
+          taskType: { in: [TaskType.FRAME_ASSEMBLY, TaskType.CUT_ALUMINUM] },
+          status: TaskStatus.TODO,
+          startedAt: null,
+          project: { status: ProjectStatus.MANUFACTURING },
+        },
+      }),
+      this.prisma.project.count({ where: { status: ProjectStatus.MANUFACTURING } }),
+    ])
+
+    const surveySlotsNotFitting: {
+      projectCode: string
+      at: Date
+      atText: string
+      newlyBroken: boolean
+      reason: string | null
+    }[] = []
+    for (const p of surveyProjects) {
+      if (!p.surveyScheduledAt) continue
+      const next = checkSlotFitsWorkDay(p.surveyScheduledAt, merged.surveySlotLockMinutes, merged, 'Ca đo')
+      if (next.fits) continue
+      const before = checkSlotFitsWorkDay(p.surveyScheduledAt, current.surveySlotLockMinutes, current, 'Ca đo')
+      surveySlotsNotFitting.push({
+        projectCode: p.code,
+        at: p.surveyScheduledAt,
+        atText: fmtVn(p.surveyScheduledAt),
+        newlyBroken: before.fits,
+        reason: next.warning,
+      })
+    }
+
+    const installSlotsNotFitting: typeof surveySlotsNotFitting = []
+    for (const p of installProjects) {
+      if (!p.installScheduledAt) continue
+      const next = checkSlotFitsWorkDay(p.installScheduledAt, merged.installSlotLockMinutes, merged, 'Ca thi công')
+      if (next.fits) continue
+      const before = checkSlotFitsWorkDay(p.installScheduledAt, current.installSlotLockMinutes, current, 'Ca thi công')
+      installSlotsNotFitting.push({
+        projectCode: p.code,
+        at: p.installScheduledAt,
+        atText: fmtVn(p.installScheduledAt),
+        newlyBroken: before.fits,
+        reason: next.warning,
+      })
+    }
+
+    const newlySurvey = surveySlotsNotFitting.filter((s) => s.newlyBroken).length
+    const newlyInstall = installSlotsNotFitting.filter((s) => s.newlyBroken).length
+    if (newlySurvey > 0) {
+      warnings.push(`${newlySurvey} lịch hẹn đo sắp tới sẽ không còn nằm gọn trong giờ hành chính theo cấu hình mới.`)
+    }
+    if (newlyInstall > 0) {
+      warnings.push(
+        `${newlyInstall} lịch hẹn thi công sắp tới sẽ không còn nằm gọn trong giờ hành chính theo cấu hình mới.`,
+      )
+    }
+    if (hoursChanged && unstartedWorkshopTasks > 0) {
+      warnings.push(
+        `Đổi giờ làm: ${unstartedWorkshopTasks} việc xưởng chưa bắt đầu của ${manufacturingProjects} dự án đang sản xuất sẽ được dời / xếp lại.`,
+      )
+    }
+
+    return {
+      valid: true as const,
+      errors: [] as string[],
+      changes,
+      hoursChanged,
+      warnings,
+      impact: {
+        surveySlotsNotFitting,
+        installSlotsNotFitting,
+        manufacturingProjects,
+        unstartedWorkshopTasks,
+        willReplanProduction: hoursChanged,
+      },
+      config: merged,
+    }
+  }
+
   /**
    * Đổi giờ hành chính: (1) dời việc xưởng chưa bắt đầu đang hẹn sang ca sau lên khung giờ mới,
    * (2) giao bù cho dự án còn thiếu thợ. Lỗi không làm hỏng việc lưu cấu hình.
@@ -125,11 +290,7 @@ export class AutoAssignmentConfigService {
     const merged = this.merge(current, dto)
     this.assertValid(merged)
 
-    const changes = AUTO_ASSIGNMENT_CONFIG_KEYS.filter((k) => current[k] !== merged[k]).map((k) => ({
-      field: k,
-      before: current[k],
-      after: merged[k],
-    }))
+    const changes = this.diff(current, merged)
     if (changes.length === 0) {
       throw new BadRequestException('Không có thông số nào thay đổi so với cấu hình hiện tại.')
     }
@@ -161,6 +322,7 @@ export class AutoAssignmentConfigService {
         (hoursChanged
           ? ' Giờ hành chính thay đổi nên hệ thống đã dời việc chưa bắt đầu và chạy lại phân công cho các dự án sản xuất còn thiếu thợ.'
           : ''),
+      warnings: buildConfigWarnings(merged),
       reopenProduction: reopen,
       ...(await this.view()),
     }

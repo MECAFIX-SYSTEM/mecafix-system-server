@@ -192,3 +192,117 @@ export function checkWorkingHours(at: Date, cfg: AutoAssignmentConfigValues) {
     warning: outside ? `Giờ hẹn nằm ngoài khung hành chính ${cfg.workDayStart} - ${cfg.workDayEnd}.` : null,
   }
 }
+
+// ---------------------------------------------------------------------------
+// 5. Ca (đo / thi công) có nằm gọn trong giờ hành chính không (CẢNH BÁO MỀM)
+// ---------------------------------------------------------------------------
+const hm = (minutes: number) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
+const vnMinutesOfDay = (at: Date) => {
+  const vn = new Date(at.getTime() + VN_OFFSET_MS)
+  return vn.getUTCHours() * 60 + vn.getUTCMinutes()
+}
+
+export interface SlotFitResult {
+  /** true = ca bắt đầu trong giờ làm VÀ còn đủ phút tới hết ca */
+  fits: boolean
+  outsideWorkingHours: boolean
+  lockMinutes: number
+  /** Độ dài 1 ngày làm việc (phút) */
+  shiftMinutes: number
+  /** Số phút còn lại từ giờ hẹn tới hết ca (0 nếu ngoài giờ) */
+  availableMinutes: number
+  /** Số phút ca còn thiếu so với giờ làm */
+  shortfallMinutes: number
+  warning: string | null
+}
+
+/**
+ * Ví dụ ca làm 08:00-11:00 (180 phút), ca đo khóa 180 phút:
+ *  - hẹn 08:00 -> vừa đủ, không cảnh báo
+ *  - hẹn 09:00 -> còn 120 phút, thiếu 60 phút -> cảnh báo
+ */
+export function checkSlotFitsWorkDay(
+  at: Date,
+  lockMinutes: number,
+  cfg: Pick<AutoAssignmentConfigValues, 'workDayStart' | 'workDayEnd'>,
+  label = 'Ca',
+): SlotFitResult {
+  const startMin = toMinutes(cfg.workDayStart)
+  const endMin = toMinutes(cfg.workDayEnd)
+  const shiftMinutes = Math.max(0, endMin - startMin)
+  const atMin = vnMinutesOfDay(at)
+  const outside = atMin < startMin || atMin >= endMin
+  const availableMinutes = outside ? 0 : endMin - atMin
+  const shortfallMinutes = outside ? lockMinutes : Math.max(0, lockMinutes - availableMinutes)
+
+  let warning: string | null = null
+  if (outside) {
+    warning = `${label} bắt đầu ${hm(atMin)} nằm ngoài giờ hành chính ${cfg.workDayStart} - ${cfg.workDayEnd}.`
+  } else if (lockMinutes > shiftMinutes) {
+    warning =
+      `${label} khóa ${lockMinutes} phút nhưng cả ngày làm việc (${cfg.workDayStart} - ${cfg.workDayEnd}) chỉ có ${shiftMinutes} phút: ` +
+      'ca không thể làm gọn trong 1 ngày, phần còn lại sẽ tràn sang ngày sau.'
+  } else if (shortfallMinutes > 0) {
+    warning =
+      `${label} bắt đầu ${hm(atMin)} cần ${lockMinutes} phút nhưng chỉ còn ${availableMinutes} phút tới hết ca ${cfg.workDayEnd} ` +
+      `(thiếu ${shortfallMinutes} phút). Hãy hẹn sớm hơn, giảm thời gian ca hoặc kéo dài giờ làm.`
+  }
+
+  return {
+    fits: !outside && shortfallMinutes === 0,
+    outsideWorkingHours: outside,
+    lockMinutes,
+    shiftMinutes,
+    availableMinutes,
+    shortfallMinutes,
+    warning,
+  }
+}
+
+/** Thời điểm `now` đang ở đâu trong ca: dùng cho cảnh báo "sắp hết ca" */
+export function getShiftState(
+  now: Date,
+  cfg: Pick<AutoAssignmentConfigValues, 'workDayStart' | 'workDayEnd' | 'shiftEndWarningMinutes'>,
+) {
+  const startMin = toMinutes(cfg.workDayStart)
+  const endMin = toMinutes(cfg.workDayEnd)
+  const atMin = vnMinutesOfDay(now)
+  const insideShift = atMin >= startMin && atMin < endMin
+  const remainingMinutes = insideShift ? endMin - atMin : 0
+  const nearShiftEnd = insideShift && cfg.shiftEndWarningMinutes > 0 && remainingMinutes <= cfg.shiftEndWarningMinutes
+  return { insideShift, remainingMinutes, nearShiftEnd }
+}
+
+/** Cảnh báo mềm về chính bộ cấu hình (không phụ thuộc dự án nào) */
+export function buildConfigWarnings(cfg: AutoAssignmentConfigValues): string[] {
+  const out: string[] = []
+  const shift = toMinutes(cfg.workDayEnd) - toMinutes(cfg.workDayStart)
+  if (shift <= 0) return out
+
+  if (cfg.surveySlotLockMinutes > shift) {
+    out.push(
+      `Ca đo khóa ${cfg.surveySlotLockMinutes} phút dài hơn cả ngày làm việc (${shift} phút, ${cfg.workDayStart} - ${cfg.workDayEnd}): mọi ca đo đều tràn sang ngày sau.`,
+    )
+  } else if (cfg.surveySlotLockMinutes === shift) {
+    out.push(
+      `Ca đo khóa ${cfg.surveySlotLockMinutes} phút bằng đúng cả ngày làm việc: mỗi thợ chỉ có 1 ca đo/ngày và phải hẹn đúng ${cfg.workDayStart}.`,
+    )
+  }
+  if (cfg.installSlotLockMinutes > shift) {
+    out.push(
+      `Ca thi công khóa ${cfg.installSlotLockMinutes} phút dài hơn cả ngày làm việc (${shift} phút): mọi ca thi công đều tràn sang ngày sau.`,
+    )
+  } else if (cfg.installSlotLockMinutes === shift) {
+    out.push(
+      `Ca thi công khóa ${cfg.installSlotLockMinutes} phút bằng đúng cả ngày làm việc: chỉ hẹn đúng ${cfg.workDayStart} mới đủ giờ.`,
+    )
+  }
+  if (cfg.shiftEndWarningMinutes > 0 && cfg.shiftEndWarningMinutes * 2 >= shift) {
+    out.push(
+      `Ngưỡng cảnh báo cuối ca ${cfg.shiftEndWarningMinutes} phút chiếm từ 50% ngày làm việc (${shift} phút): gần như lúc nào chốt sản xuất cũng bị cảnh báo.`,
+    )
+  }
+  return out
+}
