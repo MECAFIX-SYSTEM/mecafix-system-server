@@ -153,6 +153,7 @@ model User {
   installationProjects Project[]        @relation("AssignedInstallerProjects")
   assignedTasks        Task[]           @relation("UserTasks")
   qcInspections        QcTicket[]       @relation("UserQcTickets")
+  qcStageSessions      QcStageSession[] @relation("UserQcStageSessions")
   auditLogs            AuditLog[]       @relation("UserAuditLogs")
   expenses             ProjectExpense[] @relation("UserExpenses")
 
@@ -276,10 +277,11 @@ model Project {
   updatedAt DateTime @updatedAt
 
   // Relations
-  doors     Door[]
-  tasks     Task[]
-  qcTickets QcTicket[]
-  expenses  ProjectExpense[]
+  doors           Door[]
+  tasks           Task[]
+  qcTickets       QcTicket[]
+  qcStageSessions QcStageSession[]
+  expenses        ProjectExpense[]
 
   @@index([status])
   @@index([assignedToId])
@@ -399,6 +401,20 @@ model QcTicket {
   @@index([projectId])
   @@index([inspectorId])
   @@index([workerId, stage])
+}
+
+model QcStageSession {
+  id          String   @id @default(uuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  stage       QcStage
+  inspectorId String
+  inspector   User     @relation("UserQcStageSessions", fields: [inspectorId], references: [id])
+  evidenceKey String
+  startedAt   DateTime @default(now())
+
+  @@unique([projectId, stage, inspectorId])
+  @@index([projectId, stage])
 }
 
 // luồng 2 đặt kính tối ưu vật liệu

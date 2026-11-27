@@ -49,12 +49,13 @@ import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
 import { CancelProjectDto } from './dto/cancel-project.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
+import { StartQcStageDto } from './dto/start-qc-stage.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
-import { ProjectStatus, User, UserRole } from '@prisma/client'
+import { ProjectStatus, QcStage, User, UserRole } from '@prisma/client'
 import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 import { JwtPayload } from '../auth/jwt.strategy'
 
@@ -126,12 +127,13 @@ export class ProjectsController {
   @ApiOperation({
     summary: '[THỢ ĐO / THỢ CẮT / THỢ LẮP / THỢ THI CÔNG] Bắt đầu task được giao',
     description:
-      'Chỉ người được giao task tương ứng mới bắt đầu được. Với task SURVEY của thợ đo, bắt buộc gửi ảnh hiện trường bằng field `file` (JPEG/PNG/WebP, tối đa 10 MB). Các loại task khác không cần ảnh. Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án INSTALLING. Ghi startedAt lần đầu và chuyển trạng thái sang IN_PROGRESS; gọi lặp hoặc task đã hoàn thành/hủy sẽ bị từ chối.',
+      'Chỉ người được giao task tương ứng mới bắt đầu được. Bắt buộc gửi ảnh hiện trường / minh chứng bằng field `file` (JPEG/PNG/WebP, tối đa 10 MB) cho cả thợ đo (SURVEY), thợ cắt (CUT_ALUMINUM) và thợ lắp / thi công (FRAME_ASSEMBLY, ON_SITE_INSTALLATION, HANDOVER_CLEANING). Task lắp khung chỉ bắt đầu khi dự án MANUFACTURING; task thi công chỉ bắt đầu khi dự án READY_TO_SHIP hoặc INSTALLING. Ghi startedAt lần đầu, lưu ảnh vào progressImages và chuyển trạng thái sang IN_PROGRESS.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
       type: 'object',
+      required: ['file'],
       properties: { file: { type: 'string', format: 'binary' } },
     },
   })
@@ -434,6 +436,57 @@ Thông tin khách hàng đã nhập khi tạo project nên không cần gửi l�
   @ApiResponse({ status: 200, description: 'Đã giao project cho thợ cắt' })
   async assignFabricator(@Param('id') id: string, @Body() dto: AssignFabricatorDto, @CurrentUser() user: User) {
     return this.projectsService.assignFabricator(id, dto, user.id)
+  }
+
+  @ApiTags('Dashboard QC & Quản lý chất lượng')
+  @Post(':id/qc/start')
+  @Roles(UserRole.QC_INSPECTOR)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: '[QC] Bắt đầu công đoạn kiểm tra & gửi ảnh minh chứng có mặt tại hiện trường/xưởng',
+    description:
+      'Mỗi công đoạn QC (SURVEY_INSPECTION, MATERIAL_INSPECTION, CUTTING_INSPECTION, FRAME_INSTALLATION_INSPECTION, GLASS_INSPECTION, ON_SITE_INSPECTION, FINAL_HANDOVER) của từng công trình yêu cầu QC bấm bắt đầu và gửi ảnh minh chứng có mặt (`file`) trước khi được phép gọi các API duyệt QC tương ứng.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['stage', 'file'],
+      properties: {
+        stage: { type: 'string', enum: Object.values(QcStage) },
+        file: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiResponse({ status: 201, description: 'Đã ghi nhận bắt đầu công đoạn QC và lưu ảnh minh chứng' })
+  async startQcStage(
+    @Param('id') id: string,
+    @Body() dto: StartQcStageDto,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.projectsService.startQcStage(id, dto.stage, user.id, file)
+  }
+
+  @ApiTags('Dashboard QC & Quản lý chất lượng')
+  @Get(':id/qc/start-status')
+  @Roles(UserRole.QC_INSPECTOR)
+  @ApiOperation({
+    summary: '[QC] Kiểm tra trạng thái đã bắt đầu & gửi ảnh minh chứng cho công đoạn QC của công trình',
+    description:
+      'Truyền query `stage` để kiểm tra riêng 1 công đoạn (trả `started: boolean`), hoặc bỏ trống để lấy danh sách tất cả công đoạn đã bắt đầu của QC hiện tại cho công trình này.',
+  })
+  @ApiParam({ name: 'id', description: 'ID công trình (UUID)' })
+  @ApiQuery({ name: 'stage', enum: QcStage, required: false })
+  @ApiResponse({ status: 200, description: 'Trạng thái check-in QC của công trình' })
+  async getQcStartStatus(@Param('id') id: string, @CurrentUser() user: User, @Query('stage') stage?: QcStage) {
+    return this.projectsService.getQcStartStatus(id, user.id, stage)
   }
 
   @ApiTags('Luồng 3: Sản xuất & QC')
