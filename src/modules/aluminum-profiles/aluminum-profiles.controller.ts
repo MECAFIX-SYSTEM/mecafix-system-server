@@ -28,6 +28,7 @@ import { AluminumProfilesService } from './aluminum-profiles.service'
 import { CreateAluminumProfileDto } from './dto/create-aluminum-profile.dto'
 import { UpdateAluminumProfileDto } from './dto/update-aluminum-profile.dto'
 import { FilterAluminumProfileDto } from './dto/filter-aluminum-profile.dto'
+import { ProfileUsageStatisticsQueryDto } from './dto/profile-usage-statistics-query.dto'
 
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
 import { RolesGuard } from '../../common/guards/roles.guard'
@@ -267,6 +268,35 @@ Chỉ **SHOP_OWNER** được dùng. Tài khoản khác trả 403.
   })
   findAll(@Query() filter: FilterAluminumProfileDto) {
     return this.aluminumProfilesService.findAll(filter)
+  }
+
+  // -----------------------------------------------------------------------
+  // GET /aluminum-profiles/statistics/usage  (PHẢI đứng trước GET :id)
+  // -----------------------------------------------------------------------
+  @Get('statistics/usage')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Thống kê loại cây nhôm được dùng nhiều nhất trong các dự án',
+    description: `
+Tính trên các dự án **đã chốt sản xuất** (MANUFACTURING trở đi, không tính CANCELLED), dữ liệu từ chi tiết cắt (\`DoorCutItem\`) và sơ đồ cắt (\`CutListPlan\`). Dự án QUOTED chỉ có bản xem trước nên không tính.
+
+### Query (tùy chọn)
+- \`sortBy\`: \`STOCK_BARS\` (mặc định, số cây nguyên xuất kho) | \`PIECES\` (số thanh cắt) | \`PROJECTS\` (số dự án dùng).
+- \`limit\`: số loại cây trả về, 1-100, mặc định 20.
+- \`startDate\`, \`endDate\`: lọc theo ngày chốt sản xuất (YYYY-MM-DD).
+
+### Response 200
+\`{ success: true, data: { sortBy, summary, mostUsed, items[] } }\`. Mỗi item có rank, mã cây, số dự án dùng (kèm tối đa 10 mã dự án), tổng thanh, tổng chiều dài cắt, tổng cây xuất kho, % trên tổng cây, % hao hụt trung bình.
+    `,
+  })
+  @ApiResponse({ status: 200, description: 'Thống kê loại cây nhôm theo mức độ sử dụng' })
+  @ApiResponse({ status: 400, description: 'Query không hợp lệ (sortBy, limit, ngày)' })
+  @ApiForbiddenResponse({
+    description: 'Tài khoản không phải SHOP_OWNER',
+    schema: errorSchema(403, FORBIDDEN_MESSAGE, `${BASE_PATH}/statistics/usage`),
+  })
+  getUsageStatistics(@Query() query: ProfileUsageStatisticsQueryDto) {
+    return this.aluminumProfilesService.getUsageStatistics(query)
   }
 
   // -----------------------------------------------------------------------
