@@ -1,3 +1,6 @@
+/* eslint-disable @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 import {
@@ -73,6 +76,7 @@ import { CreateProjectDto } from './dto/create-project.dto'
 import { DiscountStatisticsQueryDto } from './dto/discount-statistics-query.dto'
 import { FABRICATOR_WORK_STAGE_LABELS } from './dto/fabricator-work-stage.enum'
 import { QueryProjectDiscountsDto } from './dto/query-project-discounts.dto'
+import { CheckInEvidenceSourceType, QueryCheckInEvidenceDto } from './dto/query-check-in-evidence.dto'
 import { QcOverviewTab, QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
 import { RequestAdditionalDoorSurveyDto } from './dto/request-additional-door-survey.dto'
@@ -2893,6 +2897,259 @@ export class ProjectsService {
       ...(stage ? { stage, started: sessions.length > 0 } : {}),
       startedStages: sessions.map((s) => s.stage),
       sessions,
+    }
+  }
+
+  /**
+   * [CHỦ XƯỞNG] Quản lý & xem tất cả hình ảnh minh chứng nhân viên và QC đã tới chỗ làm / hiện trường.
+   */
+  async getCheckInEvidences(query: QueryCheckInEvidenceDto) {
+    const page = query.page ?? 1
+    const limit = query.limit ?? 20
+    const fromDate = query.fromDate ? new Date(query.fromDate) : undefined
+    const toDate = query.toDate ? new Date(query.toDate) : undefined
+
+    const dateFilter =
+      fromDate || toDate
+        ? {
+            ...(fromDate && { gte: fromDate }),
+            ...(toDate && { lte: toDate }),
+          }
+        : undefined
+
+    const includeWorkerTasks =
+      (!query.sourceType || query.sourceType === CheckInEvidenceSourceType.WORKER_TASK) &&
+      query.role !== UserRole.QC_INSPECTOR
+    const includeQcStages =
+      (!query.sourceType || query.sourceType === CheckInEvidenceSourceType.QC_STAGE) &&
+      (!query.role || query.role === UserRole.QC_INSPECTOR)
+    const includeDoorSurvey =
+      (!query.sourceType || query.sourceType === CheckInEvidenceSourceType.DOOR_SURVEY) &&
+      (!query.role || query.role === UserRole.SURVEYOR)
+
+    const [workerTasks, qcSessions, surveyDoors] = await Promise.all([
+      includeWorkerTasks
+        ? this.prisma.task.findMany({
+            where: {
+              ...(query.projectId && { projectId: query.projectId }),
+              ...(query.userId && { assignedToId: query.userId }),
+              ...(query.role && { assignedTo: { role: query.role } }),
+              startedAt: dateFilter ?? { not: null },
+              progressImages: { not: Prisma.JsonNull },
+            },
+            select: {
+              id: true,
+              projectId: true,
+              taskType: true,
+              status: true,
+              startedAt: true,
+              progressImages: true,
+              assignedTo: { select: { id: true, fullName: true, phone: true, role: true } },
+              project: {
+                select: { id: true, code: true, name: true, clientName: true, clientAddress: true, status: true },
+              },
+              door: { select: { id: true, code: true, doorType: true } },
+            },
+            orderBy: { startedAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      includeQcStages
+        ? this.prisma.qcStageSession.findMany({
+            where: {
+              ...(query.projectId && { projectId: query.projectId }),
+              ...(query.userId && { inspectorId: query.userId }),
+              ...(dateFilter && { startedAt: dateFilter }),
+            },
+            select: {
+              id: true,
+              projectId: true,
+              stage: true,
+              evidenceKey: true,
+              startedAt: true,
+              inspector: { select: { id: true, fullName: true, phone: true, role: true } },
+              project: {
+                select: { id: true, code: true, name: true, clientName: true, clientAddress: true, status: true },
+              },
+            },
+            orderBy: { startedAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      includeDoorSurvey
+        ? this.prisma.door.findMany({
+            where: {
+              ...(query.projectId && { projectId: query.projectId }),
+              surveyImageKey: { not: null },
+              ...(query.userId && { project: { assignedToId: query.userId } }),
+            },
+            select: {
+              id: true,
+              projectId: true,
+              code: true,
+              doorType: true,
+              surveyImageKey: true,
+              project: {
+                select: {
+                  id: true,
+                  code: true,
+                  name: true,
+                  clientName: true,
+                  clientAddress: true,
+                  status: true,
+                  updatedAt: true,
+                  assignedTo: { select: { id: true, fullName: true, phone: true, role: true } },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+    ])
+
+    const taskLabelMap: Record<TaskType, string> = {
+      [TaskType.SURVEY]: 'Thợ đo check-in bắt đầu khảo sát',
+      [TaskType.CUT_ALUMINUM]: 'Thợ cắt check-in bắt đầu kiểm định & cắt nhôm',
+      [TaskType.FRAME_ASSEMBLY]: 'Thợ lắp check-in bắt đầu lắp khung tại xưởng',
+      [TaskType.ON_SITE_INSTALLATION]: 'Thợ lắp check-in bắt đầu thi công hiện trường',
+      [TaskType.HANDOVER_CLEANING]: 'Thợ check-in bắt đầu vệ sinh bàn giao',
+    }
+
+    const qcLabelMap: Record<QcStage, string> = {
+      [QcStage.SURVEY_INSPECTION]: 'QC check-in duyệt số đo khảo sát',
+      [QcStage.MATERIAL_INSPECTION]: 'QC check-in duyệt kiểm định cây nhôm',
+      [QcStage.CUTTING_INSPECTION]: 'QC check-in duyệt thanh nhôm sau cắt',
+      [QcStage.FRAME_INSTALLATION_INSPECTION]: 'QC check-in duyệt khung đã ráp',
+      [QcStage.GLASS_INSPECTION]: 'QC check-in duyệt kính',
+      [QcStage.ON_SITE_INSPECTION]: 'QC check-in nghiệm thu lắp đặt hiện trường',
+      [QcStage.FINAL_HANDOVER]: 'QC check-in nghiệm thu vệ sinh bàn giao',
+    }
+
+    type RawEvidenceItem = {
+      id: string
+      sourceType: CheckInEvidenceSourceType
+      stageOrTaskType: string
+      label: string
+      checkedInAt: Date
+      user: { id: string; fullName: string; phone: string | null; role: UserRole } | null
+      project: {
+        id: string
+        code: string
+        name: string
+        clientName: string
+        clientAddress: string
+        status: ProjectStatus
+      }
+      door: { id: string; code: string; doorType: DoorType } | null
+      imageKeys: string[]
+    }
+
+    const rawItems: RawEvidenceItem[] = []
+
+    for (const t of workerTasks) {
+      const keys = Array.isArray(t.progressImages)
+        ? t.progressImages.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : []
+      if (keys.length === 0 || !t.startedAt) continue
+      rawItems.push({
+        id: t.id,
+        sourceType: CheckInEvidenceSourceType.WORKER_TASK,
+        stageOrTaskType: t.taskType,
+        label: taskLabelMap[t.taskType] ?? t.taskType,
+        checkedInAt: t.startedAt,
+        user: t.assignedTo,
+        project: t.project,
+        door: t.door,
+        imageKeys: keys,
+      })
+    }
+
+    for (const s of qcSessions) {
+      rawItems.push({
+        id: s.id,
+        sourceType: CheckInEvidenceSourceType.QC_STAGE,
+        stageOrTaskType: s.stage,
+        label: qcLabelMap[s.stage] ?? s.stage,
+        checkedInAt: s.startedAt,
+        user: s.inspector,
+        project: s.project,
+        door: null,
+        imageKeys: [s.evidenceKey],
+      })
+    }
+
+    for (const d of surveyDoors) {
+      if (!d.surveyImageKey) continue
+      const checkedInAt = d.project.updatedAt
+      if (fromDate && checkedInAt < fromDate) continue
+      if (toDate && checkedInAt > toDate) continue
+      rawItems.push({
+        id: d.id,
+        sourceType: CheckInEvidenceSourceType.DOOR_SURVEY,
+        stageOrTaskType: 'DOOR_SURVEY',
+        label: `Ảnh hiện trường bộ cửa ${d.code}`,
+        checkedInAt,
+        user: d.project.assignedTo,
+        project: {
+          id: d.project.id,
+          code: d.project.code,
+          name: d.project.name,
+          clientName: d.project.clientName,
+          clientAddress: d.project.clientAddress,
+          status: d.project.status,
+        },
+        door: { id: d.id, code: d.code, doorType: d.doorType },
+        imageKeys: [d.surveyImageKey],
+      })
+    }
+
+    rawItems.sort((a, b) => b.checkedInAt.getTime() - a.checkedInAt.getTime())
+
+    const byRole: Record<string, number> = {
+      [UserRole.SURVEYOR]: 0,
+      [UserRole.WORKSHOP_FABRICATOR]: 0,
+      [UserRole.ON_SITE_INSTALLER]: 0,
+      [UserRole.QC_INSPECTOR]: 0,
+    }
+    let workerTaskCount = 0
+    let qcCheckInCount = 0
+    let doorSurveyCount = 0
+
+    for (const item of rawItems) {
+      if (item.sourceType === CheckInEvidenceSourceType.WORKER_TASK) workerTaskCount++
+      else if (item.sourceType === CheckInEvidenceSourceType.QC_STAGE) qcCheckInCount++
+      else doorSurveyCount++
+
+      if (item.user?.role && item.user.role in byRole) {
+        byRole[item.user.role]++
+      }
+    }
+
+    const total = rawItems.length
+    const start = (page - 1) * limit
+    const paged = rawItems.slice(start, start + limit)
+
+    const items = await Promise.all(
+      paged.map(async (item) => ({
+        ...item,
+        imageUrls: await Promise.all(
+          item.imageKeys.map((key) => this.evidenceStorage.createDownloadUrl(item.project.id, key)),
+        ),
+      })),
+    )
+
+    return {
+      summary: {
+        totalEvidences: total,
+        workerTaskCount,
+        qcCheckInCount,
+        doorSurveyCount,
+        byRole,
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      items,
     }
   }
 

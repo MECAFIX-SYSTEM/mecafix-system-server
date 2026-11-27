@@ -49,6 +49,7 @@ import { UpdateProjectExpenseDto } from './dto/update-project-expense.dto'
 import { CancelProjectDto } from './dto/cancel-project.dto'
 import { QueryQcOverviewDto } from './dto/query-qc-overview.dto'
 import { QueryWorkAssignmentsDto } from './dto/query-work-assignments.dto'
+import { QueryCheckInEvidenceDto } from './dto/query-check-in-evidence.dto'
 import { StartQcStageDto } from './dto/start-qc-stage.dto'
 import { ProjectResponseDto } from './dto/project-response.dto'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -320,6 +321,18 @@ Mỗi dự án trả về đầy đủ:
   @ApiResponse({ status: 200, description: 'Thông tin khách hàng và báo giá theo từng cửa.' })
   async getCustomerQuote(@Param('id') id: string) {
     return this.projectsService.getCustomerQuote(id)
+  }
+
+  @Get('owner/check-in-evidences')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Quản lý ảnh minh chứng check-in tới chỗ làm của nhân viên & QC',
+    description:
+      'Tổng hợp ảnh minh chứng khi thợ (SURVEYOR, WORKSHOP_FABRICATOR, ON_SITE_INSTALLER) bấm bắt đầu task, ảnh check-in theo công đoạn của QC_INSPECTOR và ảnh đo từng bộ cửa. Hỗ trợ lọc theo projectId, userId, role, sourceType, fromDate/toDate và trả sẵn imageUrls (presigned URL từ Backblaze B2) để hiển thị ngay.',
+  })
+  @ApiResponse({ status: 200, description: 'Danh sách minh chứng check-in kèm summary và presigned imageUrls' })
+  async getCheckInEvidences(@Query() query: QueryCheckInEvidenceDto) {
+    return this.projectsService.getCheckInEvidences(query)
   }
 
   @Get(':id')
