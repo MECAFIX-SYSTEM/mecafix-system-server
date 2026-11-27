@@ -12,7 +12,7 @@ import { CutListService } from './cutlist.service'
 import { NotificationsModule } from '../notifications/notifications.module'
 
 @Module({
-  imports: [QcModule, forwardRef(() => NotificationsModule)],
+  imports: [forwardRef(() => QcModule), forwardRef(() => NotificationsModule)],
   controllers: [CutListController],
   providers: [CutListService],
   exports: [CutListService],
