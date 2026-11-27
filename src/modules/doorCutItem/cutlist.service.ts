@@ -1173,6 +1173,7 @@ export class CutListService {
       if (project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái MANUFACTURING')
       }
+      await this.assertQcStageStarted(tx, projectId, QcStage.MATERIAL_INSPECTION, inspectorId)
 
       const { plans } = await this.buildPlans(tx, projectId)
       const plan = plans.find((p) => p.ruleId === ruleId)
@@ -1287,6 +1288,7 @@ export class CutListService {
       if (project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ QC kiểm tra cây nhôm khi dự án đang ở trạng thái MANUFACTURING')
       }
+      await this.assertQcStageStarted(tx, projectId, QcStage.MATERIAL_INSPECTION, inspectorId)
 
       const { plans } = await this.buildPlans(tx, projectId)
       const trimRows = await this.loadTrimRows(tx, projectId)
@@ -1642,7 +1644,7 @@ export class CutListService {
     return project
   }
 
-  /** Dự án phải PRODUCTION_CONFIRMED để QC từng thanh */
+  /** Dự án phải MANUFACTURING để QC từng thanh */
   private async loadQcCuttableProject(tx: Db, projectId: string) {
     const project = await tx.project.findUnique({
       where: { id: projectId },
@@ -1653,6 +1655,24 @@ export class CutListService {
       throw new BadRequestException('Chỉ QC thanh cắt khi dự án ở PRODUCTION_CONFIRMED')
     }
     return project
+  }
+
+  private async assertQcStageStarted(tx: Db, projectId: string, stage: QcStage, inspectorId: string) {
+    const session = await tx.qcStageSession.findUnique({
+      where: {
+        projectId_stage_inspectorId: {
+          projectId,
+          stage,
+          inspectorId,
+        },
+      },
+      select: { id: true },
+    })
+    if (!session) {
+      throw new BadRequestException(
+        `QC chưa bấm bắt đầu và gửi ảnh minh chứng có mặt cho công đoạn ${stage} của công trình này.`,
+      )
+    }
   }
 
   private async assertAluminumQcPassed(db: Db, projectId: string) {
@@ -1834,6 +1854,7 @@ export class CutListService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       const project = await this.loadQcCuttableProject(tx, projectId)
+      await this.assertQcStageStarted(tx, projectId, QcStage.CUTTING_INSPECTION, inspectorId)
 
       const item = await tx.doorCutItem.findFirst({ where: { id: itemId, projectId } })
       if (!item) throw new NotFoundException('Không tìm thấy thanh nhôm trong dự án')
@@ -1930,6 +1951,7 @@ export class CutListService {
   async bulkQcPassCutItems(projectId: string, dto: BulkItemIdsDto, inspectorId: string) {
     return this.prisma.$transaction(async (tx) => {
       await this.loadQcCuttableProject(tx, projectId)
+      await this.assertQcStageStarted(tx, projectId, QcStage.CUTTING_INSPECTION, inspectorId)
 
       const items = await tx.doorCutItem.findMany({
         where: { id: { in: dto.itemIds }, projectId },

@@ -41,6 +41,11 @@ describe('ProjectsService production QC flow', () => {
       findFirst: mockAsync(),
       findMany: mockAsync(),
     },
+    qcStageSession: {
+      findUnique: mockAsync(),
+      findMany: mockAsync(),
+      upsert: mockAsync(),
+    },
     glassOrder: {
       findUnique: mockAsync(),
       update: mockAsync(),
@@ -109,6 +114,8 @@ describe('ProjectsService production QC flow', () => {
       return Promise.resolve(1)
     })
     tx.qcTicket.create.mockResolvedValue({ id: 'qc-1' })
+    tx.qcStageSession.findUnique.mockResolvedValue({ id: 'qc-session-1' })
+    tx.qcStageSession.findMany.mockResolvedValue([])
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
     tx.task.findFirst.mockImplementation((args?: any) => {
       if (args?.where?.taskType === TaskType.CUT_ALUMINUM) {

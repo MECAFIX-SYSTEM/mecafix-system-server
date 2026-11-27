@@ -1154,8 +1154,16 @@ export class ProjectsService {
     if (task.taskType === TaskType.SURVEY && task.project.status !== ProjectStatus.SURVEYING) {
       throw new BadRequestException('Chỉ bắt đầu khảo sát khi dự án đang ở SURVEYING.')
     }
-    if (task.taskType === TaskType.SURVEY && !file) {
-      throw new BadRequestException('Thợ đo phải gửi ảnh hiện trường khi bắt đầu task khảo sát.')
+    if (!file) {
+      if (task.taskType === TaskType.SURVEY) {
+        throw new BadRequestException('Thợ đo phải gửi ảnh hiện trường khi bắt đầu task khảo sát.')
+      }
+      if (task.taskType === TaskType.CUT_ALUMINUM) {
+        throw new BadRequestException(
+          'Thợ cắt phải gửi ảnh minh chứng trước khi bắt đầu công việc kiểm định & cắt nhôm.',
+        )
+      }
+      throw new BadRequestException('Thợ lắp phải gửi ảnh hiện trường/minh chứng trước khi bắt đầu công việc.')
     }
     if (task.taskType === TaskType.FRAME_ASSEMBLY && task.project.status !== ProjectStatus.MANUFACTURING) {
       throw new BadRequestException('Chỉ bắt đầu lắp khung khi dự án đang ở MANUFACTURING.')
@@ -1177,10 +1185,19 @@ export class ProjectsService {
 
     // REWORK bắt đầu lại: mở phiên mới (startedAt = bây giờ), durationSeconds giữ nguyên để cộng dồn khi hoàn thành
     const startedAt = task.status === TaskStatus.REWORK ? new Date() : (task.startedAt ?? new Date())
-    const surveyEvidence =
-      task.taskType === TaskType.SURVEY && file
-        ? await this.evidenceStorage.upload(task.project.id, QcEvidenceCategory.SURVEY, file, userId)
-        : undefined
+    const startEvidenceCategory: Record<TaskType, QcEvidenceCategory> = {
+      [TaskType.SURVEY]: QcEvidenceCategory.SURVEY,
+      [TaskType.CUT_ALUMINUM]: QcEvidenceCategory.CUTTING,
+      [TaskType.FRAME_ASSEMBLY]: QcEvidenceCategory.FRAME_INSTALLATION,
+      [TaskType.ON_SITE_INSTALLATION]: QcEvidenceCategory.ON_SITE_INSTALLATION,
+      [TaskType.HANDOVER_CLEANING]: QcEvidenceCategory.FINAL_HANDOVER,
+    }
+    const startEvidence = await this.evidenceStorage.upload(
+      task.project.id,
+      startEvidenceCategory[task.taskType],
+      file,
+      userId,
+    )
     const previousProgressImages = Array.isArray(task.progressImages)
       ? task.progressImages.filter((image): image is string => typeof image === 'string')
       : []
@@ -1194,7 +1211,7 @@ export class ProjectsService {
       data: {
         status: TaskStatus.IN_PROGRESS,
         startedAt,
-        ...(surveyEvidence && { progressImages: [...previousProgressImages, surveyEvidence.key] }),
+        progressImages: [...previousProgressImages, startEvidence.key],
       },
     })
     if (updated.count !== 1) {
@@ -2756,6 +2773,129 @@ export class ProjectsService {
    *   - Đạt: bắt buộc MỌI dòng thanh đã cắt và QC từng thanh PASSED (qua API cut-list/items/.../qc), rồi chuyển MANUFACTURING.
    *   - Không đạt: ghi biên bản lỗi cấp project (lý do + ảnh), project giữ PRODUCTION_CONFIRMED.
    */
+  private async assertQcStageStarted(
+    db: Pick<Prisma.TransactionClient, 'qcStageSession'>,
+    projectId: string,
+    stage: QcStage,
+    inspectorId: string,
+  ) {
+    const session = await db.qcStageSession.findUnique({
+      where: {
+        projectId_stage_inspectorId: {
+          projectId,
+          stage,
+          inspectorId,
+        },
+      },
+      select: { id: true },
+    })
+    if (!session) {
+      throw new BadRequestException(
+        `QC chưa bấm bắt đầu và gửi ảnh minh chứng có mặt cho công đoạn ${stage} của công trình này.`,
+      )
+    }
+  }
+
+  /**
+   * [QC] Bắt đầu công đoạn kiểm tra cho 1 công trình và lưu ảnh minh chứng có mặt tại hiện trường/xưởng.
+   */
+  async startQcStage(projectId: string, stage: QcStage, inspectorId: string, file?: QcEvidenceFile) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, code: true },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+    if (!file) {
+      throw new BadRequestException(
+        'QC phải chụp hoặc tải lên ảnh minh chứng có mặt tại hiện trường/xưởng trước khi bắt đầu duyệt.',
+      )
+    }
+
+    const stageEvidenceCategory: Record<QcStage, QcEvidenceCategory> = {
+      [QcStage.SURVEY_INSPECTION]: QcEvidenceCategory.SURVEY,
+      [QcStage.MATERIAL_INSPECTION]: QcEvidenceCategory.CUTTING,
+      [QcStage.CUTTING_INSPECTION]: QcEvidenceCategory.CUTTING,
+      [QcStage.FRAME_INSTALLATION_INSPECTION]: QcEvidenceCategory.FRAME_INSTALLATION,
+      [QcStage.GLASS_INSPECTION]: QcEvidenceCategory.GLASS,
+      [QcStage.ON_SITE_INSPECTION]: QcEvidenceCategory.ON_SITE_INSTALLATION,
+      [QcStage.FINAL_HANDOVER]: QcEvidenceCategory.FINAL_HANDOVER,
+    }
+
+    const uploaded = await this.evidenceStorage.upload(projectId, stageEvidenceCategory[stage], file, inspectorId)
+    const now = new Date()
+
+    const session = await this.prisma.qcStageSession.upsert({
+      where: {
+        projectId_stage_inspectorId: {
+          projectId,
+          stage,
+          inspectorId,
+        },
+      },
+      create: {
+        projectId,
+        stage,
+        inspectorId,
+        evidenceKey: uploaded.key,
+        startedAt: now,
+      },
+      update: {
+        evidenceKey: uploaded.key,
+        startedAt: now,
+      },
+    })
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: inspectorId,
+        action: 'START_QC_STAGE',
+        targetEntity: 'Project',
+        targetId: projectId,
+        metaData: {
+          projectCode: project.code,
+          stage,
+          evidenceKey: uploaded.key,
+        },
+      },
+    })
+
+    return {
+      ...session,
+      evidenceUrl: await this.evidenceStorage.createDownloadUrl(projectId, session.evidenceKey),
+    }
+  }
+
+  /**
+   * [QC] Kiểm tra QC hiện tại đã bấm bắt đầu + gửi ảnh minh chứng cho công đoạn của công trình chưa.
+   */
+  async getQcStartStatus(projectId: string, inspectorId: string, stage?: QcStage) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true },
+    })
+    if (!project) {
+      throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+    }
+
+    const sessions = await this.prisma.qcStageSession.findMany({
+      where: {
+        projectId,
+        inspectorId,
+        ...(stage ? { stage } : {}),
+      },
+      orderBy: { startedAt: 'desc' },
+    })
+
+    return {
+      projectId,
+      ...(stage ? { stage, started: sessions.length > 0 } : {}),
+      startedStages: sessions.map((s) => s.stage),
+      sessions,
+    }
+  }
+
   async submitCuttingQc(id: string, dto: SubmitWorkshopQcDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(id, QcEvidenceCategory.CUTTING, dto.evidenceKeys ?? [])
     const result = await this.prisma.$transaction(async (tx) => {
@@ -2770,6 +2910,7 @@ export class ProjectsService {
       if (project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ kiểm tra công đoạn cắt khi project ở trạng thái MANUFACTURING.')
       }
+      await this.assertQcStageStarted(tx, id, QcStage.CUTTING_INSPECTION, inspectorId)
 
       // Task cắt còn mở = công đoạn cắt chưa được chốt. Đã chốt rồi thì không chốt lại.
       const cuttingTask = await tx.task.findFirst({
@@ -2882,6 +3023,7 @@ export class ProjectsService {
       if (door.project.status !== ProjectStatus.MANUFACTURING) {
         throw new BadRequestException('Chỉ kiểm tra khung sau lắp ráp khi project ở trạng thái MANUFACTURING.')
       }
+      await this.assertQcStageStarted(tx, projectId, QcStage.FRAME_INSTALLATION_INSPECTION, inspectorId)
 
       const [totalLines, unassembledLines] = await Promise.all([
         tx.doorCutItem.count({ where: { projectId, doorId } }),
@@ -3126,6 +3268,7 @@ export class ProjectsService {
         `Chỉ được thực hiện QC lắp đặt hiện trường khi công trình ở trạng thái INSTALLING (hiện tại: ${project.status}).`,
       )
     }
+    await this.assertQcStageStarted(this.prisma, projectId, QcStage.ON_SITE_INSPECTION, inspectorId)
 
     const door = await this.prisma.door.findUnique({
       where: { id: doorId },
@@ -3450,6 +3593,7 @@ export class ProjectsService {
         `Chỉ được thực hiện QC vệ sinh & bàn giao khi công trình ở trạng thái ${allowedProjectStatuses.join(', ')} (hiện tại: ${project.status}).`,
       )
     }
+    await this.assertQcStageStarted(this.prisma, projectId, QcStage.FINAL_HANDOVER, inspectorId)
 
     const door = await this.prisma.door.findUnique({
       where: { id: doorId },
@@ -4418,6 +4562,7 @@ export class ProjectsService {
       if (!glassQcAllowedStatuses.includes(project.status)) {
         throw new BadRequestException('Chỉ được QC kính khi project đang ở trạng thái QUOTED hoặc MANUFACTURING.')
       }
+      await this.assertQcStageStarted(tx, id, QcStage.GLASS_INSPECTION, inspectorId)
       if (!glassQcAllowedStatuses.includes(project.status)) {
         throw new BadRequestException(
           'Chỉ được QC kính khi project đang ở trạng thái QUOTED, PRODUCTION_CONFIRMED hoặc MANUFACTURING.',
@@ -5008,6 +5153,7 @@ export class ProjectsService {
         if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
           throw new BadRequestException('Chỉ QC số đo khi project đang trong giai đoạn khảo sát.')
         }
+        await this.assertQcStageStarted(tx, projectId, QcStage.SURVEY_INSPECTION, inspectorId)
         if (door.surveyQcStatus !== SurveyQcStatus.PENDING) {
           throw new ConflictException('Bộ cửa không ở trạng thái chờ QC kiểm tra.')
         }

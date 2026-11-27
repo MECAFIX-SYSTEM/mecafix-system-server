@@ -21,6 +21,9 @@ describe('ProjectsService survey QC flow', () => {
     qcTicket: {
       create: asyncMock(),
     },
+    qcStageSession: {
+      findUnique: asyncMock(),
+    },
     auditLog: {
       create: asyncMock(),
     },
@@ -57,6 +60,7 @@ describe('ProjectsService survey QC flow', () => {
     tx.door.count.mockResolvedValue(0)
     tx.project.updateMany.mockResolvedValue({ count: 1 })
     tx.qcTicket.create.mockResolvedValue({ id: 'ticket-1' })
+    tx.qcStageSession.findUnique.mockResolvedValue({ id: 'qc-session-1' })
     tx.auditLog.create.mockResolvedValue({ id: 'audit-1' })
     tx.task.findFirst.mockResolvedValue(null)
   })
