@@ -893,6 +893,7 @@ export class ProjectsService {
             glassHeightTheory: true,
             wallNotes: true,
             surveyQcStatus: true,
+            surveyImageKey: true,
             qcTickets: {
               where: { stage: QcStage.SURVEY_INSPECTION },
               orderBy: { createdAt: 'desc' },
@@ -952,98 +953,106 @@ export class ProjectsService {
         ? await this.getFabricatorStageProgress(projects)
         : new Map<string, FabricatorStageProgress>()
 
-    return projects.map((project) => {
-      const now = new Date()
-      // Task khảo sát mới nhất (project.tasks đã sắp assignedAt giảm dần)
-      const latestSurveyTask =
-        userRole === UserRole.SURVEYOR ? project.tasks.find((t) => t.taskType === TaskType.SURVEY) : undefined
-      const surveyGate = latestSurveyTask
-        ? getStartGate(
-            {
-              status: latestSurveyTask.status,
-              plannedStartAt: latestSurveyTask.plannedStartAt ?? project.surveyScheduledAt,
-            },
-            now,
-          )
-        : null
-      const hideDoors = !!surveyGate && !surveyGate.canStartNow
+    return Promise.all(
+      projects.map(async (project) => {
+        const now = new Date()
+        // Task khảo sát mới nhất (project.tasks đã sắp assignedAt giảm dần)
+        const latestSurveyTask =
+          userRole === UserRole.SURVEYOR ? project.tasks.find((t) => t.taskType === TaskType.SURVEY) : undefined
+        const surveyGate = latestSurveyTask
+          ? getStartGate(
+              {
+                status: latestSurveyTask.status,
+                plannedStartAt: latestSurveyTask.plannedStartAt ?? project.surveyScheduledAt,
+              },
+              now,
+            )
+          : null
+        const hideDoors = !!surveyGate && !surveyGate.canStartNow
 
-      const doors = project.doors.map((door) => {
-        const isMeasured = isSurveyDoorMeasured(door)
-        const priceBreakdown = calculateDoorPriceBreakdown(
-          door,
-          Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
+        const doors = await Promise.all(
+          project.doors.map(async (door) => {
+            const isMeasured = isSurveyDoorMeasured(door)
+            const priceBreakdown = calculateDoorPriceBreakdown(
+              door,
+              Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65,
+            )
+            const surveyImageUrl = door.surveyImageKey
+              ? await this.evidenceStorage.createDownloadUrl(project.id, door.surveyImageKey)
+              : null
+            return {
+              ...door,
+              surveyImageUrl,
+              rawWidth: Number(door.rawWidth),
+              rawHeight: Number(door.rawHeight),
+              ...priceBreakdown,
+              totalDoorPrice: priceBreakdown.total,
+              isMeasured,
+              measurementStatus: isMeasured ? 'MEASURED' : 'PENDING',
+              latestSurveyQc: door.qcTickets[0] ?? null,
+              surveyQcFailReason: door.qcTickets[0]?.isPassed === false ? door.qcTickets[0].failReason : null,
+            }
+          }),
         )
-        return {
-          ...door,
-          rawWidth: Number(door.rawWidth),
-          rawHeight: Number(door.rawHeight),
-          ...priceBreakdown,
-          totalDoorPrice: priceBreakdown.total,
-          isMeasured,
-          measurementStatus: isMeasured ? 'MEASURED' : 'PENDING',
-          latestSurveyQc: door.qcTickets[0] ?? null,
-          surveyQcFailReason: door.qcTickets[0]?.isPassed === false ? door.qcTickets[0].failReason : null,
-        }
-      })
-      const measuredDoors = doors.filter((door) => door.isMeasured).length
+        const measuredDoors = doors.filter((door) => door.isMeasured).length
 
-      return {
-        ...project,
-        doors: hideDoors ? [] : doors,
-        surveyGate,
-        tasks: project.tasks.map((task) => ({
-          ...task,
-          ...(task.taskType === TaskType.ON_SITE_INSTALLATION
-            ? this.getSiteStartGate(task, project, now)
-            : getStartGate(task, now)),
-          ...(task.taskType === TaskType.CUT_ALUMINUM &&
-            (() => {
-              const progress = fabricatorProgress.get(project.id)
-              const workStage = progress ? getFabricatorWorkStage(task.status, project.status, progress) : undefined
-              return {
-                workStage,
-                workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
-                workStageProgress: progress
-                  ? {
-                      totalProfileTypes: progress.totalProfileTypes,
-                      inspectedProfileTypes: progress.inspectedProfileTypes,
-                      materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
-                      materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
-                      totalCutItems: progress.totalCutItems,
-                      cutItemsCompleted: progress.cutItemsCompleted,
-                      cutItemsQcPassed: progress.cutItemsQcPassed,
-                    }
-                  : undefined,
-              }
-            })()),
-          isOverdue:
-            task.dueAt !== null &&
-            task.dueAt.getTime() < now.getTime() &&
-            task.completedAt === null &&
-            task.status !== TaskStatus.DONE,
-          isLateStart: isTaskLateStart(task, now),
-        })),
-        totalAreaM2: calculateProjectAreaM2(doors),
-        totalQuoted:
-          Number(project.totalQuoted) > 0
-            ? Number(project.totalQuoted)
-            : calculateProjectQuoted(project.doors, Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65),
-        surveyProgress: {
-          totalDoors: doors.length,
-          measuredDoors,
-          unmeasuredDoors: doors.length - measuredDoors,
-          canContinueSurvey:
-            userRole === UserRole.SURVEYOR &&
-            project.status === ProjectStatus.SURVEYING &&
-            latestSurveyTask?.status === TaskStatus.IN_PROGRESS,
-          readyForTechnicalApproval:
-            userRole === UserRole.SURVEYOR &&
-            doors.length > 0 &&
-            doors.every((door) => door.surveyQcStatus === SurveyQcStatus.APPROVED),
-        },
-      }
-    })
+        return {
+          ...project,
+          doors: hideDoors ? [] : doors,
+          surveyGate,
+          tasks: project.tasks.map((task) => ({
+            ...task,
+            ...(task.taskType === TaskType.ON_SITE_INSTALLATION
+              ? this.getSiteStartGate(task, project, now)
+              : getStartGate(task, now)),
+            ...(task.taskType === TaskType.CUT_ALUMINUM &&
+              (() => {
+                const progress = fabricatorProgress.get(project.id)
+                const workStage = progress ? getFabricatorWorkStage(task.status, project.status, progress) : undefined
+                return {
+                  workStage,
+                  workStageLabel: workStage ? FABRICATOR_WORK_STAGE_LABELS[workStage] : undefined,
+                  workStageProgress: progress
+                    ? {
+                        totalProfileTypes: progress.totalProfileTypes,
+                        inspectedProfileTypes: progress.inspectedProfileTypes,
+                        materialQcPassedProfileTypes: progress.materialQcPassedProfileTypes,
+                        materialQcRejectedProfileTypes: progress.materialQcRejectedProfileTypes,
+                        totalCutItems: progress.totalCutItems,
+                        cutItemsCompleted: progress.cutItemsCompleted,
+                        cutItemsQcPassed: progress.cutItemsQcPassed,
+                      }
+                    : undefined,
+                }
+              })()),
+            isOverdue:
+              task.dueAt !== null &&
+              task.dueAt.getTime() < now.getTime() &&
+              task.completedAt === null &&
+              task.status !== TaskStatus.DONE,
+            isLateStart: isTaskLateStart(task, now),
+          })),
+          totalAreaM2: calculateProjectAreaM2(doors),
+          totalQuoted:
+            Number(project.totalQuoted) > 0
+              ? Number(project.totalQuoted)
+              : calculateProjectQuoted(project.doors, Number(project.unitPricePerM2) || DEFAULT_UNIT_PRICE_XINGFA_65),
+          surveyProgress: {
+            totalDoors: doors.length,
+            measuredDoors,
+            unmeasuredDoors: doors.length - measuredDoors,
+            canContinueSurvey:
+              userRole === UserRole.SURVEYOR &&
+              project.status === ProjectStatus.SURVEYING &&
+              latestSurveyTask?.status === TaskStatus.IN_PROGRESS,
+            readyForTechnicalApproval:
+              userRole === UserRole.SURVEYOR &&
+              doors.length > 0 &&
+              doors.every((door) => door.surveyQcStatus === SurveyQcStatus.APPROVED),
+          },
+        }
+      }),
+    )
   }
 
   async getWorkAssignments(query: QueryWorkAssignmentsDto) {
