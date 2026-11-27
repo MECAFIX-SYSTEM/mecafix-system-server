@@ -5802,7 +5802,8 @@ export class ProjectsService {
       )
     }
 
-    if (project.status !== ProjectStatus.SURVEYING) {
+    const deletableStatuses: ProjectStatus[] = [ProjectStatus.PENDING, ProjectStatus.SURVEYING]
+    if (!deletableStatuses.includes(project.status)) {
       throw new BadRequestException('Công trình đã qua bước khảo sát / đã duyệt sản xuất. Không được phép xóa hồ sơ!')
     }
 
