@@ -355,6 +355,7 @@ model Door {
 
   // Luồng 1: QC duyệt số đo của mỗi bộ cửa mà SURVEYOR đã đo
   surveyQcStatus SurveyQcStatus @default(NOT_SUBMITTED)
+  surveyImageKey String?
 
   // Luồng 4: QC Lắp đặt hiện trường theo từng bộ cửa
   siteQcStatus      QcItemStatus @default(PENDING)

@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional, PartialType, OmitType } from '@nestjs/swagger'
-import { Type } from 'class-transformer'
+import { Transform, Type } from 'class-transformer'
 import {
   ArrayMinSize,
   IsArray,
@@ -35,7 +35,17 @@ export class UpdateDoorDto extends PartialType(OmitType(CreateDoorDto, ['project
   @ApiPropertyOptional({
     type: [DoorComponentMeasurementDto],
     description:
-      'Bắt buộc với cửa chia đố: nhập riêng chiều rộng và chiều cao phủ bì của từng khoang, đúng position trong measurementGuidance.components.',
+      'Bắt buộc với cửa chia đố: nhập riêng chiều rộng và chiều cao phủ bì của từng khoang, đúng position trong measurementGuidance.components. Khi gửi multipart/form-data có thể truyền JSON string.',
+  })
+  @Transform(({ value }: { value: unknown }) => {
+    if (typeof value === 'string') {
+      try {
+        return JSON.parse(value) as unknown
+      } catch {
+        return value
+      }
+    }
+    return value
   })
   @IsArray()
   @ArrayMinSize(1)
@@ -43,4 +53,12 @@ export class UpdateDoorDto extends PartialType(OmitType(CreateDoorDto, ['project
   @Type(() => DoorComponentMeasurementDto)
   @IsOptional()
   componentMeasurements?: DoorComponentMeasurementDto[]
+
+  @ApiPropertyOptional({
+    description:
+      'Object key ảnh hiện trường của bộ cửa (nếu upload trước đó). Nếu gửi field file trực tiếp thì không cần truyền trường này.',
+  })
+  @IsString()
+  @IsOptional()
+  surveyImageKey?: string
 }

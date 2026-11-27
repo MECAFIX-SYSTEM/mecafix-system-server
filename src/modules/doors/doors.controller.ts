@@ -1,5 +1,18 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common'
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody, ApiParam } from '@nestjs/swagger'
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  UseGuards,
+  UseInterceptors,
+  UploadedFile,
+} from '@nestjs/common'
+import { FileInterceptor } from '@nestjs/platform-express'
+import { memoryStorage } from 'multer'
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody, ApiParam, ApiConsumes } from '@nestjs/swagger'
 import { DoorsService } from './doors.service'
 import { CreateDoorDto } from './dto/create-door.dto'
 import { UpdateDoorDto } from './dto/update-door.dto'
@@ -10,6 +23,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { User, UserRole, DoorType, OpeningDirection } from '@prisma/client'
 import { PresetDoorsDto } from './dto/preset-doors.dto'
 import { UpdateDoorPricingConfigDto } from './dto/update-door-pricing-config.dto'
+import type { QcEvidenceFile } from '../qc/qc-evidence-storage.service'
 
 @ApiTags('1. Luồng 1: Khảo Sát, Bóc Tách Kỹ Thuật & Sinh Báo Giá')
 @Controller('doors')
@@ -129,6 +143,13 @@ export class DoorsController {
 
   @Patch(':doorId')
   @Roles(UserRole.SURVEYOR, UserRole.SHOP_OWNER)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data', 'application/json')
   @ApiParam({
     name: 'doorId',
     description:
@@ -191,8 +212,13 @@ Mỗi request gửi số đo hoàn chỉnh cho đúng một bộ cửa. Sau khi 
     },
   })
   @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
-  async update(@Param('doorId') doorId: string, @Body() dto: UpdateDoorDto, @CurrentUser() user: User) {
-    return this.doorsService.update(doorId, dto, user.id, user.role)
+  async update(
+    @Param('doorId') doorId: string,
+    @Body() dto: UpdateDoorDto,
+    @CurrentUser() user: User,
+    @UploadedFile() file?: QcEvidenceFile,
+  ) {
+    return this.doorsService.update(doorId, dto, user.id, user.role, file)
   }
 
   @Delete(':doorId')

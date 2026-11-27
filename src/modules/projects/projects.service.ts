@@ -5123,6 +5123,7 @@ export class ProjectsService {
         componentMeasurements: true,
         wallNotes: true,
         surveyQcStatus: true,
+        surveyImageKey: true,
         project: {
           select: {
             id: true,
