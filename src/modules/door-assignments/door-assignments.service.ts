@@ -12,6 +12,7 @@ import {
 import { GlassOrderStatus, Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
 import { NotificationsService } from '../notifications/notifications.service'
+import { QcEvidenceStorageService } from '../qc/qc-evidence-storage.service'
 import { getAssignmentDurationMinutes } from '../projects/assignment-duration.util'
 import { AssignDoorsDto } from './dto/assign-doors.dto'
 import { UpdateProjectScheduleDto } from './dto/update-project-schedule.dto'
@@ -110,6 +111,9 @@ export class DoorAssignmentsService {
     @Optional()
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService?: NotificationsService,
+    @Optional()
+    @Inject(forwardRef(() => QcEvidenceStorageService))
+    private readonly evidenceStorage?: QcEvidenceStorageService,
   ) {}
 
   /**
@@ -758,6 +762,7 @@ export class DoorAssignmentsService {
             frameQcStatus: true,
             siteQcStatus: true,
             handoverQcStatus: true,
+            surveyImageKey: true,
           },
         },
         project: {
@@ -866,8 +871,25 @@ export class DoorAssignmentsService {
     // Chưa tới NGÀY hẹn (giờ VN) thì thợ chưa thấy task
     const visibleRows = rows.filter((r) => !r.startGate.isBeforeStartDay)
 
+    const enrichedRows = await Promise.all(
+      visibleRows.map(async (row) => {
+        if (!row.door) return row
+        const surveyImageUrl =
+          row.door.surveyImageKey && this.evidenceStorage
+            ? await this.evidenceStorage.createDownloadUrl(row.projectId, row.door.surveyImageKey)
+            : null
+        return {
+          ...row,
+          door: {
+            ...row.door,
+            surveyImageUrl,
+          },
+        }
+      }),
+    )
+
     // Khẩn cấp / đang làm dở > Đơn gấp > Sắp tới hạn > giờ hẹn gần nhất > đã xong
-    return visibleRows.sort((a, b) =>
+    return enrichedRows.sort((a, b) =>
       compareSiteTasks(
         { rank: a.priorityRank, plannedStartAt: a.plannedStartAt, dueAt: a.dueAt },
         { rank: b.priorityRank, plannedStartAt: b.plannedStartAt, dueAt: b.dueAt },
