@@ -54,10 +54,10 @@ export interface InstallPlanResult {
   workers: { id: string; name: string; doors: number }[]
 }
 
-/** Thợ đã lắp khung dự án này trước, rồi tới điểm bận thấp nhất, rồi theo tên cho ổn định */
+/** Ít task chưa làm nhất trước. Bằng nhau thì ưu tiên thợ đã lắp khung dự án này, rồi theo tên cho ổn định */
 export const compareInstallWorkers = (a: InstallWorker, b: InstallWorker) =>
-  Number(b.builtFrame) - Number(a.builtFrame) ||
   a.load - b.load ||
+  Number(b.builtFrame) - Number(a.builtFrame) ||
   a.fullName.localeCompare(b.fullName) ||
   a.id.localeCompare(b.id)
 
@@ -203,28 +203,30 @@ export interface InstallQcPick {
   reason: string
   reservedIds: string[]
 }
-
-/** Lý do theo đúng vị trí trong danh sách ưu tiên: [QC sản xuất của dự án, QC đi đo] */
-const PREFERRED_REASONS = ['QC đã phụ trách sản xuất dự án này', 'QC đã đi đo dự án này']
-
 /**
  * Chọn QC nghiệm thu hiện trường.
- *  - Giữ lại `required` QC trực xưởng (ưu tiên giữ QC đang phụ trách dự án sản xuất khác, không giữ QC "ruột" của dự án này).
- *  - Trong số còn lại, QC rảnh (không trùng lịch công trình khác): ưu tiên theo preferredIds
- *    (thứ tự: QC sản xuất của dự án, QC đi đo), không có thì QC đang gánh ít dự án nhất.
+ *  - Giữ lại `required` QC trực xưởng: ưu tiên người đang gánh nhiều dự án sản xuất khác,
+ *    bằng nhau thì giữ QC sản xuất của chính dự án này (xưởng đang cần họ).
+ *  - Trong số còn lại, chỉ xét QC rảnh (không trùng lịch công trình khác).
+ *  - Chọn QC có "điểm tải" thấp nhất = số dự án đang gánh + 1 nếu đã nhận khâu khác của CHÍNH dự án này
+ *    (QC đi đo / QC sản xuất), để dàn đều QC giữa các công đoạn thay vì dồn về một người.
+ *    Không còn QC nào khác thì vẫn dùng lại người đó.
+ * @param ownIds [QC sản xuất của dự án, QC đi đo của dự án]
  */
 export function pickInstallQc(
   qcs: InstallQcCandidate[],
-  preferredIds: (string | null | undefined)[],
+  ownIds: (string | null | undefined)[],
   required: number,
   start: Date,
   end: Date,
 ): InstallQcPick {
-  const pref = preferredIds.filter((id): id is string => !!id)
+  const own = new Set(ownIds.filter((id): id is string => !!id))
+  const productionOwnId = ownIds[0] ?? null
+
   const reserveOrder = [...qcs].sort(
     (a, b) =>
       b.productionLoad - a.productionLoad ||
-      Number(pref.includes(a.id)) - Number(pref.includes(b.id)) ||
+      Number(b.id === productionOwnId) - Number(a.id === productionOwnId) ||
       a.fullName.localeCompare(b.fullName),
   )
   const reservedIds = reserveOrder.slice(0, Math.max(0, required)).map((q) => q.id)
@@ -242,17 +244,19 @@ export function pickInstallQc(
     return { reason: 'Mọi QC còn lại đều trùng lịch công trình khác trong khung giờ thi công.', reservedIds }
   }
 
-  // Duyệt theo vị trí gốc (không lọc null trước) để lý do khớp đúng người
-  for (let i = 0; i < preferredIds.length; i++) {
-    const id = preferredIds[i]
-    if (!id) continue
-    const hit = free.find((q) => q.id === id)
-    if (hit) return { qc: hit, reason: PREFERRED_REASONS[i] ?? 'QC đã phụ trách dự án này', reservedIds }
+  const score = (q: InstallQcCandidate) => q.load + (own.has(q.id) ? 1 : 0)
+  const best = [...free].sort(
+    (a, b) =>
+      score(a) - score(b) || a.load - b.load || a.fullName.localeCompare(b.fullName) || a.id.localeCompare(b.id),
+  )[0]
+  return {
+    qc: best,
+    reason: own.has(best.id)
+      ? 'Không còn QC nào khác rảnh nên dùng lại QC đã phụ trách khâu khác của dự án'
+      : 'QC rảnh đang gánh ít việc nhất',
+    reservedIds,
   }
-  const least = [...free].sort((a, b) => a.load - b.load || a.fullName.localeCompare(b.fullName))[0]
-  return { qc: least, reason: 'QC rảnh đang gánh ít dự án nhất', reservedIds }
 }
-
 // ---------------------------------------------------------------------------
 // Cảnh báo "chưa có lịch thi công chính thức"
 // ---------------------------------------------------------------------------
