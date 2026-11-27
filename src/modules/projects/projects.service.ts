@@ -1131,7 +1131,11 @@ export class ProjectsService {
       (DOOR_TASK_TYPES.includes(task.taskType) && userRole === UserRole.ON_SITE_INSTALLER)
     if (!roleMatches) throw new ForbiddenException('Vai trò của bạn không được bắt đầu loại task này.')
     if (task.status !== TaskStatus.TODO && task.status !== TaskStatus.REWORK) {
-      throw new ConflictException('Task không ở trạng thái có thể bắt đầu.')
+      throw new ConflictException(
+        task.status === TaskStatus.IN_PROGRESS
+          ? 'Task này đang ở trạng thái IN_PROGRESS (đã được bắt đầu trước đó rồi).'
+          : `Task không ở trạng thái có thể bắt đầu (hiện tại: ${task.status}).`,
+      )
     }
 
     // Task khảo sát cũ chưa có plannedStartAt thì lấy theo ngày hẹn đo của dự án
@@ -5399,126 +5403,144 @@ export class ProjectsService {
   async submitSurveyQc(projectId: string, doorId: string, dto: SubmitSurveyQcDto, inspectorId: string) {
     await this.evidenceStorage.assertEvidenceKeys(projectId, QcEvidenceCategory.SURVEY, dto.evidenceKeys ?? [])
 
-    const result = await this.prisma.$transaction(
-      async (tx) => {
-        const door = await tx.door.findFirst({
-          where: { id: doorId, projectId },
-          include: { project: { select: { id: true, code: true, status: true } } },
-        })
-        if (!door) {
-          throw new NotFoundException('Không tìm thấy bộ cửa trong project này')
-        }
-        if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
-          throw new BadRequestException('Chỉ QC số đo khi project đang trong giai đoạn khảo sát.')
-        }
-        await this.assertQcStageStarted(tx, projectId, QcStage.SURVEY_INSPECTION, inspectorId)
-        if (door.surveyQcStatus !== SurveyQcStatus.PENDING) {
-          throw new ConflictException('Bộ cửa không ở trạng thái chờ QC kiểm tra.')
-        }
-
-        const claimedDoor = await tx.door.updateMany({
-          where: { id: doorId, projectId, surveyQcStatus: SurveyQcStatus.PENDING },
-          data: { surveyQcStatus: dto.isPassed ? SurveyQcStatus.APPROVED : SurveyQcStatus.REJECTED },
-        })
-        if (claimedDoor.count !== 1) {
-          throw new ConflictException('Trạng thái QC của bộ cửa vừa thay đổi; hãy tải lại danh sách chờ.')
-        }
-
-        const ticket = await tx.qcTicket.create({
-          data: {
-            projectId,
-            doorId,
-            inspectorId,
-            stage: QcStage.SURVEY_INSPECTION,
-            isPassed: dto.isPassed,
-            failReason: dto.isPassed ? null : dto.failReason,
-            checkItems: {
-              checklist: dto.checkItems ?? {},
-              measurements: {
-                rawWidth: door.rawWidth.toString(),
-                rawHeight: door.rawHeight.toString(),
-                componentMeasurements: door.componentMeasurements ?? [],
-              },
-            },
-            evidenceImages: dto.evidenceKeys ?? [],
-          },
-        })
-
-        const remainingDoors = await tx.door.count({
-          where: { projectId, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
-        })
-        const projectStatus = remainingDoors === 0 ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
-        await tx.project.updateMany({
-          where: {
-            id: projectId,
-            status: { in: [ProjectStatus.SURVEYING, ProjectStatus.QUOTED] },
-          },
-          data: { status: projectStatus },
-        })
-
-        if (dto.isPassed && remainingDoors === 0) {
-          const surveyTask = await tx.task.findFirst({
-            where: {
-              projectId,
-              taskType: TaskType.SURVEY,
-              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
-            },
-            orderBy: { assignedAt: 'desc' },
+    const runTransaction = () =>
+      this.prisma.$transaction(
+        async (tx) => {
+          const door = await tx.door.findFirst({
+            where: { id: doorId, projectId },
+            include: { project: { select: { id: true, code: true, status: true } } },
           })
-          if (surveyTask) {
-            const completedAt = new Date()
-            const wh = await loadWorkHours(tx)
-            await tx.task.update({
-              where: { id: surveyTask.id },
-              data: {
-                status: TaskStatus.DONE,
-                completedAt,
-                durationSeconds: surveyTask.startedAt
-                  ? surveyTask.durationSeconds + workingSecondsBetween(surveyTask.startedAt, completedAt, wh)
-                  : surveyTask.durationSeconds,
-              },
-            })
+          if (!door) {
+            throw new NotFoundException('Không tìm thấy bộ cửa trong project này')
           }
-        } else if (!dto.isPassed) {
-          const surveyTask = await tx.task.findFirst({
-            where: {
-              projectId,
-              taskType: TaskType.SURVEY,
-              status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
-            },
-            orderBy: { assignedAt: 'desc' },
+          if (door.project.status !== ProjectStatus.SURVEYING && door.project.status !== ProjectStatus.QUOTED) {
+            throw new BadRequestException('Chỉ QC số đo khi project đang trong giai đoạn khảo sát.')
+          }
+          await this.assertQcStageStarted(tx, projectId, QcStage.SURVEY_INSPECTION, inspectorId)
+          if (door.surveyQcStatus !== SurveyQcStatus.PENDING) {
+            throw new ConflictException('Bộ cửa không ở trạng thái chờ QC kiểm tra.')
+          }
+
+          const claimedDoor = await tx.door.updateMany({
+            where: { id: doorId, projectId, surveyQcStatus: SurveyQcStatus.PENDING },
+            data: { surveyQcStatus: dto.isPassed ? SurveyQcStatus.APPROVED : SurveyQcStatus.REJECTED },
           })
-          if (surveyTask) {
-            await tx.task.update({
-              where: { id: surveyTask.id },
-              data: {
-                status: TaskStatus.REWORK,
-                reworkCount: { increment: 1 },
-                reworkReason: dto.failReason,
-              },
-            })
+          if (claimedDoor.count !== 1) {
+            throw new ConflictException('Trạng thái QC của bộ cửa vừa thay đổi; hãy tải lại danh sách chờ.')
           }
-        }
 
-        await tx.auditLog.create({
-          data: {
-            userId: inspectorId,
-            action: dto.isPassed ? 'QC_SURVEY_PASSED' : 'QC_SURVEY_REJECTED',
-            targetEntity: 'QcTicket',
-            targetId: ticket.id,
-            metaData: { projectId, doorId, isPassed: dto.isPassed, failReason: dto.failReason ?? null },
-          },
-        })
+          const ticket = await tx.qcTicket.create({
+            data: {
+              projectId,
+              doorId,
+              inspectorId,
+              stage: QcStage.SURVEY_INSPECTION,
+              isPassed: dto.isPassed,
+              failReason: dto.isPassed ? null : dto.failReason,
+              checkItems: {
+                checklist: dto.checkItems ?? {},
+                measurements: {
+                  rawWidth: door.rawWidth.toString(),
+                  rawHeight: door.rawHeight.toString(),
+                  componentMeasurements: door.componentMeasurements ?? [],
+                },
+              },
+              evidenceImages: dto.evidenceKeys ?? [],
+            },
+          })
 
-        return {
-          ticket,
-          projectStatus,
-          projectCode: door.project.code,
-          originalProjectStatus: door.project.status,
+          const remainingDoors = await tx.door.count({
+            where: { projectId, surveyQcStatus: { not: SurveyQcStatus.APPROVED } },
+          })
+          const projectStatus = remainingDoors === 0 ? ProjectStatus.QUOTED : ProjectStatus.SURVEYING
+          await tx.project.updateMany({
+            where: {
+              id: projectId,
+              status: { in: [ProjectStatus.SURVEYING, ProjectStatus.QUOTED] },
+            },
+            data: { status: projectStatus },
+          })
+
+          if (dto.isPassed && remainingDoors === 0) {
+            const surveyTask = await tx.task.findFirst({
+              where: {
+                projectId,
+                taskType: TaskType.SURVEY,
+                status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+              },
+              orderBy: { assignedAt: 'desc' },
+            })
+            if (surveyTask) {
+              const completedAt = new Date()
+              const wh = await loadWorkHours(tx)
+              await tx.task.update({
+                where: { id: surveyTask.id },
+                data: {
+                  status: TaskStatus.DONE,
+                  completedAt,
+                  durationSeconds: surveyTask.startedAt
+                    ? surveyTask.durationSeconds + workingSecondsBetween(surveyTask.startedAt, completedAt, wh)
+                    : surveyTask.durationSeconds,
+                },
+              })
+            }
+          } else if (!dto.isPassed) {
+            const surveyTask = await tx.task.findFirst({
+              where: {
+                projectId,
+                taskType: TaskType.SURVEY,
+                status: { in: [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REWORK] },
+              },
+              orderBy: { assignedAt: 'desc' },
+            })
+            if (surveyTask) {
+              await tx.task.update({
+                where: { id: surveyTask.id },
+                data: {
+                  status: TaskStatus.REWORK,
+                  reworkCount: { increment: 1 },
+                  reworkReason: dto.failReason,
+                },
+              })
+            }
+          }
+
+          await tx.auditLog.create({
+            data: {
+              userId: inspectorId,
+              action: dto.isPassed ? 'QC_SURVEY_PASSED' : 'QC_SURVEY_REJECTED',
+              targetEntity: 'QcTicket',
+              targetId: ticket.id,
+              metaData: { projectId, doorId, isPassed: dto.isPassed, failReason: dto.failReason ?? null },
+            },
+          })
+
+          return {
+            ticket,
+            projectStatus,
+            projectCode: door.project.code,
+            originalProjectStatus: door.project.status,
+          }
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+
+    let result: Awaited<ReturnType<typeof runTransaction>> | undefined
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await runTransaction()
+        break
+      } catch (error) {
+        const isWriteConflict = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034'
+        if (!isWriteConflict || attempt === 3) {
+          throw error
         }
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-    )
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt))
+      }
+    }
+    if (!result) {
+      throw new ConflictException('Xung đột đồng thời khi lưu kết quả QC, vui lòng thử lại.')
+    }
 
     if (result.projectStatus === ProjectStatus.QUOTED && result.originalProjectStatus !== ProjectStatus.QUOTED) {
       void this.notificationsService?.notifySurveyCompleted(result.projectCode, projectId).catch(() => undefined)
