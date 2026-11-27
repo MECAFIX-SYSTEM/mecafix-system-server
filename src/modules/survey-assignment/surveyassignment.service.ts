@@ -18,8 +18,9 @@ import { NotificationsService } from '../notifications/notifications.service'
 import { AutoAssignmentConfigValues } from '../system-config/auto-assignment-config.defaults'
 import { isSurveyConflict, qcAvailableForSurvey, requiredWorkshopQc } from '../system-config/auto-assignment.calculator'
 import { AutoAssignmentConfigService } from '../system-config/autoassignmentconfig.service'
-import { PreviewSurveySlotDto } from './dto/preview-survey-slot.dto'
 
+import { ChangeSurveyAssigneeDto } from './dto/change-survey-assignee.dto'
+import { PreviewSurveySlotDto } from './dto/preview-survey-slot.dto'
 type Db = Prisma.TransactionClient | PrismaService
 
 const MINUTE_MS = 60_000
@@ -100,7 +101,13 @@ export interface SurveySlotPlan {
   suggestedAt: Date | null
   /** true = không điều được QC đi cùng (giữ QC ở xưởng hoặc hết QC rảnh) */
   qcHeldAtWorkshop: boolean
-  availableSurveyors: { id: string; fullName: string; activeTasks: number }[]
+  /** appointmentsThatDay = số ca đo KHÁC của thợ trong NGÀY (giờ VN) của ca này */
+  availableSurveyors: { id: string; fullName: string; activeTasks: number; appointmentsThatDay: number }[]
+  /** QC rảnh trong ca, chủ xưởng chọn để đổi */
+  availableQcs: { id: string; fullName: string }[]
+  /** true = có thợ rảnh, chủ xưởng được chọn người khác */
+  canEditSurveyor: boolean
+  canEditQc: boolean
   warnings: string[]
 }
 
@@ -272,11 +279,30 @@ export class SurveyAssignmentService {
     })
     const surveyorLoad = countBy(loadRows.map((t) => t.assignedToId))
 
+    // Số ca đo khác trong NGÀY (giờ VN) của ngày đặt lịch: để chủ xưởng thấy thợ nào cả ngày chưa có hẹn
+    const dayStart = startOfVnDay(surveyAt)
+    const dayRows = await db.task.findMany({
+      where: {
+        taskType: TaskType.SURVEY,
+        assignedToId: { in: surveyorIds },
+        status: { in: ACTIVE_TASK_STATUSES },
+        plannedStartAt: { gte: dayStart, lt: new Date(dayStart.getTime() + DAY_MS) },
+        ...(opts.excludeProjectId && { projectId: { not: opts.excludeProjectId } }),
+      },
+      select: { assignedToId: true },
+    })
+    const dayLoad = countBy(dayRows.map((t) => t.assignedToId))
+
     const found = findFreeSurveyors(surveyAt, intervals, lockMs)
     const availableSet = new Set(found.availableSurveyorIds)
     const available = surveyors
       .filter((s) => availableSet.has(s.id))
-      .map((s) => ({ id: s.id, fullName: s.fullName, activeTasks: surveyorLoad.get(s.id) ?? 0 }))
+      .map((s) => ({
+        id: s.id,
+        fullName: s.fullName,
+        activeTasks: surveyorLoad.get(s.id) ?? 0,
+        appointmentsThatDay: dayLoad.get(s.id) ?? 0,
+      }))
       .sort((a, b) => a.activeTasks - b.activeTasks || a.fullName.localeCompare(b.fullName, 'vi'))
 
     const preferred = opts.preferSurveyorId ? available.find((s) => s.id === opts.preferSurveyorId) : undefined
@@ -298,6 +324,7 @@ export class SurveyAssignmentService {
     // ---- QC đi cùng ----
     let qc: { id: string; fullName: string } | null = null
     let qcHeldAtWorkshop = false
+    let availableQcs: { id: string; fullName: string }[] = []
 
     if (chosen) {
       const qcs = await db.user.findMany({
@@ -328,9 +355,10 @@ export class SurveyAssignmentService {
       const freeQcs = qcs
         .filter((u) => !busyQcIds.has(u.id))
         .sort((a, b) => (qcLoad.get(a.id) ?? 0) - (qcLoad.get(b.id) ?? 0) || a.fullName.localeCompare(b.fullName, 'vi'))
-
       if (canSend > 0 && freeQcs.length > 0) {
+        availableQcs = freeQcs.map((u) => ({ id: u.id, fullName: u.fullName }))
         // Giữ QC cũ nếu họ vẫn rảnh, tránh đổi người và gửi thông báo thừa mỗi lần "Phân công lại"
+
         qc = (opts.preferQcId ? freeQcs.find((u) => u.id === opts.preferQcId) : undefined) ?? freeQcs[0]
       } else {
         qcHeldAtWorkshop = true
@@ -351,6 +379,9 @@ export class SurveyAssignmentService {
       suggestedAt,
       qcHeldAtWorkshop,
       availableSurveyors: available,
+      availableQcs,
+      canEditSurveyor: available.length > 0,
+      canEditQc: availableQcs.length > 0,
       warnings,
     }
   }
@@ -658,6 +689,195 @@ export class SurveyAssignmentService {
       surveyorConflict: plan.surveyorConflict,
       suggestedAt: plan.suggestedAt,
       warnings: plan.warnings,
+      // Để FE cho chủ xưởng đổi người ngay nếu có thợ / QC rảnh khác
+      availableSurveyors: plan.availableSurveyors,
+      availableQcs: plan.availableQcs,
+      canEditSurveyor: plan.canEditSurveyor,
+      canEditQc: plan.canEditQc,
+    }
+  }
+
+  /** Thời gian khóa 1 ca đo hiện hành (dùng làm thời hạn mặc định khi giao tay) */
+  async getSlotLockMinutes() {
+    return (await this.config.get()).surveySlotLockMinutes
+  }
+
+  // ---------------------------------------------------------------------------
+  // [MỚI] CHỦ XƯỞNG ĐỔI THỢ ĐO / QC CHO CA ĐO ĐÃ ĐẶT LỊCH (có chặn trùng ca)
+  // ---------------------------------------------------------------------------
+  async changeAssignee(projectId: string, dto: ChangeSurveyAssigneeDto, actorId: string) {
+    if (dto.surveyorId === undefined && dto.surveyQcId === undefined) {
+      throw new BadRequestException('Phải truyền surveyorId và/hoặc surveyQcId.')
+    }
+
+    const result = await this.prisma
+      .$transaction(
+        async (tx) => {
+          const project = await tx.project.findUnique({
+            where: { id: projectId },
+            select: {
+              id: true,
+              code: true,
+              status: true,
+              surveyScheduledAt: true,
+              assignedToId: true,
+              surveyQcId: true,
+            },
+          })
+          if (!project) throw new NotFoundException('Không tìm thấy hồ sơ công trình')
+          if (project.status !== ProjectStatus.PENDING && project.status !== ProjectStatus.SURVEYING) {
+            throw new BadRequestException(
+              `Chỉ đổi người đo khi dự án PENDING / SURVEYING, hiện tại: ${project.status}.`,
+            )
+          }
+          if (!project.surveyScheduledAt) {
+            throw new BadRequestException('Dự án chưa có ngày giờ hẹn đo (surveyScheduledAt).')
+          }
+          const surveyAt = project.surveyScheduledAt
+          if (surveyAt.getTime() < Date.now() - START_TOLERANCE_MS) {
+            throw new BadRequestException(`Giờ hẹn đo ${fmtVn(surveyAt)} đã ở quá khứ, hãy đổi giờ hẹn đo trước.`)
+          }
+
+          const latest = await tx.task.findFirst({
+            where: { projectId, taskType: TaskType.SURVEY },
+            orderBy: { assignedAt: 'desc' },
+          })
+          if (latest && !(latest.status === TaskStatus.TODO && latest.startedAt === null)) {
+            throw new ConflictException('Thợ đo đã bắt đầu khảo sát, không thể đổi người.')
+          }
+
+          // Tính lại ca: bỏ qua chính dự án này, nên thợ / QC hiện tại cũng nằm trong danh sách rảnh
+          const plan = await this.planSlot(tx, surveyAt, {
+            excludeProjectId: projectId,
+            preferSurveyorId: project.assignedToId,
+            preferQcId: project.surveyQcId,
+          })
+
+          const nextSurveyorId = dto.surveyorId ?? project.assignedToId
+          if (!nextSurveyorId) {
+            throw new BadRequestException('Dự án chưa có thợ đo, hãy truyền surveyorId.')
+          }
+          const surveyor = plan.availableSurveyors.find((s) => s.id === nextSurveyorId)
+          if (!surveyor) {
+            throw new ConflictException(
+              `Thợ đo không rảnh ca ${fmtVn(surveyAt)} (đang có ca đo khác trong ±${plan.lockMinutes} phút) hoặc không hoạt động. ` +
+                'Hãy chọn trong availableSurveyors của GET /survey-assignment/preview.',
+            )
+          }
+
+          let nextQcId = project.surveyQcId
+          if (dto.surveyQcId !== undefined) {
+            if (dto.surveyQcId === null) {
+              nextQcId = null
+            } else if (
+              dto.surveyQcId === project.surveyQcId ||
+              plan.availableQcs.some((q) => q.id === dto.surveyQcId)
+            ) {
+              nextQcId = dto.surveyQcId
+            } else {
+              throw new ConflictException(
+                `QC không rảnh ca ${fmtVn(surveyAt)} (đang đi ca đo khác, phải giữ ở xưởng hoặc không hoạt động). ` +
+                  'Hãy chọn trong availableQcs.',
+              )
+            }
+          }
+
+          const now = new Date()
+          const dueAt = new Date(surveyAt.getTime() + plan.lockMinutes * MINUTE_MS)
+          if (latest) {
+            const updated = await tx.task.updateMany({
+              where: { id: latest.id, status: TaskStatus.TODO, startedAt: null },
+              data: {
+                assignedToId: surveyor.id,
+                assignedAt: now,
+                plannedStartAt: surveyAt,
+                dueAt,
+                overdueNotifiedAt: null,
+                startOverdueNotifiedAt: null,
+              },
+            })
+            if (updated.count !== 1) throw new ConflictException('Task khảo sát vừa thay đổi, hãy tải lại.')
+          } else {
+            await tx.task.create({
+              data: {
+                projectId,
+                assignedToId: surveyor.id,
+                taskType: TaskType.SURVEY,
+                status: TaskStatus.TODO,
+                assignedAt: now,
+                plannedStartAt: surveyAt,
+                dueAt,
+              },
+            })
+          }
+
+          const updatedProject = await tx.project.update({
+            where: { id: projectId },
+            data: {
+              status: ProjectStatus.SURVEYING,
+              assignedToId: surveyor.id,
+              surveyQcId: nextQcId,
+              surveyorConflict: false,
+            },
+            include: { assignedTo: { select: { id: true, fullName: true, phone: true, role: true } } },
+          })
+
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              action: 'CHANGE_SURVEY_ASSIGNEE',
+              targetEntity: 'Project',
+              targetId: projectId,
+              metaData: {
+                projectCode: project.code,
+                surveyAt: surveyAt.toISOString(),
+                previousSurveyorId: project.assignedToId,
+                surveyorId: surveyor.id,
+                previousQcId: project.surveyQcId,
+                qcId: nextQcId,
+              },
+            },
+          })
+
+          return { project: updatedProject, plan, surveyor, nextQcId, prev: project }
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+      .catch((error: unknown) => {
+        if (isSerializationFailure(error)) {
+          throw new ConflictException('Lịch thợ đo vừa thay đổi, hãy thử lại.')
+        }
+        throw error
+      })
+
+    if (result.surveyor.id !== result.prev.assignedToId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: result.surveyor.id,
+          role: UserRole.SURVEYOR,
+          projectCode: result.prev.code,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+    if (result.nextQcId && result.nextQcId !== result.prev.surveyQcId) {
+      void this.notificationsService
+        ?.notifyProjectAssigned({
+          userId: result.nextQcId,
+          role: UserRole.QC_INSPECTOR,
+          projectCode: result.prev.code,
+          projectId,
+        })
+        .catch(() => undefined)
+    }
+
+    return {
+      message: `Đã đổi thợ đo thành ${result.surveyor.fullName} cho ca ${fmtVn(result.plan.surveyAt)}.`,
+      project: result.project,
+      surveyor: { id: result.surveyor.id, fullName: result.surveyor.fullName },
+      surveyQcId: result.nextQcId,
+      availableSurveyors: result.plan.availableSurveyors,
+      availableQcs: result.plan.availableQcs,
     }
   }
 }
