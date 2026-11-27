@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger'
 import { User, UserRole } from '@prisma/client'
-import { IsBoolean, IsDateString, IsOptional, IsString, MaxLength } from 'class-validator'
+import { IsBoolean, IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator'
 import { CurrentUser } from '../../common/decorators/current-user.decorator'
 import { Roles } from '../../common/decorators/roles.decorator'
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard'
@@ -29,6 +29,20 @@ export class UpdateInstallScheduleDto {
   @IsOptional()
   @IsBoolean()
   skipAutoAssign?: boolean
+}
+
+export class PreviewInstallSlotDto {
+  @ApiProperty({
+    example: '2026-11-27T08:00:00+07:00',
+    description: 'Giờ thi công cần xem trước (ISO 8601 kèm múi giờ). Khi gọi GET nhớ encode dấu + thành %2B.',
+  })
+  @IsDateString({ strict: true })
+  installAt: string
+
+  @ApiPropertyOptional({ description: 'ID dự án đang đặt lịch: bỏ qua chính dự án này khi quét trùng.' })
+  @IsOptional()
+  @IsUUID('all')
+  projectId?: string
 }
 
 export class RunInstallAssignDto {
@@ -70,6 +84,19 @@ export class InstallationAssignmentController {
   myAppointments(@CurrentUser() user: User) {
     return this.service.myAppointments({ id: user.id, role: user.role })
   }
+
+  @Get('preview-slot')
+  @Roles(UserRole.SHOP_OWNER)
+  @ApiOperation({
+    summary: '[CHỦ XƯỞNG] Xem trước ca thi công: thợ rảnh, QC rảnh, dự án trùng, giờ gợi ý (không ghi DB)',
+    description:
+      'Gọi trước khi lưu lịch. hasConflict = true nghĩa là lưu lịch sẽ bị chặn (409). ' +
+      'availableInstallers / availableQcs là danh sách rảnh trong ca để chủ xưởng chọn người; suggestedAt là giờ trống gần nhất.',
+  })
+  previewSlot(@Query() query: PreviewInstallSlotDto) {
+    return this.service.previewSlot(query)
+  }
+
   @Get('reschedule-needed')
   @Roles(UserRole.SHOP_OWNER)
   @ApiOperation({
@@ -87,11 +114,11 @@ export class InstallationAssignmentController {
   @ApiOperation({
     summary: '[CHỦ XƯỞNG] Nhập ngày giờ thi công chính thức, hệ thống tự giao thợ thi công + QC',
     description:
-      'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP / INSTALLING. Chặn cứng: .. giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút và đúng thứ tự các mốc. ' +
-      'NGÀY TƯƠNG LAI: tự giao thợ thi công + QC ngay, chủ xưởng sửa tay qua POST /door-assignments/projects/{id}/site, thợ + QC xem ở GET /install-assignment/my-appointments, tới ngày task tự mở. ' +
+      'Chỉ khi dự án MANUFACTURING / READY_TO_SHIP / INSTALLING. Chặn cứng: giờ thi công phải > hiện tại, trước giờ bàn giao ít nhất 2 phút, đúng thứ tự các mốc. ' +
+      'CHẶN CỨNG TRÙNG CA: nếu giờ thi công trùng ca (mỗi ca khóa installSlotLockMinutes) với dự án khác, hoặc không còn thợ thi công rảnh trong ca, trả 409 và KHÔNG lưu gì (không đổi lịch, không gỡ / giao lại nhân sự). Dùng GET /install-assignment/preview-slot để chọn giờ khác. ' +
+      'Lưu thành công: NGÀY TƯƠNG LAI tự giao thợ thi công + QC ngay, chủ xưởng sửa tay qua POST /door-assignments/projects/{id}/site. ' +
       'HÔM NAY: ngoài giao thợ thi công còn kiểm tra sản xuất đã phân công chưa, chưa thì giao bù cho thợ rảnh (productionCheck). ' +
-      'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. ' +
-      'Thợ đang có việc lắp khung chưa bắt đầu ở dự án khác trùng giờ hẹn sẽ nhường (sản xuất không có lịch hẹn khách). Thiếu người vẫn lưu thành công, xem `installAssignment`.',
+      'Việc lắp khung chưa bắt đầu mà hạn muộn hơn giờ thi công mới sẽ được gỡ để xếp lại. Thiếu người vẫn lưu thành công, xem `installAssignment`.',
   })
   updateSchedule(
     @Param('projectId', ParseUUIDPipe) projectId: string,

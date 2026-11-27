@@ -31,7 +31,7 @@ import {
 } from '@nestjs/common'
 import { Prisma, ProjectStatus, QcItemStatus, TaskStatus, TaskType, UserRole } from '@prisma/client'
 import { PrismaService } from '../../database/prisma.service'
-import { assertScheduleChain, fmtVn } from '../door-assignments/door-assignment-schedule.util'
+import { assertScheduleChain, fmtVn, rangesOverlap, taskStart } from '../door-assignments/door-assignment-schedule.util'
 import { ACTIVE_TASK_STATUSES, startOfVnDay } from '../door-assignments/door-task.constants'
 import { DoorAssignmentsService } from '../door-assignments/door-assignments.service'
 import { AssignDoorsDto } from '../door-assignments/dto/assign-doors.dto'
@@ -290,7 +290,8 @@ export class ProductionAssignmentService {
     if (doorsToAssign.length === 0) {
       steps.push({ step: 'FRAME', status: 'SKIPPED', message: 'Mọi bộ cửa đã có thợ lắp khung.' })
     } else {
-      const installers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
+      const allInstallers = await this.loadCandidates(UserRole.ON_SITE_INSTALLER)
+      const { free: installers, blocked } = await this.splitCustomerBusy(allInstallers, from, deadline)
       const result = planFrameAssignmentsFlat(
         installers,
         doorsToAssign.map((d) => ({ id: d.id, code: d.code })),
@@ -304,9 +305,11 @@ export class ProductionAssignmentService {
           step: 'FRAME',
           status: 'UNASSIGNED',
           message:
-            installers.length === 0
+            allInstallers.length === 0
               ? 'Chưa có tài khoản thợ lắp nào đang hoạt động.'
-              : `Không xếp được thợ lắp khung cho các bộ ${unassignedCodes.join(', ')} trong khung ${windowText}.`,
+              : installers.length === 0 && blocked.length > 0
+                ? `Mọi thợ lắp (${blocked.map((b) => b.fullName).join(', ')}) đang có lịch hẹn gặp khách trùng khung ${windowText}. Hãy giao tay hoặc dời lịch.`
+                : `Không xếp được thợ lắp khung cho các bộ ${unassignedCodes.join(', ')} trong khung ${windowText}.`,
         })
       } else if (dryRun) {
         steps.push({
@@ -780,6 +783,27 @@ export class ProductionAssignmentService {
         ? `${verb} ${assignments.length} bộ cửa cho thợ lắp khung ${names}.`
         : `${verb} ${assignments.length} bộ cửa lắp khung, chia cho các thợ rảnh: ${names}.`
     return unassignedCodes.length > 0 ? `${base} Chưa giao được: ${unassignedCodes.join(', ')}.` : base
+  }
+
+  /** Tách thợ đang có việc gặp khách (đo / thi công) chồng khung giờ ra khỏi danh sách ứng viên lắp khung */
+  private async splitCustomerBusy(workers: WorkerCandidate[], start: Date, end: Date) {
+    if (workers.length === 0) return { free: workers, blocked: [] as WorkerCandidate[] }
+    const tasks = await this.prisma.task.findMany({
+      where: {
+        assignedToId: { in: workers.map((w) => w.id) },
+        taskType: { in: [TaskType.SURVEY, TaskType.ON_SITE_INSTALLATION] },
+        status: { in: ACTIVE_TASK_STATUSES },
+        dueAt: { not: null },
+      },
+      select: { assignedToId: true, plannedStartAt: true, assignedAt: true, dueAt: true },
+    })
+    const blockedIds = new Set(
+      tasks.filter((t) => t.dueAt && rangesOverlap(start, end, taskStart(t), t.dueAt)).map((t) => t.assignedToId),
+    )
+    return {
+      free: workers.filter((w) => !blockedIds.has(w.id)),
+      blocked: workers.filter((w) => blockedIds.has(w.id)),
+    }
   }
 
   private errorText(error: unknown): string {

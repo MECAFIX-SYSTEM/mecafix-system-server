@@ -185,6 +185,16 @@ export class DoorAssignmentsService {
           if (project.status === ProjectStatus.HANDED_OVER) {
             throw new BadRequestException('Công trình đã bàn giao, không thể đổi mốc thời gian.')
           }
+          const productionStatuses: ProjectStatus[] = [
+            ProjectStatus.MANUFACTURING,
+            ProjectStatus.READY_TO_SHIP,
+            ProjectStatus.INSTALLING,
+          ]
+          if (dto.installScheduledAt && productionStatuses.includes(project.status)) {
+            throw new BadRequestException(
+              'Dự án đã chốt sản xuất, đổi giờ thi công phải dùng PATCH /install-assignment/projects/{id}/schedule (có kiểm tra trùng ca).',
+            )
+          }
 
           const next: ProjectSchedule = {
             createdAt: project.createdAt,
