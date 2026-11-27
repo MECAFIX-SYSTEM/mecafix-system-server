@@ -361,5 +361,39 @@ describe('ProjectsService Expense, Handover Settlement, Cancel & Safeguard', () 
 
       await expect(service.remove('proj-1', 'owner-1')).rejects.toThrow(BadRequestException)
     })
+
+    it.each([ProjectStatus.PENDING, ProjectStatus.SURVEYING])(
+      'allows remove() when project status is %s and no deposit exists',
+      async (status) => {
+        tx.project.findUnique.mockResolvedValue({
+          id: 'proj-1',
+          code: 'PRJ-001',
+          name: 'Công trình mới',
+          depositPaid: new Decimal(0),
+          customerConfirmationPendingDepositPaid: null,
+          status,
+          doors: [],
+        })
+        tx.project.delete.mockResolvedValue({ id: 'proj-1' })
+
+        const res = await service.remove('proj-1', 'owner-1')
+
+        expect(res.message).toContain('PRJ-001')
+        expect(tx.project.delete).toHaveBeenCalledWith({ where: { id: 'proj-1' } })
+      },
+    )
+
+    it('blocks remove() when project status is past SURVEYING (e.g. QUOTED)', async () => {
+      tx.project.findUnique.mockResolvedValue({
+        id: 'proj-1',
+        code: 'PRJ-001',
+        depositPaid: new Decimal(0),
+        customerConfirmationPendingDepositPaid: null,
+        status: ProjectStatus.QUOTED,
+        doors: [],
+      })
+
+      await expect(service.remove('proj-1', 'owner-1')).rejects.toThrow(BadRequestException)
+    })
   })
 })
