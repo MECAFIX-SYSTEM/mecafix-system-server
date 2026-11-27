@@ -629,6 +629,7 @@ model Task {
   @@index([status, plannedStartAt])
   @@index([assignedToId, status, plannedStartAt, dueAt])
   @@index([taskType, status, dueAt])
+  @@index([status, dueAt])
   @@index([projectId])
   @@index([assignedToId])
   @@index([status])
